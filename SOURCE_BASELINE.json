@@ -1,14 +1,14 @@
 {
   "project": "lianban-archive-desktop",
-  "source_commit": "4661d7991ae3fe4ac4dce7aa5bb856b3e0a46cc3",
-  "source_date": "2026-12-01",
+  "source_commit": "799c9676e050765e621f5b74d975a0859ff14236",
+  "source_date": "2026-12-02",
   "identity_sha256": {
     "abnormal.py": "a4c6213dd0931e9181c9b232b240470380601e5f75dce41491f3b81771a3b1f4",
     "abnormal_daily.py": "62d600e4bf46f5b1fb6ff2bcfa0efc50b778d93129c663c2b2008c9c436cf16e",
     "abnormal_events.py": "a06cb6c50e35cf678766863e4368eac40309d33f0a221aca91a548aa64a8755e",
     "abnormal_feed.py": "780f11c05cf2ac0f63ac256509d2f51b1c2fb6690bd5a05e4e6b57ee314dca72",
     "abnormal_quotes.py": "c264152f46ffd695edd283cd7be47bab7cc502df0ac0f739c9f9cc25308da6b2",
-    "app.py": "e7ec572460e916e013146c3917e7c4a0bd222ed972659cd7ef534117fa058355",
+    "app.py": "3c5f2cc2b8d4993c44cdc686690d2f5b4b47def4ab4539054fa53d84d579db3a",
     "app_version.py": "b96cf7196fe2080507bfb3d492c57e27b2cbffdc4edd2a2fa0a634dbdf5c6ef8",
     "backup_db.py": "541b45b764d721fbaed7a2ad6ca39d7936ef7c115d33f154967c1e054c71a914",
     "closing_speed.py": "59038739250ebd9a1eda694c260b2185bf057cabb21884c1a4674188b7f6971f",
@@ -31,7 +31,8 @@
     "limit_down.py": "821e7e26041c9beb5d662a4c24ef7d3024a567691f1f740a2f4907b57062f123",
     "live_pool.py": "7ed5b2d936cbbc5349a25483b4783cae6fd3d5d2d05e2c3120be8e32e3ea8826",
     "live_update.py": "f482c1ae576bfc2b9ba1e90d8a3aa67603a18c2b8960a0c3a6b3bb5afe368b0e",
-    "local_storage.py": "15197b30f085176e98e0e6efcd2f6f31b4306863247419b94885c0fae99e2f28",
+    "local_preferences.py": "d606f974a78be63c5db466eaed193b03a20d9e996a5a541b7c297837db516bce",
+    "local_storage.py": "ecf6fbe50bd02ce1ee6cc8cf58193b1f2deccbbba39c6091648edb03dfaa2b89",
     "market_values.py": "e2f7c24bf5ad3a56513eef0c025e43f45ebef1a0d0d1bb1d7ed9799921dd185b",
     "provider.py": "0c7605e8e9b5982ef1e10efafc1ce505854b82d7e0acfc81cd0b60e9885732c1",
     "provinces.py": "e3fc2108bd9ddea86f3c081a40cfc524ed58b1cdfd07a308d5e857348757b02c",
@@ -53,16 +54,17 @@
     "tdx_minutes.py": "147a837db376becf6c89ca00b3cb8fbf55eb636ee8640e754ef69cc986e97ead",
     "tdx_report_files.py": "b84c849e23e45bdae25d1e6cc21f4f839b176f9d98f1d1c6c978517b6f0e29a5",
     "web/abnormal.css": "bd6a4e4a42ce2e77161403b4b5353d88f01ef190e805a7d9bbf90070522ba8c2",
-    "web/abnormal.js": "ff78c72e84f5699f3330df5541ba6ba7836a4eaed57c146f72e14bb9e6518c46",
-    "web/app.js": "ee2e8d5a529b8cf0fafd45a6048339a3fba32841df1339543e6094796cc728af",
+    "web/abnormal.js": "4892f5432b632f6f40990619a42ee5778e0d25003f849616b3c242cee7e96add",
+    "web/app.js": "21a92792b665e5936c0ae2acf2d73373e9998022e049014f89fde6df2beb6e47",
     "web/boardui-home.css": "c3ef9e1832ed88abdea2d9939a065046cf54c17a3d0b1c5688165ef643dbccb7",
     "web/fonts/NotoSansSC-VF.woff2": "7fabc1ef45ba1bd4d8dea904f51f408cfb515cf56c5ad813836df34c01171159",
     "web/fonts/OFL.txt": "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9",
     "web/fonts/SOURCE.md": "59c7342b9060486786ac37f018f9f20d7f6cbf6763aaad1fe439086c02f7503c",
     "web/images/title-companions.jpg": "c69048e24698593955967ee22f2982235ee2b0fec1df9c67940f27a34f79dc67",
-    "web/index.html": "209b342e113d40afe7e4da05656731caf373804f58282b0b70662c559948c916",
+    "web/index.html": "cd241e32a262641f3b008a1bb4f13f74eb4f1fcd123f4acb6534db9a199c3c58",
     "web/intraday-compare.css": "2b58e96b2684a799f6d4cd36198db788de3f59c80beb779826682d02b815ddf4",
-    "web/intraday-compare.js": "67f07ad0f18793b19be3a0f4aac1f8f8a92207c84fac662d25ee3df458cbc447",
+    "web/intraday-compare.js": "f043a4eec27842b82bfa49df254f4b3a85f84a1cda2122dbcb3bc901ba613f2a",
+    "web/personal-preferences.js": "bd1b127ae18b219322eca1bdb6b6d91b7d2694b89463d95dbd3ecd396031f000",
     "web/styles.css": "cd787360635adb468d80ded9d4fb04f11fc12848937e8db11b176ef2bf4560f5",
     "web/trading-calendar.css": "4b95bd9b921cc3c0f1478431b978246dc2c6e2c2e1f7b4ce6ab91ccd218cda40",
     "web/trading-calendar.js": "a17c9ee32c0470e7f292437d12237b2ee86ce764f34b714762c880e2196111fe",
@@ -76,16 +78,16 @@
     "stock_note_entries",
     "stock_note_options"
   ],
-  "description": "Port authenticated local-test v2026.12.01.47 updates for shared v2026.12.01, preserving official announcements, public quote protocols, installation and personal data.",
+  "description": "Shared v2026.12.02 adds folder-based preferences from local-test 799c967 and imports visitor data from online migration files.",
   "published_tags_included": true,
   "authorized_adaptations": {
     "app.py": {
       "reason": "Preserve the shared launcher, storage lifecycle and existing public capabilities.",
-      "source_sha256": "2b787588fe4261dbf867db647516a6491f2f8384b0ecb345340fd86ca608106a"
+      "source_sha256": "5d74e2129ee99e581f210f9019bdcfc3edb88651fde547230877a5443290b057"
     },
     "app_version.py": {
       "reason": "Read the installed shared package version.",
-      "source_sha256": "cbbca885725f8e0a8b3185f33ad189f608023039f64aa314642de335222e4b10"
+      "source_sha256": "471e4556640f5334c4bddca60e4a4214a93f79a717a099b4a7966ee2f7a6bd11"
     },
     "closing_speed.py": {
       "reason": "Use dated public quote observations without distributing ELTDX binaries.",
@@ -120,7 +122,7 @@
     },
     "local_storage.py": {
       "reason": "Use the native macOS directory picker with the bundled Python runtime.",
-      "source_sha256": "03a7068175ca71f669c81d75f77d887a21274a945d7499d7e928578081369287"
+      "source_sha256": "6b537bdec074425985550c57b77871e4969e435d165c7b9ae584a508b404c786"
     },
     "market_values.py": {
       "reason": "Preserve the existing public dated report-file source and normalize its result for historical estimates and the new cache.",
@@ -161,7 +163,7 @@
     },
     "web/app.js": {
       "reason": "Keep shared announcement delivery and the shared shareholder defaults.",
-      "source_sha256": "7072cc7e3c2b7ff8d05770977cf53e014ed0c6a68df363f3a9ffd8a93e3e0cc1"
+      "source_sha256": "4acd673c20b92de9983cbee218d54ce83a71703f8c28a62377afc2690d033b28"
     },
     "web/boardui-home.css": {
       "reason": "Preserve the shared application baseline and published distribution formatting.",
@@ -169,7 +171,7 @@
     },
     "web/index.html": {
       "reason": "Keep the shared announcement history while serving the new application views.",
-      "source_sha256": "b6df43160795a50f1e1a9c8390dae5c16da59f5d8ae50b32adf7ae4933a59c15"
+      "source_sha256": "aa09308bc206e8142f0772f447b3e4eaf0234bdd6ec5dd7cb153726c9b13f825"
     },
     "web/styles.css": {
       "reason": "Preserve the shared announcement and installation UI styles.",

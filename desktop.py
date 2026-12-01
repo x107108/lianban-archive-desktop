@@ -7,9 +7,10 @@ import io
 import json
 import os
 import secrets
+import sqlite3
 import sys
 import threading
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from http.server import SimpleHTTPRequestHandler
 from update_notices import NoticeService
 from shared_announcements import AnnouncementService
@@ -87,14 +88,20 @@ def serve(port, no_updates=False):
                     if not 0 < length <= personal_data.MAX_BYTES:
                         return self.reply({'error': '迁移文件不能超过 20 MB。'}, 413)
                     data = personal_data.validate(json.loads(self.rfile.read(length)))
-                    if self.path.endswith('/preview'):
-                        return self.reply(personal_data.summary(data))
                     with self.server.data_request() as allowed:
                         if not allowed:
                             return self.reply({'error': '正在切换数据目录，请稍后重试。'}, 503)
-                        return self.reply(personal_data.import_data(self.server.db_path, data))
+                        archive = self.server.db_path
+                        if urlsplit(self.path).path.endswith('/preview'):
+                            return self.reply({**personal_data.summary(data), 'directory': str(archive.parent)})
+                        preview_directory = self.headers.get('X-Migration-Directory')
+                        if preview_directory is not None and unquote(preview_directory) != str(archive.parent):
+                            return self.reply({'error': '数据目录已切换，请重新选择迁移文件并核对目标文件夹。'}, 409)
+                        return self.reply(personal_data.import_data(archive, data))
                 except (ValueError, TypeError, KeyError, OverflowError) as exc:
                     return self.reply({'error': str(exc) or '迁移文件格式无效。'}, 400)
+                except (OSError, sqlite3.Error):
+                    return self.reply({'error': '无法备份或写入当前数据文件夹，请检查可用空间和权限后重试。'}, 500)
             if urlsplit(self.path).path == '/__desktop__/shutdown':
                 supplied = self.headers.get('X-Desktop-Token', '')
                 if not hmac.compare_digest(supplied, session['token']):

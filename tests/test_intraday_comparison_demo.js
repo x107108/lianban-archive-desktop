@@ -560,6 +560,8 @@ const storageContext = vm.createContext({localStorage: {
   getItem: key => storage.get(key),
   setItem: (key, value) => storage.set(key, value),
 }});
+vm.runInContext(readFileSync(require.resolve("../web/personal-preferences.js"), "utf8"), storageContext);
+storageContext.PersonalPreferences.initialize(false);
 vm.runInContext(app.slice(app.indexOf("const RECENT_STOCKS_KEY"), app.indexOf("function marketValue")), storageContext);
 const historyKey = vm.runInContext("RECENT_TREND_TARGETS_KEY", storageContext);
 const targetHistory = {

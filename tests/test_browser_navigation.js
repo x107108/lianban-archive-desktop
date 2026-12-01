@@ -77,6 +77,8 @@ const context = vm.createContext({
   }
 });
 function load(from, to) {vm.runInContext(source.slice(source.indexOf(from), source.indexOf(to)), context);}
+vm.runInContext(fs.readFileSync(require.resolve("../web/personal-preferences.js"), "utf8"), context);
+context.PersonalPreferences.initialize(false);
 load("function updateURL", "function canEditBlacklist");
 load("async function loadBlacklist", "function hideBlacklistSuggestions");
 load("function getDateQuery", "async function loadDate");

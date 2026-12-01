@@ -2,10 +2,12 @@ from contextlib import closing
 from pathlib import Path
 import copy
 import json
+import sqlite3
 import unittest
 import uuid
 
 import database as db
+import local_preferences
 import personal_data
 
 
@@ -49,11 +51,56 @@ class PersonalDataTests(unittest.TestCase):
         changed['stocks'][0]['tags']['values'].append('新标签')
         self.assertEqual(personal_data.import_data(self.path, personal_data.validate(changed))['added_notes'], 0)
 
+    def test_extended_file_uses_the_selected_folder_and_preserves_existing_values(self):
+        data = fixture()
+        stock = {'code': '000001', 'name': '样本'}
+        data['personal_preferences'] = {
+            'recent_stocks': [stock], 'recent_trend_targets': [], 'exclude_st': False,
+            'relation_height': 950, 'shareholder_blocked_types': [['基金', False], ['QFII', True]],
+        }
+        clean = personal_data.validate(data)
+        local_preferences.preferences(self.path, {'exclude_st': True})
+        result = personal_data.import_data(self.path, clean)
+        self.assertEqual(result['preference_groups'], 5)
+        self.assertEqual(result['added_preferences'], 4)
+        self.assertEqual(local_preferences.preferences(self.path), {**data['personal_preferences'], 'exclude_st': True})
+        backup = Path(result['backup'])
+        self.assertEqual(backup.parent, self.path.parent.resolve() / 'backups')
+        with closing(sqlite3.connect(backup.with_stem(backup.stem + '-preferences'))) as snapshot:
+            self.assertEqual(snapshot.execute('SELECT key,value FROM preferences').fetchall(), [('exclude_st', 'true')])
+        self.assertTrue(personal_data.import_data(self.path, clean)['already_imported'])
+
+    def test_existing_v1_archive_still_imports_missing_preferences(self):
+        clean = personal_data.validate(fixture())
+        personal_data.import_data(self.path, {**clean, 'personal_preferences': {}})
+        result = personal_data.import_data(self.path, clean)
+        self.assertEqual((result['added_notes'], result['added_preferences']), (0, 1))
+        self.assertEqual(dict(local_preferences.preferences(self.path)['shareholder_blocked_types']),
+                         {'基金': True, '其他': False, 'QFII': False})
+        data = fixture()
+        data['preferences']['limit-up-archive.shareholder-blocked-types.v1'] = '[["基金",false],["其他",true]]'
+        self.assertEqual(personal_data.validate(data)['personal_preferences']['shareholder_blocked_types'],
+                         [['基金', False], ['其他', True]])
+
+    def test_failed_stock_merge_rolls_back_preferences_and_records_together(self):
+        with closing(db.connect(self.path)) as conn:
+            conn.execute("""CREATE TRIGGER fail_import BEFORE INSERT ON stock_blacklist
+                            BEGIN SELECT RAISE(ABORT, 'synthetic write error'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            personal_data.import_data(self.path, personal_data.validate(fixture()))
+        self.assertEqual(local_preferences.preferences(self.path), {})
+        with closing(db.connect(self.path)) as conn:
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM personal_data_imports').fetchone()[0], 0)
+            self.assertEqual(len(db.get_stock_note(conn, '000001')['entries']), 1)
+
     def test_corrupt_and_cyclic_payloads_rejected(self):
         for mutate in (lambda d: d.update(format='wrong'), lambda d: d['stocks'][0].update(code='../../'),
                        lambda d: d['hierarchy'][0].update(parent='自选'),
                        lambda d: d['stocks'][0]['notes'][0].update(note_date='2026-02-30'),
-                       lambda d: d['stocks'][0]['notes'][0].update(content='bad\x00text')):
+                       lambda d: d['stocks'][0]['notes'][0].update(content='bad\x00text'),
+                       lambda d: d.update(personal_preferences={'unknown_key': 123}),
+                       lambda d: d.update(personal_preferences={'exclude_st': '1'}),
+                       lambda d: d['preferences'].update({'limit-up-archive.shareholder-blocked-types.v1': '[["基金",1]]'})):
             data = fixture()
             mutate(data)
             with self.assertRaises(ValueError): personal_data.validate(data)
@@ -71,5 +118,4 @@ class PersonalDataTests(unittest.TestCase):
             self.assertEqual(conn.execute('SELECT COUNT(*) FROM stock_note_entries WHERE code=?', ('999999',)).fetchone()[0], 1)
 
 
-import sqlite3
 if __name__ == '__main__': unittest.main()

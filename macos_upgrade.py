@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import uuid
+from backup_db import snapshot
 
 ROOT = Path(__file__).resolve().parent
 STORAGE_CONFIG = '.lianban-storage.json'
@@ -57,18 +58,21 @@ def main(base, no_browser=False):
         if old and source_archive.is_file():
             snapshots = base / 'snapshots'
             snapshots.mkdir(exist_ok=True)
-            snapshot = snapshots / ('before-' + version + '-' + uuid.uuid4().hex + '.sqlite3')
-            with closing(sqlite3.connect(source_archive.as_uri() + '?mode=ro', uri=True)) as source, closing(sqlite3.connect(snapshot)) as target:
-                source.backup(target)
+            snapshot_id = 'before-' + version + '-' + uuid.uuid4().hex
+            for database in (source_archive, source_archive.with_name('personal-preferences.sqlite3')):
+                if not database.is_file():
+                    continue
+                prefix = '' if database == source_archive else 'personal-preferences-'
+                backup = snapshot(database, snapshots / (prefix + snapshot_id + '.sqlite3'))
+                if not source_config:
+                    (ROOT / 'data').mkdir(exist_ok=True)
+                    with closing(sqlite3.connect(backup.as_uri() + '?mode=ro', uri=True)) as source, closing(sqlite3.connect(ROOT / 'data' / database.name)) as target:
+                        source.backup(target)
             if source_config:
                 (ROOT / STORAGE_CONFIG).write_bytes(source_config.read_bytes())
-            else:
-                (ROOT / 'data').mkdir(exist_ok=True)
-                with closing(sqlite3.connect(snapshot.as_uri() + '?mode=ro', uri=True)) as source, closing(sqlite3.connect(ROOT / 'data/archive.sqlite3')) as target:
-                    source.backup(target)
         run(ROOT, 'install')
         run(ROOT, 'start', *extra)
-    except (OSError, subprocess.CalledProcessError):
+    except (OSError, sqlite3.Error, RuntimeError, subprocess.CalledProcessError):
         run(ROOT, 'stop')
         if old and was_running:
             run(old, 'start', *extra)

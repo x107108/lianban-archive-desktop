@@ -129,6 +129,27 @@ class LocalStorageTests(unittest.TestCase):
             self.assertEqual((status, result["total"]), (200, 2))
             self.assertEqual(db.get_blacklist(conn)["total"], 1)
 
+    def test_copied_preferences_follow_the_archive_and_each_folder_keeps_its_changes(self):
+        route = "/api/settings/preferences"
+        status, source = self.request(route)
+        self.assertEqual(status, 200)
+        status, _ = self.request(route, {"storage_id": source["storage_id"], "values": {"relation_height": 960}})
+        self.assertEqual(status, 200)
+
+        self.assertEqual(self.switch(self.target)["status"], "saved")
+        status, copied = self.request(route)
+        self.assertEqual((status, copied["values"]["relation_height"]), (200, 960))
+        self.assertNotEqual(copied["storage_id"], source["storage_id"])
+        status, _ = self.request(route, {"storage_id": source["storage_id"], "values": {"relation_height": 800}})
+        self.assertEqual(status, 409)
+        status, _ = self.request(route, {"storage_id": copied["storage_id"], "values": {"relation_height": 1200}})
+        self.assertEqual(status, 200)
+
+        self.assertEqual(self.switch(self.source.parent)["status"], "saved")
+        self.assertEqual(self.request(route)[1]["values"]["relation_height"], 960)
+        self.assertEqual(self.switch(self.target)["status"], "saved")
+        self.assertEqual(self.request(route)[1]["values"]["relation_height"], 1200)
+
     def test_refuses_unrelated_or_incomplete_directories_and_keeps_the_current_archive(self):
         self.assertEqual(self.request(data={"directory": "relative"})[0], 400)
         self.assertEqual(self.request(data={"directory": str(self.source.parent / "nested")})[0], 400)

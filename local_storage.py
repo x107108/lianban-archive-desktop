@@ -45,7 +45,7 @@ def prepare_directory(source, target):
         raise ValueError("请选择空文件夹，或包含连板档案数据库的文件夹。")
     incomplete.touch(exist_ok=False)
     snapshot(source, target)
-    for path in (intraday.store_path(source), seal_monitor.result_path(source),
+    for path in (intraday.store_path(source), seal_monitor.result_path(source), source.with_name("personal-preferences.sqlite3"),
                  source.with_name(source.name + ".queries.sqlite3")):
         if path.is_file():
             snapshot(path, directory / path.name)

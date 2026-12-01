@@ -61,6 +61,10 @@ function Assert-PersonalData([string]$Url,[string]$Code) {
     Assert-Integration ($note.content -eq 'online installer integration note') 'Personal note was lost.'
     Assert-Integration ($tags.tags -contains 'installer test tag') 'Personal tags were lost.'
     Assert-Integration (@($blacklist.rows|Where-Object code -eq $Code).Count -eq 1) 'Blacklist membership was lost.'
+    if ($metadata.capabilities.personal_preferences) {
+        $preferences=Invoke-RestMethod ($Url+'/api/settings/preferences')
+        Assert-Integration ($preferences.values.relation_height -eq 930) 'Saved display preferences were lost.'
+    }
 }
 
 try {
@@ -69,6 +73,12 @@ try {
     Assert-Integration (-not $first.Reused) 'First install was not fresh.'
     Assert-Integration ($first.Website -ne '') 'First install did not return a live website.'
     $metadata=Invoke-RestMethod ($first.Website+'/api/meta')
+    if ($metadata.capabilities.personal_preferences) {
+        $preferencesUrl=$first.Website+'/api/settings/preferences'
+        $preferences=Invoke-RestMethod $preferencesUrl
+        $body=@{storage_id=$preferences.storage_id;values=@{relation_height=930}}|ConvertTo-Json
+        $null=Invoke-RestMethod $preferencesUrl -Method Post -ContentType 'application/json' -Body $body
+    }
     $day=Invoke-RestMethod ($first.Website+'/api/date?date='+$metadata.latest_date)
     $code=$day.rows[0].code
     $tag=Invoke-RestMethod ($first.Website+'/api/stock-tags?code='+$code)

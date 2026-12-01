@@ -14,6 +14,8 @@ const context = vm.createContext({
   relationStockButton: () => "", relationDateButton: () => ""
 });
 function load(from, to) { vm.runInContext(source.slice(source.indexOf(from), source.indexOf(to)), context); }
+vm.runInContext(fs.readFileSync(require.resolve("../web/personal-preferences.js"), "utf8"), context);
+context.PersonalPreferences.initialize(false);
 load("function escapeHTML", "function debounce");
 load("function emptyHTML", "function loadingHTML");
 load("function stockTags", "function renderTagEditor");

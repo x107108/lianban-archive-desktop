@@ -118,6 +118,8 @@ const context = vm.createContext({
   }
 });
 function load(start, end) {vm.runInContext(source.slice(source.indexOf(start), source.indexOf(end)), context);}
+vm.runInContext(fs.readFileSync(require.resolve("../web/personal-preferences.js"), "utf8"), context);
+context.PersonalPreferences.initialize(false);
 load("function escapeHTML", "const RECENT_STOCKS_KEY");
 load("function dateLabel", "function debounce");
 load("function stockTags", "function codeDigits");

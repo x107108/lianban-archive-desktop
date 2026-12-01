@@ -594,6 +594,10 @@ const IntradayCompare = (() => {
     syncContext();
     return {
       syncContext,
+      refreshRecentTargets() {
+        recentTargets = targetHistory?.read() || [];
+        renderRecentTargets();
+      },
       updateStockProfile(code, changes) {
         const stock = stocks.find(row => row.code === code);
         if (!stock) return;

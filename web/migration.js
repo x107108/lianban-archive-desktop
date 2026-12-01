@@ -70,10 +70,10 @@ if (typeof document !== "undefined") {
   const description = document.createElement("p");
   description.textContent = online
     ? "导出当前浏览器的标签、标签层级、备注历史、黑名单和股东屏蔽选择。在 Windows 或 Mac 共享版点击“导入个人数据”，选择导出的文件即可。请在原来编辑数据的浏览器及域名操作。"
-    : "选择线上网站导出的 JSON 文件。确认后先备份本机数据库，再合并标签、备注历史与黑名单。保留本机已有记录；同名标签的父级、已保存的股东屏蔽选择以本机为准。重复导入会去重。";
+    : "选择网页版导出的 JSON 文件。标签、备注历史、黑名单、最近查看和筛选偏好会合并到当前数据文件夹。同名标签的父级和已保存的偏好以本机为准。";
   const privacy = document.createElement("p");
   privacy.className = "muted";
-  privacy.textContent = online ? "文件含你的私人备注，请自行保管。导出不会清除原数据，也不会将个人数据上传服务器。" : "数据仅导入当前电脑。备份保存在本安装目录的 data/backups 中。";
+  privacy.textContent = online ? "文件含你的私人备注，请自行保管。导出不会清除原数据，也不会将个人数据上传服务器。" : "导入前会在当前数据文件夹的 backups 子目录保存快照。重复导入会去重。";
   const status = document.createElement("p");
   status.className = "migration-status";
   status.setAttribute("role", "status");
@@ -113,21 +113,24 @@ if (typeof document !== "undefined") {
     if (!response.ok) throw new Error(data.error || "操作暂未完成，请重试。");
     return data;
   }
-  const post = (action, data) => send("/__desktop__/personal-data/" + action,
-    {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)});
+  const post = (action, data, directory) => send("/__desktop__/personal-data/" + action,
+    {method: "POST", headers: {"Content-Type": "application/json",
+      ...(directory && {"X-Migration-Directory": encodeURIComponent(directory)})}, body: JSON.stringify(data)});
   input.onchange = async () => {
     primary.disabled = true;
     pending = null;
+    status.textContent = "";
     const file = input.files[0];
     if (!file) return;
     try {
       if (file.size > 20 * 1024 * 1024) throw new Error("迁移文件不能超过 20 MB。");
       const value = JSON.parse(await file.text());
       const counts = await post("preview", value);
-      pending = value;
-      status.textContent = `文件已核对：${counts.tag_stocks} 只股票的标签、${counts.hierarchy} 个标签层级、${counts.notes} 条备注、${counts.blacklist} 只黑名单股票。`;
+      if (input.files[0] !== file) return;
+      pending = {value, directory: counts.directory};
+      status.textContent = `将导入 ${counts.directory}。文件包含 ${counts.tag_stocks} 只股票的标签、${counts.hierarchy} 个标签层级、${counts.notes} 条备注、${counts.blacklist} 只黑名单股票和 ${counts.preference_groups} 项个人偏好。`;
       primary.disabled = false;
-    } catch (error) { status.textContent = error.message; }
+    } catch (error) { if (input.files[0] === file) status.textContent = error.message; }
   };
   primary.onclick = async () => {
     primary.disabled = true;
@@ -148,23 +151,17 @@ if (typeof document !== "undefined") {
         status.textContent = `已生成迁移文件，包含 ${value.stocks.length} 只股票的个人记录。下载完成后，在共享版导入该文件。`;
       } else {
         status.textContent = "正在备份并导入，请稍候…";
-        const result = await post("import", pending);
-        let preferenceFailed = false;
-        for (const [key, value] of Object.entries(result.preferences || {})) {
-          try { if (localStorage.getItem(key) === null) localStorage.setItem(key, value); }
-          catch { preferenceFailed = true; }
-        }
+        input.disabled = true;
+        const result = await post("import", pending.value, pending.directory);
         status.textContent = result.already_imported ? "这份文件已经导入过，未重复添加记录。"
-          : `导入完成：新增 ${result.added_tags} 个标签归属、${result.added_notes} 条备注、${result.added_blacklist} 只黑名单股票。${result.hierarchy_conflicts ? `有 ${result.hierarchy_conflicts} 个同名标签父级采用本机设置。` : ""}备份：${result.backup}。`;
-        if (preferenceFailed) status.textContent += "浏览器未能保存股东屏蔽选择，请手动设置；数据库记录已导入。";
+          : `已新增 ${result.added_tags} 个标签归属、${result.added_notes} 条备注、${result.added_blacklist} 只黑名单股票和 ${result.added_preferences} 项个人偏好。${result.hierarchy_conflicts ? `有 ${result.hierarchy_conflicts} 个同名标签父级采用本机设置。` : ""}备份位置为 ${result.backup}。`;
         imported = true;
         close.textContent = "完成并刷新";
         close.onclick = () => location.reload();
         pending = null;
-        input.disabled = true;
       }
     } catch (error) { status.textContent = error.message; }
-    finally { primary.disabled = !online && !pending; close.disabled = false; }
+    finally { primary.disabled = !online && !pending; input.disabled = imported; close.disabled = false; }
   };
   dialog.addEventListener("close", () => { if (imported) location.reload(); });
 }

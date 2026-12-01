@@ -13,38 +13,31 @@ function numberValue(value, digits = 0) {
   if (!numberFormats.has(digits)) numberFormats.set(digits, new Intl.NumberFormat("zh-CN", {minimumFractionDigits: digits, maximumFractionDigits: digits}));
   return numberFormats.get(digits).format(Number(value));
 }
-const RECENT_STOCKS_KEY = "limit-up-archive.recent-stocks.v1";
-const RECENT_TREND_TARGETS_KEY = "limit-up-archive.recent-trend-targets.v1";
-const RELATION_HEIGHT_KEY = "limit-up-archive.relation-height.v1";
+const RECENT_STOCKS_KEY = "recent_stocks";
+const RECENT_TREND_TARGETS_KEY = "recent_trend_targets";
+const RELATION_HEIGHT_KEY = "relation_height";
 function normalizeRelationHeight(value) {
   const height = Number(value);
   return String(value ?? "").trim() && Number.isFinite(height) ? Math.min(1600, Math.max(600, Math.round(height))) : 880;
 }
 function readRelationHeight() {
-  try { return normalizeRelationHeight(localStorage.getItem(RELATION_HEIGHT_KEY)); }
-  catch { return 880; }
+  return normalizeRelationHeight(PersonalPreferences.read(RELATION_HEIGHT_KEY));
 }
 function applyRelationHeight(value, remember = true) {
   const height = normalizeRelationHeight(value);
   $("relation-height").value = String(height);
   $("stock-relations").style.setProperty("--relation-height", `${height}px`);
-  if (remember) { try { localStorage.setItem(RELATION_HEIGHT_KEY, String(height)); } catch {} }
+  if (remember) PersonalPreferences.write(RELATION_HEIGHT_KEY, height);
 }
 function normalizeRecentStocks(items) {
-  const seen = new Set();
-  return (Array.isArray(items) ? items : []).filter(stock => {
-    if (!stock || typeof stock.code !== "string" || !/^\d{6}$/.test(stock.code) || typeof stock.name !== "string" || !stock.name.trim() || stock.name.length > 80 || seen.has(stock.code)) return false;
-    seen.add(stock.code);
-    return true;
-  }).slice(0, 10).map(stock => ({code: String(stock.code), name: stock.name.trim()}));
+  return PersonalPreferences.normalizeRecentStocks(items);
 }
 function readRecentStocks(key = RECENT_STOCKS_KEY) {
-  try { return normalizeRecentStocks(JSON.parse(localStorage.getItem(key) || "[]")); }
-  catch { return []; }
+  return PersonalPreferences.read(key) || [];
 }
 function rememberRecentStock(key, stock, previous = []) {
   const recent = normalizeRecentStocks([stock, ...readRecentStocks(key), ...previous]);
-  try { localStorage.setItem(key, JSON.stringify(recent)); } catch {}
+  PersonalPreferences.write(key, recent);
   return recent;
 }
 function renderRecentStocks() {
@@ -82,7 +75,8 @@ async function request(path, channel, {reuse = false, ...options} = {}) {
     const previous = pages?.get(channel);
     const memory = previous?.path === path && !options.method ? previous : null;
     let cache = null, cached = null;
-    if ((!options.method || options.method === "GET") && path.startsWith("/api/") && !["/api/meta", "/api/stocks", "/api/settings/storage"].includes(path.split("?")[0]) && typeof caches !== "undefined") {
+    const useBrowserCache = state.meta && !state.meta.capabilities?.personal_preferences;
+    if (useBrowserCache && (!options.method || options.method === "GET") && path.startsWith("/api/") && !["/api/meta", "/api/stocks", "/api/settings/storage"].includes(path.split("?")[0]) && typeof caches !== "undefined") {
       try {
         cache = await caches.open("lianban-query-v1");
         if (!memory) cached = await cache.match(path);
@@ -90,7 +84,7 @@ async function request(path, channel, {reuse = false, ...options} = {}) {
     }
     const headers = { Accept: "application/json", ...options.headers };
     if (memory || cached) headers["If-None-Match"] = memory?.etag || cached.headers.get("ETag");
-    const response = await fetch(path, { ...options, signal: controller.signal, headers, ...(cache ? {cache: "no-store"} : {}) });
+    const response = await fetch(path, { ...options, signal: controller.signal, headers, cache: "no-store" });
     if (response.status === 304 && memory) return memory.data;
     if (response.status === 304 && cached) {
       const data = await cached.json();
@@ -178,24 +172,23 @@ function sharedStockFilterEnabled(value) {
 
 function readStockFilter(param, legacyValue, defaultChecked = false) {
   const legacyChecked = legacyValue === "1" ? true : legacyValue === "0" ? false : undefined;
-  try {
-    const saved = localStorage.getItem(STOCK_FILTER_PREFIX + param);
-    if (saved !== null) return sharedStockFilterEnabled(saved);
-    if (legacyChecked !== undefined) rememberStockFilter(param, legacyChecked);
-  } catch {}
+  const saved = PersonalPreferences.read(param);
+  if (saved !== undefined) return saved;
+  if (!PersonalPreferences.local && legacyChecked !== undefined) rememberStockFilter(param, legacyChecked);
   return legacyChecked ?? defaultChecked;
 }
 
 function rememberStockFilter(param, checked) {
-  // A fresh write notifies other tabs even if this tab chose the saved default again.
-  try { localStorage.setItem(STOCK_FILTER_PREFIX + param, `${checked ? "1" : "0"}:${Date.now()}`); } catch {}
+  PersonalPreferences.write(param, checked);
 }
 
 function syncStockFilter(event) {
-  if (!state.meta || !event.key?.startsWith(STOCK_FILTER_PREFIX)) return;
+  if (PersonalPreferences.local || !state.meta || !event.key?.startsWith(STOCK_FILTER_PREFIX)) return;
   const filter = STOCK_FILTERS.find(([param]) => event.key === STOCK_FILTER_PREFIX + param);
   if (!filter) return;
-  const [param, field, id] = filter, checked = sharedStockFilterEnabled(event.newValue);
+  applySharedStockFilter(filter, sharedStockFilterEnabled(event.newValue));
+}
+function applySharedStockFilter([param, field, id], checked) {
   const changed = state[field] !== checked;
   $(id).checked = checked;
   const relation = param.startsWith("relation_");
@@ -2539,11 +2532,7 @@ const SHAREHOLDER_FILTER_GROUPS = [
 
 function shareholderTypeBlocked(type) {
   if (!state.shareholderBlockedTypes) {
-    let entries = [];
-    try {
-      const saved = JSON.parse(localStorage.getItem("limit-up-archive.shareholder-blocked-types.v1") || "[]");
-      if (Array.isArray(saved)) entries = saved.filter(item => Array.isArray(item) && typeof item[0] === "string" && typeof item[1] === "boolean");
-    } catch {}
+    const entries = PersonalPreferences.read("shareholder_blocked_types") || [];
     state.shareholderBlockedTypes = new Map(entries);
     for (const split of ["香港中央结算有限公司", "企业股东", "AMC"]) {
       if (!state.shareholderBlockedTypes.has(split)) state.shareholderBlockedTypes.set(split, state.shareholderBlockedTypes.get("其他") ?? true);
@@ -5183,6 +5172,7 @@ async function loadStorageSettings(choose = false) {
     method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({choose: true}),
   } : {};
   try {
+    if (choose && !await PersonalPreferences.flush()) throw new Error("个人设置尚未保存，请重试后再切换文件夹。");
     let result = await request("/api/settings/storage", "storage", options);
     let waited = false;
     while (result?.status === "choosing" || result?.status === "switching") {
@@ -5802,7 +5792,7 @@ $("shareholder-tooltip").addEventListener("change", event => {
   const tooltip = $("shareholder-tooltip"), group = SHAREHOLDER_FILTER_GROUPS.find(item => item.id === input.dataset.shareholderBlockGroup);
   for (const type of group.types) state.shareholderBlockedTypes.set(type, input.checked);
   syncShareholderAlertIcons();
-  try { localStorage.setItem("limit-up-archive.shareholder-blocked-types.v1", JSON.stringify([...state.shareholderBlockedTypes])); } catch {}
+  PersonalPreferences.write("shareholder_blocked_types", [...state.shareholderBlockedTypes]);
   state.shareholderLimit = 50;
   updateShareholderTooltip();
   tooltip.scrollTop = 0;
@@ -5900,7 +5890,7 @@ $("recent-stock-list").addEventListener("click", event => {
   if (button) chooseStock({code: button.dataset.recentCode, name: button.dataset.recentName});
 });
 window.addEventListener("storage", event => {
-  if (event.key === RECENT_STOCKS_KEY || event.key === null) {
+  if (!PersonalPreferences.local && (event.key === "limit-up-archive.recent-stocks.v1" || event.key === null)) {
     state.recentStocks = readRecentStocks();
     renderRecentStocks();
   }
@@ -6024,16 +6014,45 @@ async function restoreFromURL({remember = false} = {}) {
   else await loadDate();
 }
 
+function applyPersonalPreferences(keys) {
+  if (keys.includes(RELATION_HEIGHT_KEY)) applyRelationHeight(readRelationHeight(), false);
+  if (keys.includes(RECENT_STOCKS_KEY)) {
+    state.recentStocks = readRecentStocks();
+    renderRecentStocks();
+  }
+  if (keys.includes(RECENT_TREND_TARGETS_KEY)) globalThis.intradayComparisonUI?.refreshRecentTargets();
+  if (keys.includes("shareholder_blocked_types")) {
+    state.shareholderBlockedTypes = null;
+    syncShareholderAlertIcons();
+    if (state.shareholderData) updateShareholderTooltip();
+  }
+  for (const filter of STOCK_FILTERS) {
+    if (keys.includes(filter[0])) applySharedStockFilter(filter, readStockFilter(filter[0]));
+  }
+  for (const [param, id] of SEVEN_FILTERS) {
+    if (keys.includes(param)) $(id).checked = readStockFilter(param, null, true);
+  }
+  if (state.tab === "seven" && SEVEN_FILTERS.some(([key]) => keys.includes(key))) loadSeven();
+  if (keys.includes("timeline_gem")) {
+    $("minute-timeline-exclude-gem").checked = readStockFilter("timeline_gem", null, true);
+    if (state.tab === "intraday" && state.intradayPane !== "compare") loadMinuteTimeline();
+  }
+  if (keys.some(key => key.startsWith("abnormal_"))) abnormalPage.refreshFilters();
+}
+
 async function initialize() {
   for (const id of ["trade-date", "minute-date", "cycle-day-date", "abnormal-date"]) globalThis.TradingCalendar?.sync($(id), []);
-  applyRelationHeight(readRelationHeight(), false);
-  state.recentStocks = readRecentStocks();
-  renderRecentStocks();
   try {
     clearError();
     const meta = await request("/api/meta", "meta");
     if (!meta) return;
     state.meta = meta;
+    await PersonalPreferences.initialize(meta.capabilities?.personal_preferences, applyPersonalPreferences, showError);
+    applyPersonalPreferences([RELATION_HEIGHT_KEY, RECENT_STOCKS_KEY, RECENT_TREND_TARGETS_KEY, "shareholder_blocked_types"]);
+    // Older versions kept a few complete query responses (including stock notes) on this origin.
+    if (meta.capabilities?.personal_preferences && typeof caches !== "undefined") {
+      await caches.delete("lianban-query-v1").catch(() => {});
+    }
     renderMeta(meta);
     await restoreFromURL({remember: true});
   } catch (error) { showError(error, initialize); $("date-table-area").innerHTML = emptyHTML("等待连接历史数据库", "服务连接成功后，将展示真实的历史涨停记录。", "calendar"); $("date-table-area").setAttribute("aria-busy", "false"); }
@@ -6053,7 +6072,9 @@ updateBackToTop();
 
 window.addEventListener("popstate", () => { if (state.meta) return restoreFromURL(); });
 window.addEventListener("storage", syncStockFilter);
-document.addEventListener("visibilitychange", () => { if (!document.hidden && state.meta) refreshMeta(); });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state.meta) { refreshMeta(); PersonalPreferences.refresh(); }
+});
 new ResizeObserver(updateQueryStickyOffset).observe($("stock-sticky"));
 // A comparison with several volume charts can grow past the normal chart height.
 const minuteWorkspace = $("minute-chart").closest(".minute-workspace");

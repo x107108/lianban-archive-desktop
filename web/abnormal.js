@@ -388,12 +388,7 @@ const abnormalPage = (() => {
     $("abnormal-next").addEventListener("click", () => changeDate(dates().find(day => day > model.date)));
     for (const [id, param] of filters) $(id).addEventListener("change", event => {
       rememberStockFilter(param, event.target.checked);
-      model.limit = pageSize;
-      if (model.suspensions?.date === model.date) renderSuspensions(model.suspensions);
-      if (!model.data) return;
-      renderDisclosures(model.data);
-      renderWatch(model.data.monitor);
-      if (model.pane === "metrics") loadQuotes();
+      renderFilters();
     });
     $("abnormal-more").addEventListener("click", () => { model.limit += pageSize; loadQuotes(); });
     $("abnormal-search-form").addEventListener("submit", event => {
@@ -404,5 +399,17 @@ const abnormalPage = (() => {
     });
   }
 
-  return {bind, restore, leave, load, urlParams, updateDateField: dateField};
+  function renderFilters() {
+    model.limit = pageSize;
+    if (model.suspensions?.date === model.date) renderSuspensions(model.suspensions);
+    if (!model.data) return;
+    renderDisclosures(model.data);
+    renderWatch(model.data.monitor);
+    if (model.pane === "metrics") loadQuotes();
+  }
+  function refreshFilters() {
+    for (const [id, param] of filters) $(id).checked = readStockFilter(param, null, true);
+    if (state.tab === "abnormal") renderFilters();
+  }
+  return {bind, restore, leave, load, urlParams, updateDateField: dateField, refreshFilters};
 })();

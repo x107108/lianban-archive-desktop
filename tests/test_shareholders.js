@@ -8,6 +8,8 @@ const pending=[], marketRequests=[];
 const tradeDate={value:"2026-10-29"};
 const context=vm.createContext({$:id=>id==="trade-date"?tradeDate:id==="shareholder-info-dialog"?infoDialog:id==="shareholder-info-content"?infoContent:tooltip,state:{requests:{}},URLSearchParams,setTimeout,clearTimeout,
   document:{},window:{innerWidth:1200,innerHeight:800},request:(url)=>new Promise((resolve,reject)=>(url.startsWith("/api/stock-market-values?")?marketRequests:pending).push({url,resolve,reject}))});
+vm.runInContext(fs.readFileSync(require.resolve("../web/personal-preferences.js"), "utf8"), context);
+context.PersonalPreferences.initialize(false);
 vm.runInContext(source.slice(source.indexOf("function escapeHTML"),source.indexOf("function textValue")),context);
 vm.runInContext(source.slice(source.indexOf("function hideShareholderTooltip"),source.indexOf("function hideStockNoteTooltip")),context);
 vm.runInContext(source.slice(source.indexOf("function shareholderHasAlert"),source.indexOf("function renderStockCard")),context);

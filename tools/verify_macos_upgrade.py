@@ -36,6 +36,9 @@ run(old, 'install')
 python = old / '.runtime/macos/python/bin/python3'
 subprocess.run([str(python), '-c', "import database as d; c=d.connect(); code=c.execute('SELECT code FROM stocks LIMIT 1').fetchone()[0]; d.save_stock_note(c,code,'Mac升级保留备注',0); print('PERSONAL_FIXTURE_OK')"], cwd=old, check=True)
 run(old, 'start')
+subprocess.run([str(python), '-c',
+                'import database as d, local_preferences as p; p.preferences(d.local_db_path(), {"relation_height": 930})'],
+               cwd=old, check=True)
 (base / 'active.txt').write_text('versions/old\n')
 new = copy('new', '2026.11.02')
 def upgrade(root, check=True):
@@ -44,13 +47,18 @@ upgrade(new)
 assert (base / 'active.txt').read_text().strip() == 'versions/new'
 new_python = new / '.runtime/macos/python/bin/python3'
 subprocess.run([str(new_python), '-c', "import database as d; c=d.connect(); assert c.execute(\"SELECT COUNT(*) FROM stock_note_entries WHERE content='Mac升级保留备注'\").fetchone()[0]==1; print('MIGRATED_NOTE_OK')"], cwd=new, check=True)
-assert list((base / 'snapshots').glob('*.sqlite3'))
+subprocess.run([str(new_python), '-c',
+                'import database as d, local_preferences as p; assert p.preferences(d.local_db_path())["relation_height"] == 930'],
+               cwd=new, check=True)
+assert list((base / 'snapshots').glob('before-*.sqlite3'))
+assert list((base / 'snapshots').glob('personal-preferences-*.sqlite3'))
 upgrade(new)
 external = base / '已有档案'
 external.mkdir()
 run(new, 'stop')
-subprocess.run([str(new_python), '-c', 'import sys; from backup_db import snapshot; snapshot(sys.argv[1], sys.argv[2])',
-                str(new / 'data/archive.sqlite3'), str(external / 'archive.sqlite3')], cwd=new, check=True)
+for name in ('archive.sqlite3', 'personal-preferences.sqlite3'):
+    subprocess.run([str(new_python), '-c', 'import sys; from backup_db import snapshot; snapshot(sys.argv[1], sys.argv[2])',
+                    str(new / 'data' / name), str(external / name)], cwd=new, check=True)
 (new / '.lianban-storage.json').write_text(json.dumps({'directory': str(external)}))
 run(new, 'start')
 broken = copy('broken', '2026.11.03', broken=True)

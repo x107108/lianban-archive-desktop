@@ -15,13 +15,26 @@ const json = (value, tag = 'W/"first"') => new Response(JSON.stringify(value), {
 });
 let next;
 function reload(storage = {open: async () => store}) {
-  const context = vm.createContext({state: {requests: {}}, AbortController, setTimeout, clearTimeout,
+  const context = vm.createContext({state: {requests: {}, meta: {capabilities: {}}}, AbortController, setTimeout, clearTimeout,
     caches: storage, fetch: async (path, options) => {calls.push({path, options}); return next(path, options);}});
   vm.runInContext(source.slice(source.indexOf("async function request("), source.indexOf("function showError(")), context);
   return context;
 }
 (async () => {
   const path = "/api/stock?code=001229";
+  const localPage = reload();
+  localPage.state.meta.capabilities.personal_preferences = true;
+  next = async (_, options) => {
+    assert.equal(options.cache, "no-store");
+    return json(data);
+  };
+  assert.deepEqual(await localPage.request(path, "local-stock", {reuse: true}), data);
+  assert.equal(responses.has(path), false, "personal tags, notes and blacklist flags stay out of persistent browser caches");
+  next = async (_, options) => {
+    assert.equal(options.headers["If-None-Match"], 'W/"first"');
+    return new Response(null, {status: 304});
+  };
+  assert.deepEqual(await localPage.request(path, "local-stock", {reuse: true}), data);
   let page = reload();
   next = async () => json(data);
   const remembered = await page.request(path, "stock", {reuse: true});

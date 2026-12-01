@@ -7,6 +7,7 @@ const vm = require("node:vm");
 const html = readFileSync(join(__dirname, "../web/index.html"), "utf8");
 const source = readFileSync(join(__dirname, "../web/abnormal.js"), "utf8");
 const appSource = readFileSync(join(__dirname, "../web/app.js"), "utf8");
+const preferenceSource = readFileSync(require.resolve("../web/personal-preferences.js"), "utf8");
 const preferences = appSource.match(/^const STOCK_FILTER_PREFIX = .*;$/m)[0] + "\n" +
   appSource.slice(appSource.indexOf("function sharedStockFilterEnabled"), appSource.indexOf("function syncStockFilter"));
 const day = "2026-12-01";
@@ -49,6 +50,8 @@ function makePage(candidates, quotesFor, {
         disclosure_missing_dates: disclosureMissingDates, unavailable_sources: [], candidates, monitor}, params);
     },
   });
+  vm.runInContext(preferenceSource, context);
+  context.PersonalPreferences.initialize(false);
   vm.runInContext(preferences, context);
   const page = vm.runInContext(source + "\nabnormalPage", context);
   page.bind();

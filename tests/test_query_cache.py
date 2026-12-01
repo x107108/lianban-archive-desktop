@@ -48,7 +48,7 @@ class LocalQueryCacheTests(unittest.TestCase):
         with patch.object(app, "read_api", return_value=payload) as read:
             first = self.request(self.stock_path)
             self.assertGreater(len(first["body"]), 512 * 1024)
-            self.assertEqual(first["headers"]["Cache-Control"], "private, no-cache")
+            self.assertEqual(first["headers"]["Cache-Control"], "no-store")
             self.assertEqual(first["status"], 200)
             cached = self.request(self.stock_path, first["headers"]["ETag"])
             self.assertEqual(cached["status"], 304)

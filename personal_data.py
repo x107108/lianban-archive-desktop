@@ -9,6 +9,7 @@ import sqlite3
 import uuid
 
 import database as db
+import local_preferences
 
 MAX_BYTES = 20 * 1024 * 1024
 
@@ -79,38 +80,71 @@ def validate(data):
                 raise ValueError('标签层级存在循环或缺少父级。')
             seen.add(parent)
             parent = hierarchy[parent]['parent'].casefold()
-    preferences = data.get('preferences', {})
-    allowed = {'limit-up-archive.shareholder-blocked-types.v1'}
-    if not isinstance(preferences, dict) or set(preferences) - allowed:
+    legacy = data.get('preferences', {})
+    shareholder_key = 'limit-up-archive.shareholder-blocked-types.v1'
+    if not isinstance(legacy, dict) or set(legacy) - {shareholder_key}:
         raise ValueError('文件中的浏览器偏好格式无效。')
-    for value in preferences.values():
-        if not isinstance(value, str) or len(value) > 2000 or not isinstance(json.loads(value), list) or any(not isinstance(v, str) or len(v) > 30 for v in json.loads(value)):
+    preferences = data.get('personal_preferences', {})
+    local_preferences.validate(preferences)
+    if shareholder_key in legacy:
+        raw = legacy[shareholder_key]
+        if not isinstance(raw, str) or len(raw) > 2000:
             raise ValueError('文件中的股东屏蔽选择无效。')
+        selection = json.loads(raw)
+        if isinstance(selection, list) and all(isinstance(name, str) for name in selection):
+            selected = dict.fromkeys(selection, True)
+            for name in ('基金', '其他', 'QFII'):
+                selected.setdefault(name, False)
+            selection = [list(pair) for pair in selected.items()]
+        old_preferences = {'shareholder_blocked_types': selection}
+        local_preferences.validate(old_preferences)
+        preferences = {**old_preferences, **preferences}
     return {'format': 'lianban-personal-data', 'version': 1, 'stocks': clean,
-            'hierarchy': list(hierarchy.values()), 'preferences': preferences}
+            'hierarchy': list(hierarchy.values()), 'preferences': legacy, 'personal_preferences': preferences}
 
 
 def summary(data):
     return {'stocks': len(data['stocks']), 'tag_stocks': sum('tags' in r for r in data['stocks']),
             'notes': sum(len(r.get('notes', [])) for r in data['stocks']),
-            'blacklist': sum(r.get('blacklisted', False) for r in data['stocks']), 'hierarchy': len(data['hierarchy'])}
+            'blacklist': sum(r.get('blacklisted', False) for r in data['stocks']), 'hierarchy': len(data['hierarchy']),
+            'preference_groups': len(data['personal_preferences'])}
 
 
 def import_data(path, data):
-    digest = hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    # Preserve the archive import marker written by older desktop versions.
+    records = {key: value for key, value in data.items() if key != 'personal_preferences'}
+    digest = hashlib.sha256(json.dumps(records, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    preferences = data['personal_preferences']
     path = Path(path).resolve()
     with closing(db.connect(path)) as conn:
         conn.execute('CREATE TABLE IF NOT EXISTS personal_data_imports(digest TEXT PRIMARY KEY, imported_at TEXT NOT NULL)')
-        if conn.execute('SELECT 1 FROM personal_data_imports WHERE digest=?', (digest,)).fetchone():
-            return {**summary(data), 'already_imported': True, 'preferences': data['preferences']}
+        already_imported = conn.execute('SELECT 1 FROM personal_data_imports WHERE digest=?', (digest,)).fetchone()
+        missing = set(preferences)
+        if preferences:
+            conn.execute('ATTACH DATABASE ? AS personal', (str(path.with_name('personal-preferences.sqlite3')),))
+            conn.execute('CREATE TABLE IF NOT EXISTS personal.preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+            missing.difference_update(row[0] for row in conn.execute('SELECT key FROM personal.preferences'))
+        if already_imported and not missing:
+            return {**summary(data), 'already_imported': True, 'added_preferences': 0}
         backup = path.parent / 'backups' / ('before-personal-import-' + uuid.uuid4().hex + '.sqlite3')
         backup.parent.mkdir(exist_ok=True)
         with closing(sqlite3.connect(backup)) as target:
             conn.backup(target)
+        if missing:
+            preferences_backup = backup.with_stem(backup.stem + '-preferences')
+            with closing(sqlite3.connect(preferences_backup)) as target:
+                conn.backup(target, name='personal')
         counts = {'added_tags': 0, 'added_notes': 0, 'added_blacklist': 0, 'hierarchy_conflicts': 0}
+        result = {**summary(data), 'backup': str(backup), 'already_imported': False, 'added_preferences': 0}
         now = db.now_iso()
         with conn:
             conn.execute('BEGIN IMMEDIATE')
+            if missing:
+                result['added_preferences'] = conn.executemany(
+                    'INSERT OR IGNORE INTO personal.preferences (key,value) VALUES (?,?)',
+                    [(key, json.dumps(preferences[key], ensure_ascii=False)) for key in sorted(missing)]).rowcount
+            if conn.execute('SELECT 1 FROM personal_data_imports WHERE digest=?', (digest,)).fetchone():
+                return {**result, **counts}
             for row in data['stocks']:
                 code = row['code']
                 conn.execute('INSERT OR IGNORE INTO stocks VALUES (?,?,?,?)', (code, row['name'], db.market_for(code), now[:10]))
@@ -157,5 +191,4 @@ def import_data(path, data):
             revision = db.tag_alias_revision(conn) + 1
             conn.execute("INSERT INTO settings VALUES ('tag_alias_revision',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(revision),))
             conn.execute('INSERT INTO personal_data_imports VALUES (?,?)', (digest, now))
-        return {**summary(data), **counts, 'backup': 'data/backups/' + backup.name,
-                'already_imported': False, 'preferences': data['preferences']}
+        return {**result, **counts}

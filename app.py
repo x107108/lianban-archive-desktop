@@ -222,6 +222,8 @@ def read_api(server, path):
             metadata = cached_archive_result(server, "archive-meta", lambda: db.meta(conn))
             metadata["capabilities"] = {"edit_tags": editable, "edit_blacklist": editable, "edit_notes": editable,
                                         "manage_tags": editable, "limit_down": editable, "abnormal": editable}
+            if isinstance(server, LocalServer):
+                metadata["capabilities"]["personal_preferences"] = True
             if getattr(server, "storage_config", None):
                 metadata["capabilities"]["local_storage"] = True
                 metadata["storage_revision"] = server.storage_revision
@@ -359,7 +361,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Cache-Control", "private, no-cache" if etag else "no-store")
+        self.send_header("Cache-Control", "no-store")
         if etag:
             self.send_header("ETag", etag)
         self.end_headers()
@@ -370,7 +372,7 @@ class Handler(SimpleHTTPRequestHandler):
         if not parsed.path.startswith("/api/"):
             if parsed.path in ("/", "/index.html", "/styles.css", "/boardui-home.css", "/ui-theme.js", "/app.js",
                                "/intraday-compare.css", "/intraday-compare.js", "/abnormal.css", "/abnormal.js",
-                               "/trading-calendar.css", "/trading-calendar.js", "/favicon.ico") or parsed.path in FONT_ASSETS | IMAGE_ASSETS:
+                               "/trading-calendar.css", "/trading-calendar.js", "/personal-preferences.js", "/favicon.ico") or parsed.path in FONT_ASSETS | IMAGE_ASSETS:
                 return super().do_GET()
             return self.reply({"error": "页面不存在"}, 404)
         try:
@@ -399,7 +401,7 @@ class Handler(SimpleHTTPRequestHandler):
                     if cached is not None:
                         return self.reply_json(cached, etag=etag)
                     self.send_response(304)
-                    self.send_header("Cache-Control", "private, no-cache")
+                    self.send_header("Cache-Control", "no-store")
                     self.send_header("ETag", etag)
                     self.end_headers()
                     return
@@ -513,45 +515,66 @@ class LocalHandler(Handler):
     def do_GET(self):
         path = urlparse(self.path).path
         if path == "/api/settings/storage":
-            return self.storage_settings()
+            return self.local_settings(path)
         if not path.startswith("/api/"):
             return super().do_GET()
         with self.server.data_request() as allowed:
             if allowed:
+                if path == "/api/settings/preferences":
+                    return self.local_settings(path)
                 return super().do_GET()
             return self.reply({"error": "正在切换数据目录，请稍后重试。"}, 503)
 
     def do_POST(self):
-        if urlparse(self.path).path == "/api/settings/storage":
-            return self.storage_settings()
+        path = urlparse(self.path).path
+        if path == "/api/settings/storage":
+            return self.local_settings(path)
         with self.server.data_request() as allowed:
             if allowed:
+                if path == "/api/settings/preferences":
+                    return self.local_settings(path)
                 return super().do_POST()
             return self.reply({"error": "正在切换数据目录，请稍后重试。"}, 503)
 
-    def storage_settings(self):
-        if not self.server.storage_config:
+    def local_settings(self, path):
+        personal = path == "/api/settings/preferences"
+        if not personal and not self.server.storage_config:
             return self.reply({"error": "接口不存在"}, 404)
         host = self.headers.get("Host", "")
         port = self.server.server_port
         origin = self.headers.get("Origin")
         if host not in (f"127.0.0.1:{port}", f"localhost:{port}") or (origin and origin != f"http://{host}"):
             return self.reply({"error": "请从本地网站打开设置。"}, 403)
-        if self.command == "GET":
-            return self.reply(self.server.storage_settings())
-        if self.headers.get("Content-Type", "").split(";", 1)[0].strip() != "application/json":
-            return self.reply({"error": "请使用 JSON 提交数据目录。"}, 415)
         try:
+            if personal:
+                from local_preferences import preferences
+                archive = self.server.db_path
+                storage_id = str(archive)
+            if self.command == "GET":
+                if personal:
+                    return self.reply({"storage_id": storage_id, "values": preferences(archive)})
+                return self.reply(self.server.storage_settings())
+            if self.headers.get("Content-Type", "").split(";", 1)[0].strip() != "application/json":
+                return self.reply({"error": "请使用 JSON 提交设置。"}, 415)
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 16384:
-                return self.reply({"error": "数据目录内容大小无效。"}, 413)
+            if not 0 < length <= (65536 if personal else 16384):
+                return self.reply({"error": "设置内容大小无效。"}, 413)
             data = json.loads(self.rfile.read(length))
             if not isinstance(data, dict):
-                raise ValueError("数据目录格式无效。")
+                raise ValueError("设置格式无效。")
+            if personal:
+                if data.get("storage_id") != storage_id:
+                    return self.reply({"error": "数据目录已切换，请重新读取个人设置。"}, 409)
+                if data.get("values") is None or not isinstance(data.get("migrate", False), bool):
+                    raise ValueError("个人设置格式无效。")
+                values = preferences(archive, data["values"], migrate=data.get("migrate", False))
+                return self.reply({"storage_id": storage_id, "values": values})
             result = self.server.change_storage(data.get("directory"), choose=data.get("choose") is True)
             return self.reply(result, 202 if result["status"] in ("choosing", "switching") else 200)
         except (ValueError, OSError, RuntimeError) as exc:
             return self.reply({"error": str(exc)}, 400)
+        except sqlite3.Error:
+            return self.reply({"error": "无法读写个人设置，请检查当前数据文件夹。"}, 500)
 
 
 def initialize_archive(path):

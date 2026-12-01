@@ -200,19 +200,25 @@ function Copy-LianbanPersonalDatabase([string]$OldRoot, [string]$NewRoot, [strin
     if (-not $python.StartsWith($runtimePrefix,[StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid previous runtime path.' }
     $backupDir = Join-Path $Base 'backups'
     [void][IO.Directory]::CreateDirectory($backupDir)
-    $snapshot = Join-Path $backupDir ('archive-'+[datetime]::UtcNow.ToString('yyyyMMddTHHmmssZ')+'-'+[guid]::NewGuid().ToString('N')+'.sqlite3')
-    & $python -c 'import sys; from backup_db import snapshot; snapshot(sys.argv[1], sys.argv[2])' $source $snapshot
-    if ($LASTEXITCODE -ne 0) { throw 'Personal database snapshot failed. Previous data was retained.' }
+    $snapshotId = [datetime]::UtcNow.ToString('yyyyMMddTHHmmssZ')+'-'+[guid]::NewGuid().ToString('N')
+    $archiveFolder = [IO.Path]::GetDirectoryName($source)
+    foreach ($name in 'archive','personal-preferences') {
+        $database = Join-Path $archiveFolder ($name+'.sqlite3')
+        if (-not [IO.File]::Exists($database)) { continue }
+        $snapshot = Join-Path $backupDir ($name+'-'+$snapshotId+'.sqlite3')
+        & $python -c 'import sys; from backup_db import snapshot; snapshot(sys.argv[1], sys.argv[2])' $database $snapshot
+        if ($LASTEXITCODE -ne 0) { throw 'Personal database snapshot failed. Previous data was retained.' }
+        if (-not $usesExternalArchive) {
+            $target = Join-Path $NewRoot ('data\'+$name+'.sqlite3')
+            [IO.File]::Copy($snapshot,$target,$true)
+            if ((Get-LianbanHash $snapshot) -ne (Get-LianbanHash $target)) { throw 'Personal database copy failed.' }
+        }
+        Write-Host ('Personal database snapshot: '+$snapshot)
+    }
     if ($usesExternalArchive) {
         [IO.File]::Copy($locationFile,(Join-Path $NewRoot '.lianban-storage.json'))
     }
-    else {
-        $target = Join-Path $NewRoot 'data\archive.sqlite3'
-        [IO.File]::Copy($snapshot,$target,$true)
-        if ((Get-LianbanHash $snapshot) -ne (Get-LianbanHash $target)) { throw 'Personal database copy failed.' }
-    }
-    Write-Host ('Personal database snapshot: '+$snapshot)
-    return $snapshot
+    return (Join-Path $backupDir ('archive-'+$snapshotId+'.sqlite3'))
 }
 
 function Install-LianbanOnline {
