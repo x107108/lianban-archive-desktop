@@ -1,5 +1,19 @@
 # 首次发布验收 · 2026-10-20
 
+## v2026.12.01 · 同步本地 v2026.12.01.47（2026-12-01 22:03:20 正式发布）
+
+- 包构建提交 `e35d898`，公开标签指向其 README 说明提交 `d7ba30b`，业务来源 `4661d79`。559 项 Python 检查和 54 个 JavaScript 检查通过，保留公告、个人数据、安装与升级。
+- Windows 10/11 x64 包在 PowerShell 5.1 实际安装，从 v2026.11.27 升级保留中文标签、备注、黑名单及 SQLite 快照；数据目录切换和后续升级的数据位置迁移验证通过。
+- [Apple 芯片与 Intel Mac 原生流水线](https://github.com/x107108/lianban-archive-desktop/actions/runs/46662273656)通过干净安装、真实升级和失败恢复。新增数据目录的迁移及失败恢复由原生验收覆盖。
+- 查询日期核对、默认筛选以及来源覆盖规则沿用本地版本。现有公开分钟与盘口、通达信专业财报和股本资料无需额外行情组件，缺失记录按实际覆盖显示。
+- 三个正式文件及 SHA256SUMS.txt 匿名下载通过，包内运行文件散列全部一致。下载见 [共享版 v2026.12.01](https://github.com/x107108/lianban-archive-desktop/releases/tag/v2026.12.01)。
+
+| 正式文件 | 核对文件数 | SHA-256 |
+| --- | ---: | --- |
+| lianban-archive-desktop-v2026.12.01-macos-arm64.tar.gz | 125 | 7d985d71fb8f70847ae1e624ebb22367ced3198aafa0a336fb2f4fb44c96ea14 |
+| lianban-archive-desktop-v2026.12.01-macos-x86_64.tar.gz | 125 | 1a4c59fc019bce88dc4758e4e0cb4b52b21f9bb475e87414cf6fbb21d1973427 |
+| lianban-archive-desktop-v2026.12.01.zip | 116 | ed91ae45da67db0587a4755189f0981afa7f67c922ea40779064cabeb7cc4ae9 |
+
 ## v2026.11.27 · 八项改动同步（2026-11-27 15:51:24 正式发布）
 
 - 来源本地测试版 `c19e199`（v2026.11.26.7），正式分发提交 `a38be44`，Windows 清单 `47a48ff25dd85461`；仅按授权同步八项功能，保留安装封装、后台公告、原公开来源、默认屏蔽和各安装的个人资料保存方式。
