@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import database as db
-from provider import CALENDAR_SOURCE
+from provider import CALENDAR_SOURCE, RAW_DIR
 from sync_data import archive_coverage, archive_calendar
 
 
@@ -53,7 +53,7 @@ class SyncCoverageTests(unittest.TestCase):
 
     def test_multi_year_calendar_is_bounded_and_merged(self):
         spans = []
-        def fetch(start, end):
+        def fetch(start, end, *, raw_dir):
             spans.append((start, end))
             return [start, end], f"calendar-{len(spans)}.json"
         with patch("sync_data.trading_dates", side_effect=fetch), patch("sync_data.time.sleep"):
@@ -68,7 +68,7 @@ class SyncCoverageTests(unittest.TestCase):
     def test_short_tail_does_not_become_a_holiday_only_request(self):
         with patch("sync_data.trading_dates", return_value=(["2020-12-31"], "calendar.json")) as fetch:
             days, paths = archive_calendar("2020-01-01", "2021-01-02")
-        fetch.assert_called_once_with("2020-01-01", "2021-01-02")
+        fetch.assert_called_once_with("2020-01-01", "2021-01-02", raw_dir=RAW_DIR)
         self.assertEqual((days, paths), (["2020-12-31"], ["calendar.json"]))
 
 

@@ -28,7 +28,7 @@ function harness({analyzed = 0, editable = true, fail = false, hold = false, tot
       } finally {active--;}
     }
   });
-  vm.runInContext(source.slice(source.indexOf('async function loadMinuteTimeline'), source.indexOf('async function openMinuteTimelineNode')), context);
+  vm.runInContext(source.slice(source.indexOf('function minuteTimelineURL'), source.indexOf('async function openMinuteTimelineNode')), context);
   return {context, $, posts, renders, pending, records, peak: () => peak};
 }
 async function settled(h) {

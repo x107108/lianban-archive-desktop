@@ -19,6 +19,10 @@ SOURCE_URL = "https://data.eastmoney.com/tfpxx/"
 URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 
 
+def _market(code):
+    return "SH" if code.startswith("6") else "BJ" if code.startswith(("4", "8", "92")) else "SZ"
+
+
 def normalize(payload, day):
     """Validate complete pages; only full-session date coverage retains height."""
     if (isinstance(payload, dict) and payload.get("success") is False
@@ -38,8 +42,7 @@ def normalize(payload, day):
         code = row.get("SECURITY_CODE")
         if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code) or code in seen:
             raise ValueError("停复牌证券代码异常或重复")
-        suffix = "SH" if code.startswith("6") else "BJ" if code.startswith(("4", "8", "92")) else "SZ"
-        if row.get("SECUCODE") != f"{code}.{suffix}":
+        if row.get("SECUCODE") != f"{code}.{_market(code)}":
             raise ValueError("停复牌证券代码与市场不匹配")
         seen.add(code)
         start = datetime.fromisoformat(row["SUSPEND_START_TIME"])
@@ -106,16 +109,37 @@ def refresh(path, day):
     return len(records)
 
 
+def view(conn, day):
+    saved = conn.execute(
+        "SELECT d.status,d.fetched_at,r.code,r.name,r.start,r.end,r.resume,r.reason "
+        "FROM suspension_days d LEFT JOIN suspension_records r ON r.date=d.date AND r.full_day=1 "
+        "WHERE d.date=? ORDER BY r.start DESC,r.code", (day,)).fetchall()
+    fields = ("code", "name", "start", "end", "resume", "reason")
+    rows = [{**{field: row[field] for field in fields}, "full_day": True, "market": _market(row["code"])}
+            for row in saved if row["code"] is not None]
+    return {"date": day, "rows": rows, "status": saved[0]["status"] if saved else "missing",
+            "fetched_at": saved[0]["fetched_at"] if saved else None, "source_url": SOURCE_URL}
+
+
 class Refresher:
     def __init__(self, path):
-        self.path, self._lock, self._running = path, threading.Lock(), set()
+        self.path, self._lock, self._running = path, threading.Lock(), {}
         self._stopped = False
         self._cycle_queue = []
         self._cycle_pending = set()
         self._cycle_running = False
+        self._cycle_thread = None
 
     def stop(self):
         self._stopped = True
+
+    def wait(self):
+        with self._lock:
+            threads = list(self._running.values())
+            if self._cycle_thread:
+                threads.append(self._cycle_thread)
+        for thread in threads:
+            thread.join()
 
     @property
     def cycles_updating(self):
@@ -137,7 +161,8 @@ class Refresher:
             self._cycle_pending.add(code)
             if not self._cycle_running:
                 self._cycle_running = True
-                threading.Thread(target=self._run_cycles, daemon=True, name="cycle-suspensions").start()
+                self._cycle_thread = threading.Thread(target=self._run_cycles, daemon=True, name="cycle-suspensions")
+                self._cycle_thread.start()
             return True
 
     def _run_cycles(self):
@@ -174,8 +199,9 @@ class Refresher:
                 with conn:
                     conn.execute("INSERT INTO suspension_days(date,status,checked_at) VALUES (?,'updating',?) "
                                  "ON CONFLICT(date) DO UPDATE SET status='updating',checked_at=excluded.checked_at", (day, now))
-            self._running.add(day)
-            threading.Thread(target=self._run, args=(day,), daemon=True, name=f"suspensions-{day}").start()
+            worker = threading.Thread(target=self._run, args=(day,), daemon=True, name=f"suspensions-{day}")
+            self._running[day] = worker
+            worker.start()
 
     def _run(self, day):
         try:
@@ -186,4 +212,4 @@ class Refresher:
                 db.bump_suspension_revision(conn)
         finally:
             with self._lock:
-                self._running.discard(day)
+                self._running.pop(day)

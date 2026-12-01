@@ -24,7 +24,13 @@ function reload(storage = {open: async () => store}) {
   const path = "/api/stock?code=001229";
   let page = reload();
   next = async () => json(data);
-  assert.deepEqual(await page.request(path, "stock"), data);
+  const remembered = await page.request(path, "stock", {reuse: true});
+  assert.deepEqual(remembered, data);
+  next = async (_, options) => {
+    assert.equal(options.headers["If-None-Match"], 'W/"first"');
+    return new Response(null, {status: 304});
+  };
+  assert.equal(await page.request(path, "stock", {reuse: true}), remembered, "same-page 304 keeps the decoded object for the existing UI");
   assert.equal(responses.get(path).headers.get("ETag"), 'W/"first"');
   page = reload(); // The stored body survives a new page state.
   next = async (_, options) => {

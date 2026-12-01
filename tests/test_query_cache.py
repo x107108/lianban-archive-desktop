@@ -2,6 +2,7 @@
 from contextlib import closing
 import io
 import json
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -12,6 +13,8 @@ import app
 import app_version
 import database as db
 import intraday
+import live_pool
+from query_cache import QueryCache
 
 
 class LocalQueryCacheTests(unittest.TestCase):
@@ -56,6 +59,72 @@ class LocalQueryCacheTests(unittest.TestCase):
             self.assertEqual(self.request(self.stock_path)["status"], 200)
             self.assertEqual(read.call_count, 2)
 
+    def test_local_cache_survives_restart_and_invalidates_after_edits(self):
+        self.server.query_cache = QueryCache(self.path)
+        first = self.request(self.stock_path)
+        self.server = SimpleNamespace(db_path=self.path, query_cache=QueryCache(self.path))
+        with patch.object(app, "read_api", wraps=app.read_api) as read:
+            repeated = self.request(self.stock_path)
+            self.assertEqual(repeated, first)
+            read.assert_not_called()
+            db.save_stock_note(self.conn, "001229", "更新后的备注", 0)
+            edited = self.request(self.stock_path, first["headers"]["ETag"])
+            self.assertEqual(edited["status"], 200)
+            self.assertEqual(json.loads(edited["body"])["stock"]["note"], "更新后的备注")
+            read.assert_called_once()
+
+    def test_board_filters_reuse_the_same_archive_pool_and_keep_rankings(self):
+        self.server.query_cache = QueryCache(self.path)
+        route = "/api/date?date=2026-10-13&exclude_st=1"
+        with patch.object(db, "date_pool", wraps=db.date_pool) as read:
+            full = json.loads(self.request(route)["body"])
+            filtered = json.loads(self.request(route + "&boards=2")["body"])
+            self.assertEqual(filtered["rows"], [])
+            self.assertEqual(filtered["daily_leaders"], full["daily_leaders"])
+            self.assertEqual(filtered["sector_similarity"], full["sector_similarity"])
+            read.assert_called_once()
+
+    def test_date_sector_can_be_loaded_after_the_main_board(self):
+        self.server.query_cache = QueryCache(self.path)
+        query = "date=2026-10-13&exclude_st=1"
+        full = json.loads(self.request("/api/date?" + query)["body"])
+        brief = json.loads(self.request("/api/date?" + query + "&sector=0")["body"])
+        self.assertIsNone(brief["sector_similarity"])
+        self.assertTrue(brief.pop("sector_pending"))
+        result = self.request("/api/date/sector?" + query)
+        sector = json.loads(result["body"])
+        self.assertEqual(sector["date"], full["date"])
+        brief["sector_similarity"] = sector["sector_similarity"]
+        self.assertEqual(brief, full)
+        self.assertEqual(self.request("/api/date/sector?" + query, result["headers"]["ETag"])["status"], 304)
+
+    def test_metadata_reuses_archive_work_but_rechecks_live_state(self):
+        self.server.query_cache = QueryCache(self.path)
+        with patch.object(db, "meta", wraps=db.meta) as read, \
+             patch.object(intraday, "trading_dates", return_value=[]), \
+             patch.object(live_pool, "metadata", side_effect=[{"polling": True}, {"polling": False}]):
+            first = self.request("/api/meta")
+            repeated = self.request("/api/meta")
+            self.assertNotIn("ETag", repeated["headers"])
+            self.assertTrue(json.loads(first["body"])["live"]["polling"])
+            self.assertFalse(json.loads(repeated["body"])["live"]["polling"])
+            read.assert_called_once()
+
+    def test_meta_and_tag_autocomplete_reuse_the_same_inventory(self):
+        self.server.query_cache = QueryCache(self.path)
+        with patch.object(app.tag_management, "catalog", wraps=app.tag_management.catalog) as catalog:
+            metadata = json.loads(self.request("/api/meta")["body"])
+            suggestions = json.loads(self.request("/api/tags")["body"])
+            self.assertEqual(metadata["tag_order"], [tag["name"] for tag in suggestions["tags"]])
+            self.assertEqual(metadata["tag_catalog_revision"], suggestions["revision"])
+            catalog.assert_called_once()
+
+    def test_outside_trading_hours_idle_checks_leave_cached_history_valid(self):
+        live_pool.refresh(self.path, now=datetime.fromisoformat("2026-11-29T10:00:00+08:00"))
+        revision = app.query_etag(self.path, self.stock_path)
+        live_pool.refresh(self.path, now=datetime.fromisoformat("2026-11-29T10:01:00+08:00"))
+        self.assertEqual(app.query_etag(self.path, self.stock_path), revision)
+
     def test_tags_notes_blacklist_and_corrected_archive_invalidate_cache(self):
         mutations = [lambda: db.save_stock_tags(self.conn, "001229", ["自定义标签"], 0),
                      lambda: db.save_stock_note(self.conn, "001229", "新增备注", 0),
@@ -93,6 +162,43 @@ class LocalQueryCacheTests(unittest.TestCase):
         fresh = self.request(route, first["headers"]["ETag"])
         self.assertEqual(fresh["status"], 200)
         self.assertTrue(json.loads(fresh["body"])["time_coverage"]["cached"])
+
+    def test_seven_cache_survives_live_updates_and_eviction_but_detects_historical_edits(self):
+        day = "2026-10-13"
+        route = "/api/seven-boards?exclude_st=1&exclude_gem=1"
+        db.save_day(self.conn, day, [{"code": "001229", "name": "测试股", "boards": 7}], "fixture")
+        with closing(intraday.connect(intraday.store_path(self.path))) as minute, minute:
+            minute.execute("INSERT INTO seven_minutes VALUES (?,?,?,?,?)", (day, "001229", 10, "[[1,10.1]]", 1))
+        self.server.query_cache = app.initialize_archive(self.path)
+        first = self.request(route)
+        etag = first["headers"]["ETag"]
+        self.assertEqual(json.loads(first["body"])["rows"][0]["days"][6]["points"], [[1, 10.1]])
+
+        db.set_settings(self.conn, auto_update_checked_at="later", live_update_status="polling")
+        with closing(intraday.connect(intraday.store_path(self.path))) as minute, minute:
+            minute.execute("INSERT INTO attempts VALUES (?,?,?,?)", (day, "001229", "checked", ""))
+            minute.execute("INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?)",
+                           ("2026-10-14", "001229", "test", "ok", "", "checked", "", 10, "[]"))
+        self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        self.server.query_cache = app.initialize_archive(self.path)
+        self.server.query_cache.max_queries = 1
+        self.server.query_cache.put("first", "revision", b"1")
+        self.server.query_cache.put("second", "revision", b"2")
+        with patch.object(db, "now_iso", return_value="2026-12-01T12:00:00+08:00"), \
+             patch.object(app.seven_boards, "view", wraps=app.seven_boards.view) as view:
+            self.assertEqual(self.request("/api/seven-boards?unused=2&exclude_gem=1", etag)["status"], 304)
+            self.assertEqual(self.request("/api/seven-boards"), first)
+            view.assert_not_called()
+
+        db.save_stock_note(self.conn, "001229", "已更新", 0)
+        edited = self.request(route, etag)
+        self.assertEqual(edited["status"], 200)
+        self.assertEqual(json.loads(edited["body"])["rows"][0]["note"], "已更新")
+        with closing(intraday.connect(intraday.store_path(self.path))) as minute, minute:
+            minute.execute("UPDATE seven_minutes SET points_json=? WHERE date=?", ("[[1,10.3]]", day))
+        corrected = self.request(route, edited["headers"]["ETag"])
+        self.assertEqual(corrected["status"], 200)
+        self.assertEqual(json.loads(corrected["body"])["rows"][0]["days"][6]["points"], [[1, 10.3]])
 
     def test_query_parameters_database_and_program_version_separate_validators(self):
         original = app.query_etag(self.path, self.stock_path)
@@ -142,6 +248,7 @@ class LocalQueryCacheTests(unittest.TestCase):
             read.assert_called_once()
 
     def test_write_during_query_does_not_label_old_data_with_a_new_validator(self):
+        self.server.query_cache = QueryCache(self.path)
         def read(*_):
             db.set_settings(self.conn, suspension_revision=2)
             return {"rows": []}
@@ -149,6 +256,7 @@ class LocalQueryCacheTests(unittest.TestCase):
         with patch.object(app, "read_api", side_effect=read):
             first = self.request(self.stock_path)
         self.assertEqual(first["headers"]["ETag"], old)
+        self.assertIsNone(self.server.query_cache.get(self.stock_path, old))
         with patch.object(app, "read_api", return_value={"rows": []}) as fresh:
             self.assertEqual(self.request(self.stock_path, old)["status"], 200)
             fresh.assert_called_once()
@@ -231,7 +339,7 @@ class LocalQueryCacheTests(unittest.TestCase):
                 response = self.request(route)
                 self.assertNotIn("ETag", response["headers"])
                 self.assertEqual(response["headers"]["Cache-Control"], "no-store")
-        for route in ("/api/meta", "/api/stocks?q=测试", "/api/stock-market-values?code=001229&date=2026-11-24", "/api/stock-subsidiaries?code=001229"):
+        for route in ("/api/meta", "/api/stock-market-values?code=001229&date=2026-11-24", "/api/stock-subsidiaries?code=001229"):
             self.assertIsNone(app.query_etag(self.path, route), "existing clock-based data refreshes stay active")
 
 

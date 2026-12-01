@@ -181,6 +181,18 @@ function Write-LianbanActive([string]$Base, [object]$Record) {
 
 function Copy-LianbanPersonalDatabase([string]$OldRoot, [string]$NewRoot, [string]$Base) {
     $source = Join-Path $OldRoot 'data\archive.sqlite3'
+    $locationFile = Join-Path $OldRoot '.lianban-storage.json'
+    $usesExternalArchive = Test-Path -LiteralPath $locationFile -PathType Leaf
+    if ($usesExternalArchive) {
+        $location = Get-Content -LiteralPath $locationFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($location.directory -isnot [string] -or -not [IO.Path]::IsPathRooted($location.directory)) {
+            throw 'The configured archive location is invalid. The previous installation was retained.'
+        }
+        $source = Join-Path $location.directory 'archive.sqlite3'
+        if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+            throw 'The configured archive is unavailable. Reconnect the data folder before upgrading.'
+        }
+    }
     if (-not (Test-Path -LiteralPath $source)) { return $null }
     $runtime = Get-Content -LiteralPath (Join-Path $OldRoot '.runtime\active.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     $python = Resolve-LianbanChild $OldRoot $runtime.python
@@ -191,9 +203,14 @@ function Copy-LianbanPersonalDatabase([string]$OldRoot, [string]$NewRoot, [strin
     $snapshot = Join-Path $backupDir ('archive-'+[datetime]::UtcNow.ToString('yyyyMMddTHHmmssZ')+'-'+[guid]::NewGuid().ToString('N')+'.sqlite3')
     & $python -c 'import sys; from backup_db import snapshot; snapshot(sys.argv[1], sys.argv[2])' $source $snapshot
     if ($LASTEXITCODE -ne 0) { throw 'Personal database snapshot failed. Previous data was retained.' }
-    $target = Join-Path $NewRoot 'data\archive.sqlite3'
-    [IO.File]::Copy($snapshot,$target,$true)
-    if ((Get-LianbanHash $snapshot) -ne (Get-LianbanHash $target)) { throw 'Personal database copy failed.' }
+    if ($usesExternalArchive) {
+        [IO.File]::Copy($locationFile,(Join-Path $NewRoot '.lianban-storage.json'))
+    }
+    else {
+        $target = Join-Path $NewRoot 'data\archive.sqlite3'
+        [IO.File]::Copy($snapshot,$target,$true)
+        if ((Get-LianbanHash $snapshot) -ne (Get-LianbanHash $target)) { throw 'Personal database copy failed.' }
+    }
     Write-Host ('Personal database snapshot: '+$snapshot)
     return $snapshot
 }

@@ -14,9 +14,9 @@ import concept_tags
 import registration
 from live_update import target_day
 
-from database import DEFAULT_DB, REQUEST_START, REQUEST_END, connect, get_settings, set_settings, save_day
+from database import REQUEST_START, REQUEST_END, connect, get_settings, local_db_path, set_settings, save_day
 from provider import (SOURCE, SUMMARY_SOURCE, POOL_URL, CALENDAR_URL, CALENDAR_SOURCE, SCOPE_NOTE, METHOD_NOTE,
-                      TZ, ProviderError, fetch_day, trading_dates, valid_day)
+                      TZ, RAW_DIR, ProviderError, fetch_day, trading_dates, valid_day)
 
 
 def weekdays(start: str, end: str) -> list[str]:
@@ -29,7 +29,7 @@ def weekdays(start: str, end: str) -> list[str]:
     return result
 
 
-def archive_calendar(start, end):
+def archive_calendar(start, end, raw_dir=RAW_DIR):
     """Bound multi-year calendar queries below the provider's 1,000-bar limit."""
     cursor, finish = date.fromisoformat(start), date.fromisoformat(end)
     all_days, raw_paths = set(), []
@@ -39,7 +39,7 @@ def archive_calendar(start, end):
         # that consists only of a weekend or exchange holiday.
         if finish - chunk_end < timedelta(days=31):
             chunk_end = finish
-        days, raw_path = trading_dates(cursor.isoformat(), chunk_end.isoformat())
+        days, raw_path = trading_dates(cursor.isoformat(), chunk_end.isoformat(), raw_dir=raw_dir)
         all_days.update(days)
         raw_paths.append(raw_path)
         cursor = chunk_end + timedelta(days=1)
@@ -75,7 +75,7 @@ def main():
                         help="Include one month of warmup history before the archive range")
     parser.add_argument("--end", default=target_day(),
                         help="上海时间 15:30 后包含当天，此前截至昨天；避免归档尚未发布的当天来源池")
-    parser.add_argument("--db", type=Path, default=DEFAULT_DB)
+    parser.add_argument("--db", type=Path)
     parser.add_argument("--interval", type=float, default=0.8)
     parser.add_argument("--refresh", action="store_true", help="Explicitly re-fetch already validated days")
     args = parser.parse_args()
@@ -83,6 +83,8 @@ def main():
     valid_day(args.end)
     if args.start > args.end or args.interval < 0.3:
         parser.error("开始日期不得晚于结束日期；请求间隔不得低于 0.3 秒")
+    args.db = args.db or local_db_path()
+    raw_dir = args.db.resolve().parent / "raw"
     conn = connect(args.db)
     existing_settings = get_settings(conn)
     set_settings(conn, range_start=min(REQUEST_START, existing_settings["range_start"]),
@@ -92,7 +94,7 @@ def main():
                  scope_note=SCOPE_NOTE, method_note=METHOD_NOTE, coverage_status="syncing",
                  coverage_note="正在按日归档并核验来源数据；失败或空返回保留为缺口。")
     try:
-        days, calendar_raw_paths = archive_calendar(args.start, args.end)
+        days, calendar_raw_paths = archive_calendar(args.start, args.end, raw_dir)
         calendar_source = CALENDAR_SOURCE
         set_settings(conn, calendar_source=calendar_source, calendar_url=CALENDAR_URL,
                      calendar_raw_path=calendar_raw_paths[-1], calendar_raw_paths=calendar_raw_paths,
@@ -111,7 +113,7 @@ def main():
             skipped += 1
             continue
         try:
-            result = fetch_day(day)
+            result = fetch_day(day, raw_dir=raw_dir)
             save_day(conn, day, result.records, result.source, status=result.status, note=result.note, raw_path=result.raw_path)
             print(f"[{index}/{len(days)}] {day} {result.status}: {len(result.records)} 条 {result.note}", flush=True)
         except ProviderError as exc:

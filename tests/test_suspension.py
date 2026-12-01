@@ -1,11 +1,13 @@
 """Suspended heights are dated metadata, never fabricated limit-up events."""
 from pathlib import Path
 from contextlib import nullcontext
+from types import SimpleNamespace
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import app
 import database as db
 import suspension
 
@@ -115,7 +117,7 @@ class SuspensionTests(unittest.TestCase):
     def test_refresh_failure_keeps_confirmed_snapshot_and_reports_error(self):
         self.save()
         worker = suspension.Refresher(":memory:")
-        worker._running.add("2026-10-15")
+        worker._running["2026-10-15"] = None
         with patch.object(suspension, "refresh", side_effect=ValueError("synthetic network failure")), \
              patch.object(suspension.db, "connect", return_value=self.conn), \
              patch.object(suspension, "closing", side_effect=nullcontext):
@@ -124,6 +126,65 @@ class SuspensionTests(unittest.TestCase):
         self.assertEqual(result["suspension_status"], "error")
         self.assertEqual(result["stats"]["max_boards"], 10)
         self.assertFalse(worker._running)
+
+    def test_abnormal_suspensions_reads_full_day_rows_including_stocks_without_boards(self):
+        day = "2026-10-15"
+
+        def row(code, **changes):
+            return suspension.normalize(payload(SECURITY_CODE=code, SECUCODE=code + ".SH", **changes), day)[0][0]
+
+        rows = [
+            row("600001"),
+            row("600002", SUSPEND_START_TIME=day + " 09:30:00", SUSPEND_START_DATE=day + " 00:00:00",
+                SUSPEND_END_TIME=None, PREDICT_RESUME_DATE=None),
+            row("600003", SUSPEND_START_TIME=day + " 10:00:00", SUSPEND_START_DATE=day + " 00:00:00",
+                SUSPEND_END_TIME=day + " 10:15:00"),
+            row("600004", SUSPEND_END_TIME="2026-10-14 15:00:00", PREDICT_RESUME_DATE=day + " 00:00:00"),
+            row("600005", SUSPEND_START_TIME="2026-10-16 09:30:00", SUSPEND_START_DATE="2026-10-16 00:00:00",
+                SUSPEND_END_TIME=None, PREDICT_RESUME_DATE=None),
+        ]
+        db.save_suspensions(self.conn, day, rows, "fixture", [])
+        server = SimpleNamespace(db_path=":memory:", suspension_refresher=Mock())
+        path = f"/api/abnormal/suspensions?date={day}"
+        with patch.object(app.db, "connect", return_value=self.conn), patch.object(app, "closing", side_effect=nullcontext):
+            snapshot = app.read_api(server, path)
+            self.assertEqual(snapshot["date"], day)
+            self.assertEqual(snapshot["status"], "ok")
+            self.assertEqual(snapshot["source_url"], suspension.SOURCE_URL)
+            self.assertEqual([row["code"] for row in snapshot["rows"]], ["600002", "600001"])
+            self.assertTrue(all(row["full_day"] and row["market"] == "SH" for row in snapshot["rows"]))
+            server.suspension_refresher.maybe_refresh.assert_called_once_with(day)
+            for status in ("updating", "error"):
+                with self.subTest(status=status), self.conn:
+                    self.conn.execute("UPDATE suspension_days SET status=? WHERE date=?", (status, day))
+                    stale = app.read_api(server, path + "&refresh=1")
+                    self.assertEqual(stale["status"], status)
+                    self.assertEqual(stale["fetched_at"], snapshot["fetched_at"])
+                    self.assertEqual(stale["rows"], snapshot["rows"])
+
+    def test_abnormal_suspensions_rejects_invalid_dates_and_has_no_public_route(self):
+        server = SimpleNamespace(db_path=":memory:", suspension_refresher=Mock())
+        route = "/api/abnormal/suspensions"
+        with patch.object(app.db, "connect", return_value=self.conn), patch.object(app, "closing", side_effect=nullcontext):
+            for path in (route, route + "?date=2026-10-17", route + "?date=2999-01-01"):
+                with self.subTest(path=path), self.assertRaises(ValueError):
+                    app.read_api(server, path)
+            server.suspension_refresher.maybe_refresh.assert_not_called()
+            snapshot = app.read_api(server, route + "?date=2026-10-16")
+            self.assertEqual(snapshot["date"], "2026-10-16")
+            self.assertEqual(snapshot["status"], "missing")
+            self.assertIsNone(snapshot["fetched_at"])
+            self.assertEqual(snapshot["rows"], [])
+            server.suspension_refresher.maybe_refresh.assert_called_once_with("2026-10-16")
+
+            db.save_suspensions(self.conn, "2026-10-16", [], "fixture", [])
+            empty = app.read_api(server, route + "?date=2026-10-16")
+            self.assertEqual(empty["status"], "ok")
+            self.assertIsNotNone(empty["fetched_at"])
+            self.assertEqual(empty["rows"], [])
+            server.read_only = True
+            self.assertIsNone(app.read_api(server, route + "?date=2026-10-16"))
+            self.assertEqual(server.suspension_refresher.maybe_refresh.call_count, 2)
 
 
 if __name__ == "__main__":

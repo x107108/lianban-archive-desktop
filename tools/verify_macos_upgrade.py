@@ -46,9 +46,19 @@ new_python = new / '.runtime/macos/python/bin/python3'
 subprocess.run([str(new_python), '-c', "import database as d; c=d.connect(); assert c.execute(\"SELECT COUNT(*) FROM stock_note_entries WHERE content='Mac升级保留备注'\").fetchone()[0]==1; print('MIGRATED_NOTE_OK')"], cwd=new, check=True)
 assert list((base / 'snapshots').glob('*.sqlite3'))
 upgrade(new)
+external = base / '已有档案'
+external.mkdir()
+run(new, 'stop')
+subprocess.run([str(new_python), '-c', 'import sys; from backup_db import snapshot; snapshot(sys.argv[1], sys.argv[2])',
+                str(new / 'data/archive.sqlite3'), str(external / 'archive.sqlite3')], cwd=new, check=True)
+(new / '.lianban-storage.json').write_text(json.dumps({'directory': str(external)}))
+run(new, 'start')
 broken = copy('broken', '2026.11.03', broken=True)
 assert upgrade(broken, check=False).returncode != 0
 assert (base / 'active.txt').read_text().strip() == 'versions/new'
+assert json.loads((broken / '.lianban-storage.json').read_text())['directory'] == str(external)
+subprocess.run([str(new_python), '-c', 'import sys, database as d; assert str(d.local_db_path().parent) == sys.argv[1]',
+                str(external)], cwd=new, check=True)
 result = subprocess.run([str(new_python), '-c', 'import launcher_macos; assert launcher_macos.session(); print("RECOVERED_OLD_RUNNING_OK")'], cwd=new, check=True)
 run(new, 'stop')
 print('MACOS_UPGRADE_AND_RECOVERY_OK')

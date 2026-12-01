@@ -1,18 +1,22 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" dir="ltr">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f7f6f2">
-  <meta name="description" content="按交易日期与股票检索 A 股历史涨停和连板记录。">
+  <meta name="description" content="按交易日期查看 A 股涨跌停和板数，按股票检索连板档案。">
   <title>连板档案 · A 股复盘</title>
   <link rel="preload" href="/fonts/NotoSansSC-VF.woff2?v=20261017-1" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/styles.css?v=20261127-eight-sync">
-  <link rel="stylesheet" href="/boardui-home.css?v=20261124-cycle-day-button">
-  <link rel="stylesheet" href="/intraday-compare.css?v=20261124-query-standard">
-  <script src="/ui-theme.js?v=20261124-query-standard" defer></script>
-  <script src="/app.js?v=20261127-eight-sync" defer></script>
-  <script src="/intraday-compare.js?v=20261124-query-standard" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=20261201-47">
+  <link rel="stylesheet" href="/boardui-home.css?v=20261201-41">
+  <link rel="stylesheet" href="/intraday-compare.css?v=20261201-25">
+  <link rel="stylesheet" href="/abnormal.css?v=20261201-23">
+  <link rel="stylesheet" href="/trading-calendar.css?v=20261201-34">
+  <script src="/ui-theme.js?v=20261201-1" defer></script>
+  <script src="/trading-calendar.js?v=20261201-33" defer></script>
+  <script src="/abnormal.js?v=20261201-39" defer></script>
+  <script src="/app.js?v=20261201-46" defer></script>
+  <script src="/intraday-compare.js?v=20261201-33" defer></script>
 </head>
 <body class="boardui-preview">
   <a class="skip-link" href="#main">跳到主要内容</a>
@@ -34,28 +38,29 @@
         </svg>
         <span>777</span>
       </button>
+      <button class="nav-item" id="nav-abnormal" type="button" aria-controls="abnormal-view" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17h3l3-8 4 11 3-7h5M17.5 5h3m-1.5-1.5v3"/></svg><span>异动提醒</span></button>
     </nav>
     <div class="side-bottom">
-      <nav class="side-nav side-utilities" aria-label="管理与说明">
+      <nav class="side-nav side-utilities" aria-label="管理与设置">
         <button class="nav-item" id="nav-blacklist" aria-label="黑名单" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="m6 6 12 12"/></svg><span>黑名单</span></button>
         <button class="nav-item" id="nav-tags" aria-label="标签管理" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h8l10 10-8 8L3 11Z"/><circle cx="7.5" cy="7.5" r="1"/></svg><span>标签管理</span></button>
-        <button class="nav-item" id="method-nav" aria-label="查看数据说明"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v1"/></svg><span>说明</span></button>
+        <button class="nav-item" id="nav-settings" aria-controls="settings-view" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3h4l.55 2.25 1.85 1.07 2.22-.65 2 3.46-1.67 1.61v2.14l1.67 1.61-2 3.46-2.22-.65-1.85 1.07L14 21h-4l-.55-2.25-1.85-1.07-2.22.65-2-3.46 1.67-1.61v-2.14L3.38 9.5l2-3.46 2.22.65 1.85-1.07L10 3Z"/><circle cx="12" cy="12" r="3"/></svg><span>设置</span></button>
       </nav>
       <span class="local-indicator" title="本地运行"><i></i>LOCAL</span>
     </div>
   </aside>
 
-  <main id="main" class="main">
+  <main id="main" class="main" tabindex="-1">
     <header class="topbar"><div class="breadcrumb">市场研究 <span>/</span> <span id="breadcrumb-page">历史连板</span></div><div class="topbar-right"><button class="text-button" id="announcement-button" type="button" aria-haspopup="dialog" aria-controls="announcement-dialog">公告 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h4l9 5V5l-9 5H4Zm4 4 2 6h3l-2-5m9-6v6"/></svg></button><span class="demo-label" id="app-version" hidden></span></div></header>
     <section class="intro">
       <div class="intro-identity"><div class="intro-avatar"><img class="intro-title-image" src="/images/title-companions.jpg" width="1483" height="1279" alt="两位弹吉他的人偶" decoding="async"></div><div class="intro-copy"><div class="intro-title-line"><h1><span id="page-title">连板档案</span><span class="title-dot">.</span></h1></div><p class="intro-description" id="page-description">从交易日看市场高度，从个股看连板轨迹。</p></div></div>
       <div class="archive-range" id="archive-range"><span class="micro-label">历史数据范围</span><strong id="range-label">正在读取数据</strong><span id="range-detail">历史档案 · 盘后查询</span></div>
     </section>
 
-    <section class="free-notice" aria-labelledby="free-notice-title"><h2 id="free-notice-title">本人自用网站 · 免责声明</h2><p>本站仅提供数据查询、历史复盘与学习交流工具，所有数据、统计及相关内容仅供参考，不构成任何投资建议或收益承诺。数据可能存在延迟、遗漏或错误，请以官方披露及实际行情为准。历史表现不代表未来收益，投资有风险，请独立判断并自行承担相关风险。</p></section>
-    <div class="error-banner" id="error-banner" role="alert" hidden><div><strong>查询暂时未完成</strong><p id="error-message"></p></div><button class="button secondary small" id="retry-button">重新加载</button></div>
+    <section class="free-notice" id="free-notice" aria-labelledby="free-notice-title"><h2 id="free-notice-title">本人自用网站 · 免责声明</h2><p>本站仅提供数据查询、历史复盘与学习交流工具，所有数据、统计及相关内容仅供参考，不构成任何投资建议或收益承诺。数据可能存在延迟、遗漏或错误，请以官方披露及实际行情为准。历史表现不代表未来收益，投资有风险，请独立判断并自行承担相关风险。</p></section>
+    <div class="error-banner page-start" id="error-banner" role="alert" hidden><div><strong>查询暂时未完成</strong><p id="error-message"></p></div><button class="button secondary small" id="retry-button">重新加载</button></div>
 
-    <div id="stock-sticky" class="stock-sticky">
+    <div id="stock-sticky" class="stock-sticky page-start">
     <section class="panel unified-query" id="search-workspace" aria-label="日期与股票检索">
       <form id="stock-query-form" class="query-fields query-fields-action">
         <div class="query-date"><label for="trade-date" class="query-label">交易日期</label><div class="date-controls"><button type="button" class="icon-button" id="prev-date" aria-label="上一个有数据的交易日" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg></button><div class="date-input-wrap"><input type="date" id="trade-date" required></div><button type="button" class="icon-button" id="next-date" aria-label="下一个有数据的交易日" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 6 6 6-6 6"/></svg></button><button type="button" class="button secondary query-control-button query-latest-date" id="latest-date">最新交易日</button></div></div>
@@ -70,15 +75,53 @@
     </section>
     </div>
 
-    <section id="date-view" aria-label="当日涨停记录">
-      <div class="section-top"><div><h2>交易日概览</h2><p class="section-subtitle" id="date-subtitle">选择交易日，查看涨停股票明细。</p></div></div>
-      <div class="stats-grid" id="date-stats" aria-label="当日统计"><article class="stat-card"><span>涨停家数</span><strong data-stat="total">—</strong><small>当前筛选结果</small></article><article class="stat-card accent"><span>最高连板</span><strong><span data-stat="max_boards">—</span><em>板</em></strong><small id="date-height-note">当前筛选最高高度</small></article><article class="stat-card"><span>连板家数</span><strong data-stat="consecutive">—</strong><small>连续涨停 ≥ 2 板</small></article><article class="stat-card"><span>首板家数</span><strong data-stat="first_boards">—</strong><small>当前筛选中的首板</small></article></div>
+    <section id="date-view" aria-label="当日涨跌停记录">
+      <div class="section-top date-overview-heading"><div><div class="date-status-heading"><h2>交易日概览</h2><span id="date-provisional" hidden>盘中暂定</span></div><p class="section-subtitle" id="date-subtitle">选择交易日，查看涨跌停股票明细。</p></div><div class="date-overview-filters" role="group" aria-label="交易日股票筛选"><label class="hide-st-control"><input type="checkbox" id="exclude-st">隐藏ST</label><label class="hide-st-control"><input type="checkbox" id="exclude-gem">隐藏创业板</label></div></div>
+      <div class="date-highlights" id="date-highlights">
+      <div class="stats-grid" id="date-stats" aria-label="当日统计">
+        <article class="stat-card"><span>涨停家数</span><strong data-stat="total">—</strong><small>当前筛选结果</small></article>
+        <article class="stat-card accent"><span>最高连板</span><strong><span data-stat="max_boards">—</span><em>板</em></strong><small id="date-height-note">当前筛选最高高度</small></article>
+        <article class="stat-card"><span>首板家数</span><strong data-stat="first_boards">—</strong><small>当前筛选中的首板</small></article>
+        <article class="stat-card"><span>跌停家数</span><strong id="date-limit-down-count" data-stat="limit_down">—</strong><small id="date-limit-down-caption">当前筛选结果</small></article>
+      </div>
 
-      <div class="panel results-panel" id="date-results-panel"><div class="results-heading"><div><h3>涨停明细 <span class="result-count" id="date-result-count">0</span></h3><p class="muted">点击股票名称，查看全部已收录历史</p></div></div>
-        <div class="results-toolbar"><div class="filter-bar">
-          <div class="board-filter"><span>连板高度</span><div id="board-options" class="board-options" role="group" aria-label="按精确板数筛选"><button type="button" class="board-chip" data-boards="" aria-pressed="true" disabled>全部 <span class="board-chip-count">—</span></button></div></div>
-        </div><div class="results-options"><label class="hide-st-control"><input type="checkbox" id="exclude-st">隐藏ST</label><label class="hide-st-control"><input type="checkbox" id="exclude-gem">隐藏创业板</label><div class="grouping-switch" role="group" aria-label="切换布局"><button type="button" data-grouping="industry" aria-pressed="true">按行业</button><button type="button" data-grouping="region" aria-pressed="false">按地区</button><button type="button" data-grouping="pinyin" aria-pressed="false" title="按 4、3、2、1 个连续首字母匹配，股票可在多个匹配组内展示">按拼音</button><button type="button" data-grouping="code" aria-pressed="false" title="按 6 至 1 位连续数字匹配，股票可在多个匹配组内展示">按代码</button></div></div></div>
-        <div id="date-table-area" class="table-area" aria-live="polite" aria-busy="true"></div><div class="panel-footnote" id="date-coverage-note">仅供参考</div>
+      <section class="panel historical-similarity" aria-label="历史首板相似日">
+        <div class="historical-similarity-comparisons">
+          <div class="historical-similarity-row"><div class="date-status-heading historical-similarity-title"><span class="historical-similarity-label" id="historical-stock-label" title="只比较两个交易日的首板股票，沿用 ST、创业板屏蔽条件。按共同首板股票数排序，并列取最近一天。相似度为共同首板股票数除以所选日首板股票数。">个股最相似日（首板）</span><span id="historical-similarity-provisional" hidden>盘中暂定</span></div><div id="historical-similarity-preview" class="historical-similarity-preview" role="status" aria-labelledby="historical-stock-label" aria-live="polite">获取当日首板数据后自动对比</div><button type="button" class="button secondary small" id="historical-similarity-view" aria-label="查看个股相似日数据" title="查看个股相似日数据" hidden aria-haspopup="dialog" aria-controls="cycle-day-dialog"><span class="similarity-view-label">查看该日数据</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button></div>
+          <div class="historical-similarity-row"><div class="date-status-heading historical-similarity-title"><span class="historical-similarity-label" id="historical-sector-label" title="只比较两个交易日的首板股票，沿用 ST、创业板屏蔽条件。按各板块首板家数分布的余弦相似度排序，并列取最近一天。沿用当前标签体系，子标签合入父板块，每只股票在同一板块只计一次，仅统计有标签的股票。">板块最相似日（首板）</span><span id="historical-sector-similarity-provisional" hidden>盘中暂定</span></div><div id="historical-sector-similarity-preview" class="historical-similarity-preview" role="status" aria-labelledby="historical-sector-label" aria-live="polite">获取当日首板数据后自动对比</div><button type="button" class="button secondary small" id="historical-sector-similarity-view" aria-label="查看板块相似日数据" title="查看板块相似日数据" hidden aria-haspopup="dialog" aria-controls="cycle-day-dialog"><span class="similarity-view-label">查看该日数据</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button></div>
+        </div>
+      </section>
+
+      <section class="panel date-leader-card" aria-labelledby="morning-leaders-title">
+        <div class="date-leader-heading"><div class="date-status-heading"><h3 id="morning-leaders-title">早盘换手板前三</h3><span id="morning-leaders-provisional" hidden>盘中暂定</span></div><div class="grouping-switch date-leader-switch" role="group" aria-label="早盘换手板前三板数" data-leader-key="morning"><button type="button" data-leader-board="first" aria-pressed="true" aria-controls="morning-leaders">首板</button><button type="button" data-leader-board="consecutive" aria-pressed="false" aria-controls="morning-leaders">连板</button></div></div>
+        <p class="date-leader-rule" title="09:30—11:30 首次涨停。排除所有 09:25 竞价已涨停的股票，即使后来开过板也不入选。按首次涨停时间先后，同秒按代码排序。">排除竞价涨停</p><ol id="morning-leaders" class="date-leader-list" aria-live="polite"><li class="date-leader-empty">获取当日涨停数据后自动排名</li></ol>
+      </section>
+      <section class="panel date-leader-card" aria-labelledby="afternoon-leaders-title">
+        <div class="date-leader-heading"><div class="date-status-heading"><h3 id="afternoon-leaders-title">午盘涨停前三</h3><span id="afternoon-leaders-provisional" hidden>盘中暂定</span></div><div class="grouping-switch date-leader-switch" role="group" aria-label="午盘涨停前三板数" data-leader-key="afternoon"><button type="button" data-leader-board="first" aria-pressed="true" aria-controls="afternoon-leaders">首板</button><button type="button" data-leader-board="consecutive" aria-pressed="false" aria-controls="afternoon-leaders">连板</button></div></div>
+        <p class="date-leader-rule" title="13:00—15:00 首次涨停。上午已涨停、下午回封的股票不入选。按首次涨停时间先后，同秒按代码排序。">13:00 后首封</p><ol id="afternoon-leaders" class="date-leader-list" aria-live="polite"><li class="date-leader-empty">获取当日涨停数据后自动排名</li></ol>
+      </section>
+      <section class="panel date-leader-card" aria-labelledby="micro-leaders-title">
+        <div class="date-leader-heading"><div class="date-status-heading"><h3 id="micro-leaders-title">微盘涨停前三</h3><span id="micro-leaders-provisional" hidden>盘中暂定</span></div><div class="grouping-switch date-leader-switch" role="group" aria-label="微盘涨停前三板数" data-leader-key="micro"><button type="button" data-leader-board="first" aria-pressed="true" aria-controls="micro-leaders">首板</button><button type="button" data-leader-board="consecutive" aria-pressed="false" aria-controls="micro-leaders">连板</button></div></div>
+        <p class="date-leader-rule" title="按自由流通市值从小到大取前三，不设总市值门槛。使用通达信所选日或上一已确认交易日的自由流通股本，乘以当天涨停价格。历史股本缺失时可用当时已公告的财报估算。市值相同时按首次涨停时间、代码排序。">自由流通市值升序</p><ol id="micro-leaders" class="date-leader-list" aria-live="polite"><li class="date-leader-empty">获取当日涨停数据后自动排名</li></ol>
+      </section>
+      <section class="panel date-leader-card" aria-labelledby="tail-leaders-title">
+        <div class="date-leader-heading"><h3 id="tail-leaders-title">尾盘涨速前三</h3></div>
+        <p id="tail-leaders-rule" class="date-leader-rule" title="按交易日概览的筛选条件统计 A 股。按 14:59 至 15:00 的涨幅从高到低取前三，只计上涨股票，涨幅相同按代码排序。">全部 A 股 · 14:59—15:00</p><ol id="tail-leaders" class="date-leader-list" aria-live="polite"><li class="date-leader-empty">选择交易日，查看尾盘涨速</li></ol>
+      </section>
+      </div>
+
+      <div class="panel results-panel" id="date-results-panel">
+        <div class="results-heading">
+          <div class="date-detail-tabs" id="date-detail-tabs" role="tablist" aria-label="涨跌停明细">
+            <button type="button" id="date-detail-up" data-date-detail="up" role="tab" aria-selected="true" aria-label="涨停明细" aria-describedby="date-result-count-up" aria-controls="date-detail-panel" tabindex="0">涨停明细<span class="result-count" id="date-result-count-up">—</span></button>
+            <button type="button" id="date-detail-down" data-date-detail="down" role="tab" aria-selected="false" aria-label="跌停明细" aria-describedby="date-result-count-down" aria-controls="date-detail-panel" tabindex="-1">跌停明细<span class="result-count" id="date-result-count-down">—</span></button>
+          </div>
+          <div class="grouping-switch" role="group" aria-label="切换布局"><button type="button" data-grouping="industry" aria-pressed="true">按行业</button><button type="button" data-grouping="region" aria-pressed="false">按地区</button><button type="button" data-grouping="pinyin" aria-pressed="false" title="按 4、3、2、1 个连续首字母匹配，股票可在多个匹配组内展示">按拼音</button><button type="button" data-grouping="code" aria-pressed="false" title="仅比较代码后四位，不看顺序，重复数字按出现次数计；共同 4 位或 3 位数字分别归组，组名将数字升序排列，无匹配股票归入未匹配列">按代码</button></div>
+        </div>
+        <div id="date-detail-panel" role="tabpanel" aria-labelledby="date-detail-up" tabindex="0">
+          <div id="date-table-area" class="table-area" aria-live="polite" aria-busy="true"></div>
+          <div class="panel-footnote" id="date-coverage-note">仅供参考</div>
+        </div>
       </div>
     </section>
 
@@ -96,18 +139,18 @@
       </div>
     </section>
 
-    <section id="tag-management-view" aria-label="标签管理" hidden>
+    <section id="tag-management-view" class="page-start" aria-label="标签管理" hidden>
       <div class="panel tag-manager-toolbar"><div><h2>全部标签 <span id="tag-manager-count" class="result-count">—</span></h2><p id="tag-manager-summary" class="muted">全部已收录股票的当前标签，每只股票在同一标签下只计一次。</p></div><div class="tag-manager-toolbar-actions"><label class="sr-only" for="tag-manager-filter">搜索标签</label><input id="tag-manager-filter" type="search" placeholder="搜索标签名称" autocomplete="off"><button id="tag-manager-create" class="button primary small" type="button">新建父级</button><button id="tag-manager-refresh" class="button secondary small" type="button">刷新列表</button></div></div>
       <p id="tag-manager-feedback" class="blacklist-feedback" role="status" aria-live="polite"></p><p id="tag-manager-error" class="blacklist-error" role="alert" hidden></p>
       <div id="tag-manager-layout" class="tag-manager-layout"><section class="panel tag-manager-catalog" aria-label="全部现有标签"><p class="muted tag-manager-hint">按股票数量排序，点击标签查看股票或修改名称。</p><div id="tag-manager-list" class="tag-manager-grid" aria-busy="false"></div></section>
         <section id="tag-manager-detail" class="panel tag-manager-detail" aria-label="选中标签的股票" hidden><header><h3 id="tag-manager-name"></h3><span id="tag-manager-member-count" class="result-count"></span><button id="tag-manager-delete" class="tag-manager-remove" type="button">删除整个标签</button><button id="tag-manager-close" class="text-button" type="button" aria-label="收起标签详情">收起</button></header><form id="tag-manager-rename-form"><label for="tag-manager-rename">标签名称</label><div class="tag-manager-input-row"><input id="tag-manager-rename" maxlength="30" required autocomplete="off"><button class="button secondary small" id="tag-manager-rename-button" type="submit">保存名称</button></div></form><p id="tag-manager-readonly" class="muted" hidden>当前为只读浏览。</p>
           <form id="tag-manager-parent-form"><label for="tag-manager-parent">父级标签</label><div class="tag-manager-input-row"><div class="tag-parent-picker"><input id="tag-manager-parent" aria-label="父级标签" placeholder="搜索父级标签，留空表示无父级" autocomplete="off" maxlength="30" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="tag-manager-parent-suggestions"><ul id="tag-manager-parent-suggestions" class="suggestions tag-parent-suggestions" role="listbox" aria-label="可选父级标签" hidden></ul></div><button type="submit" class="button secondary small">保存关系</button></div></form><button type="button" id="tag-manager-child" class="button secondary small tag-manager-child">添加子级</button>
           <form id="tag-manager-add-form"><div class="tag-manager-add-heading"><label for="tag-manager-stock-search">增加股票</label><button type="button" id="tag-manager-batch-add" class="text-button">批量添加</button></div><div class="tag-manager-input-row"><div class="stock-picker"><input id="tag-manager-stock-search" placeholder="名称 / 代码 / 首字母" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="tag-manager-suggestions" aria-autocomplete="list" required><ul id="tag-manager-suggestions" class="suggestions" role="listbox" hidden></ul></div><button type="submit" id="tag-manager-add-button" class="button primary small">加入标签</button></div></form>
-          <div id="tag-manager-members" class="tag-manager-members" aria-live="polite" aria-busy="false"></div>
+          <div class="scroll-frame"><div id="tag-manager-members" class="tag-manager-members" aria-live="polite" aria-busy="false" role="region" aria-label="标签成员列表" tabindex="0"></div></div>
         </section>
       </div>
     </section>
-    <section id="blacklist-view" aria-label="黑名单管理" hidden>
+    <section id="blacklist-view" class="page-start" aria-label="黑名单管理" hidden>
       <section class="panel blacklist-add-panel" id="blacklist-add-panel" aria-label="加入黑名单">
         <div class="blacklist-add-heading"><p>搜索已收录的股票，选中后加入黑名单。</p></div>
         <form id="blacklist-add-form">
@@ -120,12 +163,27 @@
       <p id="blacklist-error" class="blacklist-error" role="alert" hidden></p>
       <section class="panel results-panel blacklist-list-panel" aria-labelledby="blacklist-list-heading">
         <div class="results-heading"><div><h2 id="blacklist-list-heading">黑名单股票 <span id="blacklist-count" class="result-count">—</span></h2><p class="muted">在此列表中的股票均属于黑名单，移除后即解除。</p></div><button type="button" class="button secondary small" id="blacklist-refresh">刷新列表</button></div>
-        <div id="blacklist-table-area" class="table-area" aria-live="polite" aria-busy="false"></div>
+        <div id="blacklist-table-area" class="table-area" aria-live="polite" aria-busy="false" role="region" aria-label="黑名单股票表格" tabindex="0"></div>
         <div class="panel-footnote">黑名单独立保存，切换交易日期后仍然有效。</div>
       </section>
     </section>
 
-    <section id="intraday-view" aria-label="分时研究" hidden>
+    <section id="settings-view" aria-label="设置" hidden>
+      <section class="panel storage-panel" aria-labelledby="storage-title">
+        <div class="storage-heading">
+          <h2 class="storage-label" id="storage-title">本地数据存储位置</h2>
+          <p class="muted" id="storage-help">确认选择后自动切换。空文件夹会接收当前数据，已有连板档案的文件夹会直接使用其中的数据。</p>
+        </div>
+        <div class="storage-body">
+          <button class="button secondary storage-directory" id="storage-directory" type="button" aria-label="选择本地数据文件夹" aria-describedby="storage-path storage-help" disabled>
+            <span class="storage-directory-content"><span class="storage-directory-details"><span class="storage-directory-caption">当前文件夹</span><bdi id="storage-path"></bdi></span><span class="storage-directory-action">选择文件夹</span></span>
+          </button>
+          <p id="storage-status" class="storage-status" role="status"></p>
+        </div>
+      </section>
+    </section>
+
+    <section id="intraday-view" class="page-start" aria-label="分时研究" hidden>
       <div class="intraday-query-sticky">
       <div class="intraday-tabs" id="intraday-tabs" role="tablist" aria-label="分时功能">
         <button type="button" id="intraday-mainboard-tab" role="tab" aria-selected="true" aria-controls="intraday-mainboard-panel" tabindex="0" data-intraday-pane="mainboard">主板分时</button>
@@ -144,19 +202,39 @@
       <p id="minute-scope" class="minute-scope"></p>
       <div class="minute-workspace">
         <section class="panel minute-stock-panel" aria-label="选择主板股票对比">
-          <div class="minute-list-heading"><h2>主板股票 <span id="minute-stock-count" class="result-count">—</span></h2><button type="button" id="minute-compare-clear" class="minute-clear" disabled>清空</button></div>
-          <div class="minute-compare-filter"><label for="minute-compare-search" class="sr-only">搜索主板股票</label><input id="minute-compare-search" type="search" placeholder="名称 / 代码 / 首字母" autocomplete="off"><label for="minute-tag-group" class="sr-only">按标签批量勾选当日涨停股票</label><select id="minute-tag-group" disabled><option value="">按标签批量勾选</option></select><p aria-live="polite">对比列表 <span id="minute-compare-count">0</span> 只 · 显示 <span id="minute-compare-visible-count">0</span> 只</p></div>
-          <div id="minute-stock-list" class="minute-stock-list" aria-live="polite" aria-busy="false"></div>
+          <div class="minute-list-heading"><h2>主板股票 <span id="minute-stock-count" class="result-count">—</span></h2><div class="minute-list-actions"><button type="button" id="minute-compare-clear" aria-label="清空股票选择" class="button secondary query-control-button" disabled>清空</button></div></div>
+          <div class="minute-compare-filter">
+            <label for="minute-compare-search" class="sr-only">搜索主板股票</label>
+            <input id="minute-compare-search" type="search" placeholder="名称 / 代码 / 首字母" autocomplete="off">
+            <div class="minute-compare-batch">
+              <label for="minute-tag-group" class="sr-only">按标签批量勾选当日涨停股票</label>
+              <select id="minute-tag-group" disabled><option value="">按标签批量勾选</option></select>
+              <label for="minute-board-group" class="sr-only">按涨停梯队批量勾选主板股票</label>
+              <select id="minute-board-group" disabled><option value="">按涨停梯队批量勾选</option></select>
+            </div>
+            <div class="minute-compare-filter-footer"><p aria-live="polite">对比列表 <span id="minute-compare-count">0</span> 只 · 显示 <span id="minute-compare-visible-count">0</span> 只</p><label class="hide-st-control"><input id="minute-show-stock-tags" type="checkbox" autocomplete="off" aria-controls="minute-stock-list">展示标签</label></div>
+          </div>
+          <div class="scroll-frame minute-list-frame"><div id="minute-stock-list" class="minute-stock-list" aria-live="polite" aria-busy="false" role="region" aria-label="分时股票列表" tabindex="0"></div></div>
         </section>
-        <section class="panel minute-chart-panel" aria-label="分时图"><div class="minute-chart-heading"><div class="minute-stock-profile"><div class="minute-chart-identity"><h2 id="minute-stock-title">选择一只股票</h2><span id="minute-stock-blacklist" class="stock-blacklist-badge" hidden>黑名单</span><span id="minute-stock-boards" class="mini-tag" hidden></span></div><div class="minute-profile-meta"><span id="minute-stock-code" class="row-stock-code"></span><span id="minute-stock-initials" class="stock-initials" title="股票名称拼音首字母"></span><span id="minute-stock-region" class="stock-location" title="公司当前注册省份"></span></div><div id="minute-stock-tags" class="stock-tags" aria-label="行业标签"></div><div id="minute-stock-note" class="stock-note-row" aria-label="股票备注"></div></div><button type="button" id="minute-stock-history" class="button secondary small" hidden>查看连板历史</button></div>
+        <section class="panel minute-chart-panel" aria-label="分时图"><div class="minute-chart-heading"><div class="minute-stock-profile"><div class="minute-chart-identity"><h2 id="minute-stock-title">分时走势</h2><span id="minute-stock-blacklist" class="stock-blacklist-badge" hidden>黑名单</span><span id="minute-stock-boards" class="mini-tag" hidden></span></div><div class="minute-profile-meta"><span id="minute-stock-code" class="row-stock-code"></span><span id="minute-stock-initials" class="stock-initials" title="股票名称拼音首字母"></span><span id="minute-stock-region" class="stock-location" title="公司当前注册省份"></span></div><div id="minute-stock-tags" class="stock-tags" aria-label="行业标签"></div><div id="minute-stock-note" class="stock-note-row" aria-label="股票备注"></div></div><button type="button" id="minute-stock-history" class="button secondary small" hidden>查看连板历史</button></div>
           <div id="minute-quote" class="minute-quote" hidden></div>
           <div class="minute-chart-readout" tabindex="0" role="group" aria-label="分时图例与分钟读数，可横向滚动">
-            <div class="minute-chart-legend"><span><i class="minute-price-key"></i>分时价格</span><label class="minute-average-toggle"><input type="checkbox" id="minute-show-average" autocomplete="off"><i class="minute-average-key" aria-hidden="true"></i>成交均价</label><span><i class="minute-volume-key"></i>分钟成交量</span></div>
-            <p id="minute-hover" class="minute-hover" aria-live="polite">移动到图表查看分钟数据，也可用左右方向键查看。</p>
+            <div class="minute-chart-legend"><span><i class="minute-price-key"></i>分时涨跌幅</span><label class="minute-average-toggle" id="minute-average-control"><input type="checkbox" id="minute-show-average" autocomplete="off"><i class="minute-average-key" aria-hidden="true"></i>成交均价</label><span id="minute-volume-key"><i class="minute-volume-key"></i>分钟成交量</span></div>
+            <p id="minute-hover" class="minute-hover" aria-live="polite"></p>
           </div>
           <div id="minute-chart" class="minute-chart" aria-busy="false"></div>
-          <div id="minute-compare-legend" class="minute-compare-legend" aria-label="对比股票读数" hidden></div>
+          <div id="minute-compare-legend" class="minute-compare-legend" aria-label="股票与板块对比读数" hidden></div>
           <p id="minute-data-note" class="minute-data-note"></p>
+        </section>
+        <section class="panel minute-stock-panel minute-sector-panel" id="minute-sector-panel" aria-labelledby="minute-sector-title" hidden>
+          <div class="minute-list-heading"><h2 id="minute-sector-title">同花顺板块 <span id="minute-sector-count" class="result-count">—</span></h2><div class="minute-list-actions"><button type="button" id="minute-sector-clear" aria-label="清空板块选择" class="button secondary query-control-button" disabled>清空</button></div></div>
+          <div class="minute-compare-filter">
+            <label for="minute-sector-search" class="sr-only">搜索板块名称或指数代码</label>
+            <input id="minute-sector-search" type="search" placeholder="板块名称 / 指数代码" autocomplete="off">
+            <p id="minute-sector-selected" role="status"></p>
+            <p id="minute-sector-note" role="status" hidden></p>
+          </div>
+          <div class="scroll-frame minute-list-frame"><div id="minute-sector-list" class="minute-stock-list minute-sector-list" role="region" aria-label="同花顺板块列表" tabindex="0"></div></div>
         </section>
       </div>
       <section class="panel minute-timeline" id="minute-timeline" aria-labelledby="minute-timeline-title">
@@ -169,7 +247,7 @@
       <section id="intraday-comparison-panel" role="tabpanel" aria-labelledby="intraday-comparison-tab" hidden><div id="intraday-comparison-demo" class="compare-demo"></div></section>
     </section>
 
-    <section id="seven-view" class="panel seven-view" aria-labelledby="seven-title" hidden>
+    <section id="seven-view" class="panel seven-view page-start" aria-labelledby="seven-title" hidden>
       <header class="seven-heading">
         <div><h2 id="seven-title">七板周期</h2><p id="seven-summary" role="status"></p></div>
         <div id="seven-years" class="seven-years" hidden>
@@ -201,6 +279,70 @@
       </div>
     </section>
 
+    <section id="abnormal-view" class="panel abnormal-view page-start" aria-label="异动提醒" hidden>
+      <div class="abnormal-header">
+        <div class="abnormal-date-controls">
+          <label class="sr-only" for="abnormal-date">查询交易日</label>
+          <button type="button" id="abnormal-previous" class="icon-button" aria-label="上一个交易日"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg></button>
+          <input type="date" id="abnormal-date">
+          <button type="button" id="abnormal-next" class="icon-button" aria-label="下一个交易日"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 6 6 6-6 6"/></svg></button>
+          <button type="button" id="abnormal-refresh" class="button secondary small">刷新</button>
+        </div>
+        <div class="abnormal-filters" role="group" aria-label="异动提醒证券筛选">
+          <label class="hide-st-control"><input id="abnormal-exclude-st" type="checkbox" checked>屏蔽ST</label>
+          <label class="hide-st-control"><input id="abnormal-exclude-gem" type="checkbox" checked>屏蔽创业板</label>
+          <label class="hide-st-control"><input id="abnormal-exclude-star" type="checkbox" checked>屏蔽科创50</label>
+          <label class="hide-st-control"><input id="abnormal-exclude-fund" type="checkbox" checked>屏蔽ETF和基金</label>
+        </div>
+      </div>
+      <div class="abnormal-toolbar">
+        <div class="abnormal-tabs" id="abnormal-tabs" role="tablist" aria-label="异动数据">
+          <button type="button" id="abnormal-tab-metrics" role="tab" data-pane="metrics" aria-selected="true" aria-controls="abnormal-metrics">偏离值测算</button>
+          <button type="button" id="abnormal-tab-confirmed" role="tab" data-pane="confirmed" aria-selected="false" aria-controls="abnormal-confirmed" tabindex="-1">已触发严重异动</button>
+          <button type="button" id="abnormal-tab-watch" role="tab" data-pane="watch" aria-selected="false" aria-controls="abnormal-watch" tabindex="-1">重点监控</button>
+          <button type="button" id="abnormal-tab-suspended" role="tab" data-pane="suspended" aria-selected="false" aria-controls="abnormal-suspended" tabindex="-1">停牌</button>
+        </div>
+        <form id="abnormal-search-form" class="abnormal-search" aria-controls="abnormal-metrics">
+          <label class="sr-only" for="abnormal-search">股票名称或六位代码</label>
+          <input type="search" id="abnormal-search" placeholder="名称或六位代码" autocomplete="off" maxlength="32">
+          <button type="submit" class="button primary small">查询</button>
+        </form>
+      </div>
+      <p id="abnormal-error" class="abnormal-error" role="alert" hidden></p>
+      <section id="abnormal-metrics" role="tabpanel" aria-labelledby="abnormal-tab-metrics">
+        <p class="abnormal-note" id="abnormal-metrics-status" role="status">正在读取候选股票</p>
+        <div class="abnormal-table-scroll" role="region" aria-label="偏离值测算结果" tabindex="0">
+          <table class="abnormal-table abnormal-metrics-table">
+            <thead><tr><th scope="col">股票</th><th scope="col">行情</th><th scope="col">10 日最高偏离值</th><th scope="col">30 日最高偏离值</th><th scope="col">当日上涨参考触发价</th><th scope="col">次日上涨参考触发价</th></tr></thead>
+            <tbody id="abnormal-metrics-rows"></tbody>
+          </table>
+        </div>
+        <div class="abnormal-more"><button id="abnormal-more" class="button secondary small" type="button" hidden>查看更多</button></div>
+        <p class="abnormal-note">候选来自东方财富异动追踪、当前监控名单与本地连板档案。沪深股票可输入代码单独测算。偏离值取窗口内的最高值。触发价按 10 日、30 日累计上涨偏离规则测算，次日假设指数持平。</p>
+      </section>
+      <section id="abnormal-confirmed" role="tabpanel" aria-labelledby="abnormal-tab-confirmed" hidden>
+        <p class="abnormal-note" id="abnormal-confirmed-status" role="status"></p>
+        <div class="abnormal-table-scroll" role="region" aria-label="严重异动记录" tabindex="0">
+          <table class="abnormal-table"><thead><tr><th scope="col">证券</th><th scope="col">披露日期</th><th scope="col">触发原因</th><th scope="col">累计偏离值</th><th scope="col">异动期间</th><th scope="col">来源</th></tr></thead><tbody id="abnormal-confirmed-rows"></tbody></table>
+        </div>
+      </section>
+      <section id="abnormal-watch" role="tabpanel" aria-labelledby="abnormal-tab-watch" hidden>
+        <p class="abnormal-note" id="abnormal-watch-status" role="status"></p>
+        <div class="abnormal-table-scroll" role="region" aria-label="重点监控名单" tabindex="0">
+          <table class="abnormal-table"><thead><tr><th scope="col">证券</th><th scope="col">交易所</th><th scope="col">监控开始</th><th scope="col">监控结束</th></tr></thead><tbody id="abnormal-watch-rows"></tbody></table>
+        </div>
+      </section>
+      <section id="abnormal-suspended" role="tabpanel" aria-labelledby="abnormal-tab-suspended" hidden>
+        <p class="abnormal-note" id="abnormal-suspended-status" role="status"></p>
+        <div class="abnormal-table-scroll" role="region" aria-label="停牌证券" tabindex="0">
+          <table class="abnormal-table">
+            <thead><tr><th scope="col">证券</th><th scope="col">停牌开始</th><th scope="col">停牌截止</th><th scope="col">预计复牌</th><th scope="col">停牌原因</th></tr></thead>
+            <tbody id="abnormal-suspended-rows"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+
     <footer class="footer"><span><span class="footer-mark"></span>连板档案 <span class="footer-divider">/</span> A 股历史复盘实验</span><span id="footer-source">公开数据</span></footer>
   </main>
   <button type="button" id="back-to-top" class="back-to-top" aria-label="返回顶部" title="返回顶部" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V7m-6 6 6-6 6 6M5 4h14"/></svg><span>顶部</span></button>
@@ -214,12 +356,18 @@
     </div>
     <div class="announcement-actions"><button type="button" class="button secondary" id="retry-announcement" hidden>重新加载</button><button type="button" class="button primary" id="confirm-announcement">知道了</button></div>
   </dialog>
-  <dialog id="method-dialog" class="method-dialog"><div class="dialog-heading"><div class="eyebrow">ABOUT THE DATA</div><button class="icon-button" id="close-method" aria-label="关闭数据说明"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><h2>数据与统计口径</h2><div class="coverage-banner method-coverage-status" id="coverage-banner" role="status"><div><strong id="coverage-title">连接本地历史数据库</strong><p id="coverage-note">正在读取数据来源和覆盖情况…</p><p id="auto-update-note">正在检查自动更新状态…</p></div><span class="coverage-count" id="coverage-count"></span></div><p id="method-note">正在读取统计口径。</p><p class="method-reference-note" id="industry-note">行业分类正在读取…</p><p class="method-reference-note" id="registration-note">正在自动读取公司注册省份…</p><dl class="method-details"><dt>数据来源</dt><dd id="method-source">—</dd><dt>数据覆盖</dt><dd id="method-coverage">—</dd><dt>最近更新</dt><dd id="method-updated">—</dd></dl><div class="method-notice">本工具用于历史查询与复盘。数据覆盖情况会随免费数据源可用性变化；缺失数据和字段会明确标记。</div><button class="button primary" id="confirm-method">知道了</button></dialog>
   <dialog id="cycle-day-dialog" class="method-dialog cycle-day-dialog" aria-labelledby="cycle-day-title">
-    <div class="dialog-heading"><div><h2 id="cycle-day-title">当天梯队数据</h2><p id="cycle-day-context" class="muted"></p></div><button type="button" id="close-cycle-day" class="icon-button" aria-label="关闭当天梯队数据" autofocus><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+    <div class="dialog-heading">
+      <div><h2 id="cycle-day-title">当天梯队数据</h2><p id="cycle-day-context" class="muted"></p></div>
+      <div id="cycle-day-filters" class="cycle-day-filters" role="group" aria-label="相似日股票筛选" hidden>
+        <label class="hide-st-control"><input type="checkbox" id="cycle-day-exclude-st" checked>屏蔽 ST</label>
+        <label class="hide-st-control"><input type="checkbox" id="cycle-day-exclude-gem" checked>屏蔽创业板</label>
+      </div>
+      <button type="button" id="close-cycle-day" class="icon-button" aria-label="关闭当天梯队数据" autofocus><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+    </div>
     <div class="cycle-day-controls"><label for="cycle-day-date">交易日期</label><div class="date-controls"><button type="button" class="icon-button" id="cycle-day-prev" aria-label="梯队上一个交易日"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg></button><input type="date" id="cycle-day-date" required aria-label="当天梯队交易日期"><button type="button" class="icon-button" id="cycle-day-next" aria-label="梯队下一个交易日"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 6 6 6-6 6"/></svg></button></div><p>点击股票名称，在新标签页查看详情</p></div>
     <p id="cycle-day-status" class="cycle-day-status" role="status"></p>
-    <div id="cycle-day-results" class="cycle-day-results" aria-busy="false"></div>
+    <div class="scroll-frame"><div id="cycle-day-results" class="cycle-day-results" aria-busy="false" role="region" aria-label="当天梯队明细" tabindex="0"></div></div>
   </dialog>
   <div id="shareholder-tooltip" class="shareholder-tooltip" role="dialog" aria-label="共同股东" tabindex="0" hidden></div>
   <dialog id="shareholder-info-dialog" class="method-dialog shareholder-info-dialog" aria-labelledby="shareholder-info-title"><div class="dialog-heading"><h2 id="shareholder-info-title">共同股东说明</h2><button type="button" id="close-shareholder-info" class="icon-button" aria-label="关闭共同股东说明"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><div id="shareholder-info-content" class="shareholder-info-content"></div></dialog>
@@ -261,7 +409,8 @@
   <dialog id="tag-merge-dialog" class="tag-dialog tag-merge-dialog" aria-labelledby="tag-merge-title"><div class="dialog-heading"><h2 id="tag-merge-title">已有同名标签</h2><button type="button" id="tag-merge-close" class="icon-button" aria-label="关闭标签合并提示">×</button></div><p id="tag-merge-message"></p><p id="tag-merge-error" class="tag-editor-error" role="alert" hidden></p><div class="tag-dialog-actions"><span></span><div><button type="button" id="tag-merge-cancel" class="button secondary">取消</button><button type="button" id="tag-merge-confirm" class="button primary">合并标签</button></div></div></dialog>
   <dialog id="tag-delete-dialog" class="tag-dialog tag-merge-dialog" aria-labelledby="tag-delete-title"><div class="dialog-heading"><h2 id="tag-delete-title">删除整个标签</h2><button type="button" id="tag-delete-close" class="icon-button" aria-label="关闭标签删除提示">×</button></div><p id="tag-delete-message"></p><p id="tag-delete-error" class="tag-editor-error" role="alert" hidden></p><div class="tag-dialog-actions"><span></span><div><button type="button" id="tag-delete-cancel" class="button secondary">取消</button><button type="button" id="tag-delete-confirm" class="button primary">确认删除</button></div></div></dialog>
   <dialog id="tag-node-dialog" class="tag-dialog tag-merge-dialog" aria-labelledby="tag-node-title"><div class="dialog-heading"><h2 id="tag-node-title">新建父级标签</h2><button type="button" id="tag-node-close" class="icon-button" aria-label="关闭新建标签">×</button></div><form id="tag-node-form"><label for="tag-node-name">标签名称</label><input id="tag-node-name" maxlength="30" required autocomplete="off"><label for="tag-node-parent">父级标签（可选）</label><select id="tag-node-parent"></select><p id="tag-node-error" class="tag-editor-error" role="alert" hidden></p><div class="tag-dialog-actions"><span></span><button type="submit" class="button primary">创建标签</button></div></form></dialog>
-  <dialog id="tag-batch-dialog" class="tag-dialog tag-batch-dialog" aria-labelledby="tag-batch-title"><div class="dialog-heading"><h2 id="tag-batch-title">添加股票</h2><button type="button" id="tag-batch-close" class="icon-button" aria-label="关闭添加股票">×</button></div><p class="tag-dialog-hint">给股票增加此标签，保留其他标签。当日明细只展示当日涨停股票。</p><form id="tag-batch-form"><label for="tag-batch-input">股票名称或代码</label><textarea id="tag-batch-input" rows="4" maxlength="10000" placeholder="输入名称或代码，多只用空格、逗号或换行分隔" required></textarea><p id="tag-batch-summary" class="muted" role="status"></p><ul id="tag-batch-preview" class="tag-batch-preview"></ul><p id="tag-batch-error" class="tag-editor-error" role="alert" hidden></p><p id="tag-batch-feedback" class="tag-batch-feedback" role="status" aria-live="polite"></p><div class="tag-dialog-actions"><button type="button" class="text-button" id="tag-batch-retry">刷新标签信息</button><div><button type="button" class="button secondary" id="tag-batch-cancel">关闭</button><button type="submit" class="button primary" id="tag-batch-submit" disabled>添加股票</button></div></div></form></dialog>
+  <dialog id="tag-batch-dialog" class="tag-dialog tag-batch-dialog" aria-labelledby="tag-batch-title"><div class="dialog-heading"><h2 id="tag-batch-title">添加股票</h2><button type="button" id="tag-batch-close" class="icon-button" aria-label="关闭添加股票">×</button></div><p class="tag-dialog-hint">给股票增加此标签，保留其他标签。当日明细只展示当日涨停股票。</p><form id="tag-batch-form"><label for="tag-batch-input">股票名称或代码</label><textarea id="tag-batch-input" rows="4" maxlength="10000" placeholder="输入名称或代码，多只用空格、逗号或换行分隔" required></textarea><p id="tag-batch-summary" class="muted" role="status"></p><div class="scroll-frame"><ul id="tag-batch-preview" class="tag-batch-preview" tabindex="0" aria-label="批量添加预览"></ul></div><p id="tag-batch-error" class="tag-editor-error" role="alert" hidden></p><p id="tag-batch-feedback" class="tag-batch-feedback" role="status" aria-live="polite"></p><div class="tag-dialog-actions"><button type="button" class="text-button" id="tag-batch-retry">刷新标签信息</button><div><button type="button" class="button secondary" id="tag-batch-cancel">关闭</button><button type="submit" class="button primary" id="tag-batch-submit" disabled>添加股票</button></div></div></form></dialog>
+  <template id="loading-placeholder"></template>
   <noscript><div class="noscript-note">请启用 JavaScript 以使用日期和个股查询。</div></noscript>
 </body>
 </html>

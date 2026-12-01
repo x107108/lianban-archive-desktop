@@ -143,6 +143,10 @@ class Refresher:
     def stop(self):
         self._stop.set()
 
+    def wait(self):
+        if self._thread:
+            self._thread.join()
+
     def _run(self):
         while not self._stop.is_set():
             try:

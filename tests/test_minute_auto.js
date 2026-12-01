@@ -2,15 +2,15 @@ const assert = require("node:assert/strict"), fs = require("node:fs"), path = re
 const source = fs.readFileSync(path.join(__dirname, "../web/app.js"), "utf8");
 const day = "2026-10-27", codes = Array.from({length: 8}, (_, i) => String(600001 + i));
 
-function harness({beforePost, freshPrimary = true, editable = true} = {}) {
-  let now = Date.parse("2026-10-27T05:21:00Z"), active = 0, peak = 0, renders = 0;
+function harness({beforePost, freshFirst = true, editable = true} = {}) {
+  let now = Date.parse("2026-10-27T05:21:00Z"), active = 0, peak = 0;
   class Clock extends Date { constructor(...args) {super(...(args.length ? args : [now]));} static now() {return now;} }
   const elements = new Map(), posts = [], gets = [], records = [], positions = [];
   const $ = id => {if (!elements.has(id)) elements.set(id, {hidden: false, textContent: "", disabled: false, checked: true, scrollTop: id === "minute-stock-list" ? 123 : 456, querySelector() {return null;}}); return elements.get(id);};
   const detail = code => ({date: day, stock: {code}, status: "partial", points: [{time: "09:30"}], fetched_at: "2026-10-27T13:21:00+08:00"});
   const context = vm.createContext({$, Date: Clock, document: {hidden: false, activeElement: null},
-    state: {tab: "intraday", intradayDate: day, intradayGeneration: 1, minuteStockGeneration: 1, intradayCode: codes[0], minuteCompareCodes: [codes[1]], minutePointIndex: 7,
-      minuteDetail: detail(codes[0]), minuteComparisons: new Map(), meta: {capabilities: {edit_tags: editable}, live: {enabled: true, polling: true, today: day}}},
+    state: {tab: "intraday", intradayDate: day, intradayGeneration: 1, minuteCompareCodes: codes.slice(0, 2), minuteCursorSlot: 7,
+      minuteComparisons: new Map([[codes[0], {data: detail(codes[0])}]]), meta: {capabilities: {edit_tags: editable}, live: {enabled: true, polling: true, today: day}}},
     request: async (url, channel, options = {}) => {
       if (channel === "minute-live-overview") return {date: day, rows: codes.concat("600999").map(code => ({code})), total: 9};
       if (options.method === "POST") {
@@ -18,17 +18,17 @@ function harness({beforePost, freshPrimary = true, editable = true} = {}) {
         try {await beforePost?.(body, context); await new Promise(done => setImmediate(done)); return detail(body.code);} finally {active--;}
       }
       const code = new URL(url, "http://localhost").searchParams.get("code"); gets.push(code);
-      return {...detail(code), needs_refresh: code !== codes[0] || !freshPrimary};
+      return {...detail(code), needs_refresh: code !== codes[0] || !freshFirst};
     },
     loadMinuteTimeline: async options => {assert.equal(options.quiet, true); context.state.minuteTimelineData = {date: day, pool: [...codes, codes[2]].map(code => ({code}))};},
     loadMinuteTagGroups() {}, updateMinuteDateNavigation() {}, renderMinuteList() {$("minute-stock-list").scrollTop = 0;},
-    recordMinuteData(data) {records.push(data.stock.code);}, renderMinuteStockData() {renders++;},
-    showMinutePoint(index) {positions.push(index);}, showMinuteAuctionPoint() {}, refreshMinuteComparisonChart() {},
+    recordMinuteData(data) {records.push(data.stock.code);},
+    refreshMinuteComparisonChart() {positions.push(context.state.minuteCursorSlot);},
     updateMinuteTimelineControls() {context.updateMinuteTimelineLiveStatus();}
   });
   vm.runInContext(source.slice(source.indexOf("async function requestMinuteData"), source.indexOf("function recordMinuteData")), context);
   vm.runInContext(source.slice(source.indexOf("async function refreshVisibleMinuteData"), source.indexOf("function minuteDisplayPoint")), context);
-  return {context, $, posts, gets, records, positions, advance(ms) {now += ms;}, peak: () => peak, renders: () => renders};
+  return {context, $, posts, gets, records, positions, advance(ms) {now += ms;}, peak: () => peak};
 }
 
 (async () => {
@@ -36,7 +36,7 @@ function harness({beforePost, freshPrimary = true, editable = true} = {}) {
   await h.context.refreshVisibleMinuteData();
   await cycle;
   assert.deepEqual(h.gets.slice().sort(), codes, "the visible charts and entire timeline pool are checked once, with duplicate codes removed");
-  assert.deepEqual(h.posts.map(body => body.code).sort(), codes.slice(1), "fresh primary cache is reused while unselected timeline stocks acquire new data");
+  assert.deepEqual(h.posts.map(body => body.code).sort(), codes.slice(1), "fresh cached series is reused while unselected timeline stocks acquire new data");
   assert.ok(h.posts.every(body => body.date === day && !body.force));
   assert.equal(h.peak(), 3, "one shared queue bounds all collection to three workers");
   assert.equal(h.context.state.minuteTimelineLiveStatus.failed, 0, "normal partial intraday data is successful, not an error");
@@ -67,10 +67,10 @@ function harness({beforePost, freshPrimary = true, editable = true} = {}) {
   await closed.context.refreshVisibleMinuteData();
   assert.deepEqual(closed.gets, codes.slice(0, 2), "outside the polling window, the timeline pool is not collected");
 
-  const failed = harness({freshPrimary: false, beforePost: body => {if (body.code === codes[0]) throw Error("offline");}});
-  const previousSeries = failed.context.state.minuteDetail;
+  const failed = harness({freshFirst: false, beforePost: body => {if (body.code === codes[0]) throw Error("offline");}});
+  const previousSeries = failed.context.state.minuteComparisons.get(codes[0]).data;
   await failed.context.refreshVisibleMinuteData();
-  assert.equal(failed.context.state.minuteDetail, previousSeries, "failed primary refresh retains the visible cached series");
+  assert.equal(failed.context.state.minuteComparisons.get(codes[0]).data, previousSeries, "a failed refresh retains the visible cached series");
   assert.equal(failed.context.state.minuteTimelineLiveStatus.failed, 1);
   assert.match(failed.$("minute-timeline-live-status").textContent, /下分钟重试/);
 

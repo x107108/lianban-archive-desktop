@@ -211,15 +211,16 @@ def collect_requested(archive_path, day, code, *, force=False):
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="同步完整沪深主板目录，或采集指定个股分时及 09:25 竞价撮合记录")
-    parser.add_argument("--db", type=Path, default=db.DEFAULT_DB)
+    parser.add_argument("--db", type=Path)
     parser.add_argument("--catalog", action="store_true")
     parser.add_argument("--date")
     parser.add_argument("--codes", nargs="+")
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
+    path = args.db or db.local_db_path()
     if args.catalog:
-        print(json.dumps(sync_catalog(args.db), ensure_ascii=False), flush=True)
+        print(json.dumps(sync_catalog(path), ensure_ascii=False), flush=True)
     if args.date and args.codes:
         for code in args.codes:
-            detail = collect_requested(args.db, args.date, code, force=args.force)
+            detail = collect_requested(path, args.date, code, force=args.force)
             print(json.dumps({"code": code, "status": detail["status"], "points": len(detail["points"]), "auction": detail["auction"]["status"]}, ensure_ascii=False), flush=True)

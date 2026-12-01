@@ -90,6 +90,8 @@ class StockNoteTests(unittest.TestCase):
         second = db.save_stock_note(self.conn, "601811", "最新备注", 1, occurred_at="2026-10-23T15:00:01", new_entry=True)
         second_id = second["latest_entry_id"]
         self.assertEqual(len(second["entries"]), 2)
+        self.assertEqual(db.date_view(self.conn, "2026-10-16")["rows"][0]["note_count"], 2)
+        self.assertEqual(db.stock_view(self.conn, "601811", "2026-10-15", "2026-10-16")["stock"]["note_count"], 2)
         edited = db.save_stock_note(self.conn, "601811", "历史内容修改", 2, entry_id=first_id, occurred_at="2026-10-21T12:00:00")
         self.assertEqual((edited["content"], edited["latest_entry_id"]), ("最新备注", second_id))
         self.assertEqual(edited["entries"][1]["content"], "历史内容修改")
@@ -177,6 +179,7 @@ class StockNoteTests(unittest.TestCase):
         latest_id = latest["latest_entry_id"]
         removed = db.change_stock_note_entry(self.conn, "601811", latest_id, 2, "delete")
         self.assertEqual((removed["content"], len(removed["entries"]), removed["revision"]), ("较早备注", 1, 3))
+        self.assertEqual(db.date_view(self.conn, "2026-10-16")["rows"][0]["note_count"], 1, "deleted entries are not counted")
         self.assertEqual(db.date_view(self.conn, "2026-10-16")["rows"][0]["note"], "较早备注")
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM stock_note_entries").fetchone()[0], 2, "deletion must remain recoverable")
         with self.assertRaises(db.NoteConflictError):
@@ -189,8 +192,10 @@ class StockNoteTests(unittest.TestCase):
         db.change_stock_note_entry(self.conn, "601811", old_id, 4, "delete")
         empty = db.change_stock_note_entry(self.conn, "601811", latest_id, 5, "delete")
         self.assertEqual((empty["content"], empty["entries"], empty["latest_entry_id"], empty["revision"]), ("", [], None, 6))
+        self.assertEqual(db.date_view(self.conn, "2026-10-16")["rows"][0]["note_count"], 0)
         recovered = db.change_stock_note_entry(self.conn, "601811", old_id, 6, "restore")
         self.assertEqual((recovered["content"], recovered["entries"][0]["note_date"]), ("较早备注", "2026-10-20"))
+        self.assertEqual(db.date_view(self.conn, "2026-10-16")["rows"][0]["note_count"], 1, "restoring an entry restores its count")
         for action, entry_id in (("bad", old_id), ("delete", True), ("restore", old_id), ("delete", 999)):
             with self.subTest(action=action, entry_id=entry_id), self.assertRaises(ValueError):
                 db.change_stock_note_entry(self.conn, "601811", entry_id, 7, action)

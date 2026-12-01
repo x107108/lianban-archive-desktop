@@ -14,3 +14,5 @@ dist/
 *.lnk
 tests/test-data/
 ui/home/node_modules/
+.lianban-storage.json
+.lianban-storage.json.tmp

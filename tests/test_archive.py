@@ -354,12 +354,93 @@ class ArchiveTests(unittest.TestCase):
             "/api/date?exclude_gem=yes",
             "/api/date?exclude_gem=-1",
             "/api/date?exclude_gem=2",
+            "/api/date/limit-down?date=2025-02-30",
+            "/api/date/limit-down?date=2025-10-14&exclude_st=2",
+            "/api/date/limit-down?date=2025-10-14&exclude_gem=2",
             "/api/stock?code=123",
         ):
             with self.subTest(path=path):
                 result = self.request(path)
                 self.assertEqual(result["status"], 400)
                 self.assertIn("error", json.loads(result["body"]))
+
+    def test_limit_down_detail_filters_counts_and_keeps_verified_heights(self):
+        day = "2025-10-14"
+        path = f"/api/date/limit-down?date={day}"
+        self.save(day, [event("000001", "已收录", first_time="09:25:00", last_time="09:30:12")])
+        db.save_stock_tags(self.conn, "000001", ["自定义标签"], 0)
+        db.save_stock_note(self.conn, "000001", "个人备注", 0)
+        db.save_blacklist(self.conn, "000001", "add")
+        records = [event("000001", "已收录", 2, first_time=None, last_time="13:11:07"),
+                   event("000002", "仅跌停股", None),
+                   event("000003", "*ST历史名称", 3, first_time="09:32:18", last_time="14:52:03"),
+                   event("300001", "创业板样本", 1)]
+        snapshot = {"status": "provisional", "records": records, "note": "盘中暂定", "source": "fixture",
+                    "fetched_at": f"{day}T10:00:00+08:00", "stale": True, "source_excludes_st": True}
+        with patch("limit_down.snapshot", return_value=snapshot) as collect:
+            response = self.request(path + "&exclude_st=1&exclude_gem=1")
+            collect.assert_called_once_with(":memory:", day)
+            self.assertEqual(response["status"], 200)
+            view = json.loads(response["body"])
+            self.assertEqual(view["groups"], [{"boards": 2, "count": 1}, {"boards": None, "count": 1}])
+            self.assertEqual(view["stats"], {"total": 2, "first_boards": 0, "max_boards": 2})
+            self.assertEqual(view["unverified_boards"], 1)
+            self.assertTrue(view["provisional"])
+            self.assertTrue(view["stale"])
+            self.assertTrue(view["source_excludes_st"])
+            known, unknown = view["rows"]
+            self.assertEqual(known["code"], "000001")
+            self.assertTrue(known["limit_down"])
+            self.assertEqual(known["tags"], ["自定义标签"])
+            self.assertEqual(known["note"], "个人备注")
+            self.assertTrue(known["blacklisted"])
+            self.assertTrue(known["archived"])
+            self.assertIsNone(known["first_time"])
+            self.assertEqual(known["last_time"], "13:11:07")
+            self.assertFalse(unknown["archived"])
+            self.assertIsNone(unknown["boards"])
+            self.assertIsNone(unknown["first_time"])
+            self.assertIsNone(unknown["last_time"])
+            complete = json.loads(self.request(path)["body"])
+            self.assertEqual(complete["stats"]["total"], 4)
+            first = complete["rows"][0]
+            self.assertEqual((first["code"], first["first_time"], first["last_time"]), ("000003", "09:32:18", "14:52:03"))
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM stocks").fetchone()[0], 1)
+        original = json.loads(self.request(f"/api/date?date={day}&sector=0")["body"])
+        self.assertEqual(original["stats"]["total"], 1)
+        self.assertEqual((original["rows"][0]["first_time"], original["rows"][0]["last_time"]), ("09:25:00", "09:30:12"))
+
+    def test_limit_down_detail_distinguishes_unavailable_from_confirmed_zero(self):
+        path = "/api/date/limit-down?date=2025-10-14"
+        for status, total in (("missing", None), ("failed", None), ("ok", 0), ("closed", 0)):
+            snapshot = {"status": status, "records": [], "note": "状态提示", "source": "fixture"}
+            with self.subTest(status=status), patch("limit_down.snapshot", return_value=snapshot):
+                response = self.request(path)
+                self.assertEqual(response["status"], 200)
+                result = json.loads(response["body"])
+                self.assertEqual(result["data_status"], status)
+                self.assertEqual(result["coverage_note"], "状态提示")
+                self.assertEqual(result["stats"]["total"], total)
+                self.assertEqual(result["rows"], [])
+                self.assertFalse(result["source_excludes_st"])
+                self.assertIsNone(result["market_count"])
+
+    def test_limit_down_market_count_can_arrive_without_a_stock_list(self):
+        path = "/api/date/limit-down?date=2025-10-14"
+        snapshot = {"status": "provisional", "records": [], "source": "fixture", "records_available": False,
+                    "market_count": 4, "note": "跌停名单暂未取得"}
+        with patch("limit_down.snapshot", return_value=snapshot):
+            result = json.loads(self.request(path)["body"])
+            self.assertEqual(result["market_count"], 4)
+            self.assertFalse(result["records_available"])
+            self.assertIsNone(result["stats"]["total"])
+            self.assertEqual(result["coverage_note"], "跌停名单暂未取得")
+            self.assertEqual(result["rows"], [])
+            snapshot.update(market_count=0, records_available=True)
+            result = json.loads(self.request(path)["body"])
+            self.assertEqual(result["market_count"], 0)
+            self.assertTrue(result["records_available"])
+            self.assertEqual(result["stats"]["total"], 0)
 
     def test_stock_api_uses_available_bounds_and_ignores_legacy_ranges(self):
         self.save("2025-10-14", [event(boards=1)])

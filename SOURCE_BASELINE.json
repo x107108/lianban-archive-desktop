@@ -1,50 +1,72 @@
 {
   "project": "lianban-archive-desktop",
-  "source_commit": "c19e199e3ccc197cfc4affa7726db4402202c3ee",
-  "source_date": "2026-11-26",
+  "source_commit": "4661d7991ae3fe4ac4dce7aa5bb856b3e0a46cc3",
+  "source_date": "2026-12-01",
   "identity_sha256": {
-    "app.py": "a9157ef4f607d822e832f9111f7158998a3bc8f26ea8b0c9a41fe417d732adf1",
+    "abnormal.py": "a4c6213dd0931e9181c9b232b240470380601e5f75dce41491f3b81771a3b1f4",
+    "abnormal_daily.py": "62d600e4bf46f5b1fb6ff2bcfa0efc50b778d93129c663c2b2008c9c436cf16e",
+    "abnormal_events.py": "a06cb6c50e35cf678766863e4368eac40309d33f0a221aca91a548aa64a8755e",
+    "abnormal_feed.py": "780f11c05cf2ac0f63ac256509d2f51b1c2fb6690bd5a05e4e6b57ee314dca72",
+    "abnormal_quotes.py": "c264152f46ffd695edd283cd7be47bab7cc502df0ac0f739c9f9cc25308da6b2",
+    "app.py": "e7ec572460e916e013146c3917e7c4a0bd222ed972659cd7ef534117fa058355",
     "app_version.py": "b96cf7196fe2080507bfb3d492c57e27b2cbffdc4edd2a2fa0a634dbdf5c6ef8",
     "backup_db.py": "541b45b764d721fbaed7a2ad6ca39d7936ef7c115d33f154967c1e054c71a914",
-    "collect_intraday.py": "ad056aba69a24f2814ea1b6d859b7b5255c92aa546bb8c12802bd8b1aece4f19",
-    "concept_tags.py": "775fd3031faacd1bcea2c54df672ac8420a8a161384524bef43310b9ec5f4179",
+    "closing_speed.py": "59038739250ebd9a1eda694c260b2185bf057cabb21884c1a4674188b7f6971f",
+    "collect_intraday.py": "953cf2c5a1b68bac22a2626d96fd37aad16627c7cac00e624ed76249cda93bc9",
+    "concept_tags.py": "87ea5d8312fd93ffd104cd0e32c43d578dbb574201e0382043da9b19f39e19e9",
     "control_owners.py": "fe4d976ea1f6a54ff0aa88cf6a4a547e4b1bb1279adcba4ea05c237b6e62378b",
     "convertible_bonds.py": "63841172f9762cddf2e9a7e90c22216394eac8d2a75f8cfcbbe1e812cfdc948d",
-    "database.py": "a967929d550074c2db8708bc987f908e917cd76cb81bca131ab2d446590eb687",
+    "database.py": "5898f6a48a2d32b15733288ccad33c10b0f136dbca29dfa95b0732dc8ee47672",
+    "docs/FREE-FLOAT.md": "b07ffde19ccbb84e361709cc13ffa7f2152f4ffa08dec528ae4b3df428bbf78d",
     "docs/SHAREHOLDER-TYPES.md": "357cdfcc757ff5a6bcc0273ecb3d5ec8bae7b36ad7f903fc316b23c560b08fa4",
+    "historical_free_float.py": "06ce08f08b487153f54b6f94d48f214282e507d7a3f5fa79e80a4f8456adb64b",
     "import_manual.py": "f7ad15f1d39c0c2c6adff769a987290594c5f9348c770aa61b571e6f75635c77",
-    "industry.py": "2944a772e86163b2b4f7ea34071a849d39006068ddacdf0bebe6d3580fe1eaf7",
-    "intraday.py": "3fa8fc5da36eec91dd51fc7fcc529bf65f7530444a139c4bfa8f5d75f2d9785e",
+    "industry.py": "55bd06a133fa1a12758418523c301e37ef61c6377deba4f4aa6ae6c5f0d2f834",
+    "intraday.py": "f862832320b28758f777fb31630cf8a95a76eb21796dcbd811b9e8b696578d2f",
     "intraday_comparison.py": "9c8817350757a147a03881e141e239bf5201f06ad1e97b32fe9aa39b7a26e736",
-    "intraday_sources.py": "ca098d0854fd994f01acfb05b8c1f1a518e51ead1ef04ebe7cb98198f15d7869",
-    "intraday_timeline.py": "b2c6e4a006e685c266495df92856d09ef16a6e3d1824a9472742657bfc6e4919",
-    "live_pool.py": "326d92c847f31a205610efe14f13911b2fff0f0989ba7a4dbfe091e4c85ed52f",
-    "live_update.py": "3919c186178b561f311b022aff28a6a9a9f52b062ebaede1a3900d0383d14b69",
-    "market_values.py": "2353795a9403bf586396aef533d163544f868dc3146cce2406c24e6e6d5023ab",
-    "provider.py": "2cc252de4124888f681d7c178049ed9382d475ccafb6f0195dcfef35c781a822",
+    "intraday_sectors.py": "b68aae0e5f0ee58689a68529ddeac78af02714f502a2e656c5961dc02989357c",
+    "intraday_sources.py": "e9f2c917d5bbc8ac61541263986a4b16c2f57628c67a514a36c9d56410567b1f",
+    "intraday_ths.py": "6b4ccb82b198488cabca529d94e7f8fef5b8a4b57040bf2d6623dd7990f57749",
+    "intraday_timeline.py": "9edb13e372f04c5e4f5dddfee863d18ff8e4217c63ffcbf73370667bfa270b7e",
+    "limit_down.py": "821e7e26041c9beb5d662a4c24ef7d3024a567691f1f740a2f4907b57062f123",
+    "live_pool.py": "7ed5b2d936cbbc5349a25483b4783cae6fd3d5d2d05e2c3120be8e32e3ea8826",
+    "live_update.py": "f482c1ae576bfc2b9ba1e90d8a3aa67603a18c2b8960a0c3a6b3bb5afe368b0e",
+    "local_storage.py": "15197b30f085176e98e0e6efcd2f6f31b4306863247419b94885c0fae99e2f28",
+    "market_values.py": "e2f7c24bf5ad3a56513eef0c025e43f45ebef1a0d0d1bb1d7ed9799921dd185b",
+    "provider.py": "0c7605e8e9b5982ef1e10efafc1ce505854b82d7e0acfc81cd0b60e9885732c1",
     "provinces.py": "e3fc2108bd9ddea86f3c081a40cfc524ed58b1cdfd07a308d5e857348757b02c",
+    "public_market.py": "2539046e8f898c4cd763d70c5cba8ba581f92955fed1e1a19ae7c48544146659",
+    "query_cache.py": "db2d8be96f0270f35416943fa4822d4efc7622f81b576baa18544439a4234160",
     "registration.py": "83925eb8edc0a3abdc63ece99290df59df3f56a31d8e1a95516d9f71f87f73f0",
-    "relationships.py": "9d9e094f392b3174475f1fa82c56197d15f57ed158d2947f39f0668d25ee46e7",
-    "seven_boards.py": "bb7b15edb182d64dadd24c00471febde8ca0fd5ae4100c1935a694205a90786c",
+    "relationships.py": "d15b499cf31b82de85b3ada6971d78d7cc4ac644503ed6d993f89c11c81064ce",
+    "resources/ths_sector_catalog.json": "35438a26fec0843413113dd72a1f8a3df7c4d06ab57eb346ae1f267fcd3fefff",
+    "seal_monitor.py": "ba1434cb62299d09c99cff7a80f578948a69c2ec4027f994936aef229e99e417",
+    "seven_boards.py": "bf5954d3d5c374fbe9914cc2e4ce2c69eb0382e351753b9d106c8c77932c99e8",
+    "seven_revisions.py": "8e282eb4fe44dfbab47ff080589b0a64c83ed4410eaa2408818770527cf2cb71",
     "shareholder_types.py": "b8f4621ec7e49143c5366baa0f67114bb0dd156f601e0f3d76ede21478e56d20",
     "shareholders.py": "4c396a03f25d061eadca9711932a94696a47e16bddb1a66a74086b65e643211e",
     "subsidiaries.py": "23eacb6d2be339429512b88fdd96fa2ed5abca5c24ceeb1ba374b89a70488514",
-    "suspension.py": "1187b5b08c5e2b59069b6db2bf9db6d64a0cbfec738eb695d7d7d7bcc23b3128",
-    "suspension_history.py": "1851263155c7c82264d97c92fa26067dac8a793134b709c322e08ad998ba5660",
-    "sync_data.py": "580744d67624b4f0e129c60d448a02739ce68ab4bf5488f6ef0f0964ca8f9f5d",
-    "tag_management.py": "673575572db792b81d56df29e957f98496b97d45d1a98f7e25fd801995794114",
-    "web/app.js": "e6a19d9e3ab59b5a6e5024dc9751b2d5243802bf083a401368cb411e52dbd235",
-    "web/boardui-home.css": "dc105fd5921fc9183c467fd0484d86131ff06f950ccf188f72f16d545f11fa32",
+    "suspension.py": "94b6a30bc118a7419240ccd0d973430e3cf13ded49332a0041249108ac6f493f",
+    "suspension_history.py": "273e044cfd792843024d7928ab4bad9c5e390d11e7bce1ef059f0cdff399310d",
+    "sync_data.py": "9e70f00b2badcb1e4aaf2df4f4aaf1e7fecd0aebb888f38ec04024bbb0fb09f9",
+    "tag_management.py": "eaecb313ad3edabccc5837c94d5b35989a0fe52c2679e78bdef5900bb2b6b603",
+    "tdx_minutes.py": "147a837db376becf6c89ca00b3cb8fbf55eb636ee8640e754ef69cc986e97ead",
+    "tdx_report_files.py": "b84c849e23e45bdae25d1e6cc21f4f839b176f9d98f1d1c6c978517b6f0e29a5",
+    "web/abnormal.css": "bd6a4e4a42ce2e77161403b4b5353d88f01ef190e805a7d9bbf90070522ba8c2",
+    "web/abnormal.js": "ff78c72e84f5699f3330df5541ba6ba7836a4eaed57c146f72e14bb9e6518c46",
+    "web/app.js": "ee2e8d5a529b8cf0fafd45a6048339a3fba32841df1339543e6094796cc728af",
+    "web/boardui-home.css": "c3ef9e1832ed88abdea2d9939a065046cf54c17a3d0b1c5688165ef643dbccb7",
     "web/fonts/NotoSansSC-VF.woff2": "7fabc1ef45ba1bd4d8dea904f51f408cfb515cf56c5ad813836df34c01171159",
     "web/fonts/OFL.txt": "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9",
     "web/fonts/SOURCE.md": "59c7342b9060486786ac37f018f9f20d7f6cbf6763aaad1fe439086c02f7503c",
     "web/images/title-companions.jpg": "c69048e24698593955967ee22f2982235ee2b0fec1df9c67940f27a34f79dc67",
-    "web/index.html": "bf17939c8f9756253fdf8d26c96a1232c5b8209caaf6cef4841bc9cc2da9d897",
-    "web/intraday-compare.css": "f5f8a6ce55419c7026f6e4e4a939e93094df864d814767b2f82f45fb8a8ca62b",
-    "web/intraday-compare.js": "e829fcdc17012131274aecbf766d24bc730425e06f0c6bb43dde289105fa7ae6",
-    "web/styles.css": "f055ee63594edfa9df0e8b480396abd22c16408b65c270ee17d3366f13c08c08",
-    "web/ui-theme.js": "fd95e6820a9aff191e9ccf2a518e26df5cb6a9b9f63402bc42a7e270892c76e5",
-    "docs/FREE-FLOAT.md": "b07ffde19ccbb84e361709cc13ffa7f2152f4ffa08dec528ae4b3df428bbf78d"
+    "web/index.html": "209b342e113d40afe7e4da05656731caf373804f58282b0b70662c559948c916",
+    "web/intraday-compare.css": "2b58e96b2684a799f6d4cd36198db788de3f59c80beb779826682d02b815ddf4",
+    "web/intraday-compare.js": "67f07ad0f18793b19be3a0f4aac1f8f8a92207c84fac662d25ee3df458cbc447",
+    "web/styles.css": "cd787360635adb468d80ded9d4fb04f11fc12848937e8db11b176ef2bf4560f5",
+    "web/trading-calendar.css": "4b95bd9b921cc3c0f1478431b978246dc2c6e2c2e1f7b4ce6ab91ccd218cda40",
+    "web/trading-calendar.js": "a17c9ee32c0470e7f292437d12237b2ee86ce764f34b714762c880e2196111fe",
+    "web/ui-theme.js": "1ff4448da2f56a8f7db7d7ba76f5697ad3a7d43598db552605b4c0327775a7ad"
   },
   "excluded_personal_tables": [
     "stock_tag_overrides",
@@ -54,40 +76,104 @@
     "stock_note_entries",
     "stock_note_options"
   ],
-  "description": "Sync the eight authorized local v2026.11.26.7 changes for shared v2026.11.27; preserve announcement delivery, personal data, public sources, installation and updates.",
+  "description": "Port authenticated local-test v2026.12.01.47 updates for shared v2026.12.01, preserving official announcements, public quote protocols, installation and personal data.",
   "published_tags_included": true,
   "authorized_adaptations": {
-    "web/app.js": {
-      "source_sha256": "e3ce780fe058cd569824b4870235b45ce4afd7de31924b53c1336902777bb344",
-      "reason": "Preserve shared channel, formal announcements, existing personal-data/update behavior, and public data collectors."
+    "app.py": {
+      "reason": "Preserve the shared launcher, storage lifecycle and existing public capabilities.",
+      "source_sha256": "2b787588fe4261dbf867db647516a6491f2f8384b0ecb345340fd86ca608106a"
     },
     "app_version.py": {
-      "source_sha256": "07f52f4af54944ad6da3beb05db3f2609f29f93d3cd6374d1019f815b998276f",
-      "reason": "Preserve shared channel, formal announcements, existing personal-data/update behavior, and public data collectors."
+      "reason": "Read the installed shared package version.",
+      "source_sha256": "cbbca885725f8e0a8b3185f33ad189f608023039f64aa314642de335222e4b10"
+    },
+    "closing_speed.py": {
+      "reason": "Use dated public quote observations without distributing ELTDX binaries.",
+      "source_sha256": "9312fb79f66685c237c304722b6c0afb634a2531e3d0186950f117f0b500ec1a"
+    },
+    "database.py": {
+      "reason": "Preserve the shared application baseline and published distribution formatting.",
+      "source_sha256": "7854d3ae2527e9d10e3d5b427f8bca31614562005d64318dd9267406baaa61d3"
+    },
+    "docs/FREE-FLOAT.md": {
+      "reason": "Preserve the shared application baseline and published distribution formatting."
     },
     "docs/SHAREHOLDER-TYPES.md": {
-      "source_path": "research/AMC-SOURCES.md",
-      "reason": "Publish only the curated public classification provenance as documentation; private research files are excluded."
+      "reason": "Publish only the curated public classification provenance as documentation; private research files are excluded.",
+      "source_path": "research/AMC-SOURCES.md"
     },
-    "shareholder_types.py": {
-      "reason": "Preserve shared channel, formal announcements, existing personal-data/update behavior, and public data collectors.",
-      "source_sha256": "abbad30fed7acf0b0c2df357b77c1ea824e17b8a30f711676af44519422b38e9"
+    "historical_free_float.py": {
+      "reason": "Read the public financial report archive through the standard report-file protocol.",
+      "source_sha256": "a683a9d8ec9e5a0125e9d14155954c8b81c8719c9dd74b9411be37bb13803ce0"
+    },
+    "industry.py": {
+      "reason": "Preserve the shared application baseline and published distribution formatting.",
+      "source_sha256": "3e42fdb8ea51ce2c3a81640e00df0bc6fed126ad294144c1cc2965e860eec082"
+    },
+    "intraday_sectors.py": {
+      "reason": "Use the public standard TDX index transport for legacy industry links.",
+      "source_sha256": "624c59cc17e8ef8665f1c7a9b71f4bdcddf2c36fa75b82c1aea5dcee73f52c62"
+    },
+    "live_update.py": {
+      "reason": "Preserve the shared application baseline and published distribution formatting.",
+      "source_sha256": "33d0010bb5920e9f4f7d4e4b58dc30a213378a21eb5e78eb2c2e49ab73da5afb"
+    },
+    "local_storage.py": {
+      "reason": "Use the native macOS directory picker with the bundled Python runtime.",
+      "source_sha256": "03a7068175ca71f669c81d75f77d887a21274a945d7499d7e928578081369287"
     },
     "market_values.py": {
-      "reason": "Use the same dated Tongdaxin free-float statistics as local test via the standard report-file protocol, without a restricted binary dependency.",
-      "source_sha256": "ea4ed723b30859898f075e1e6a8734d9bc1bc872b5b5b3e83bf66e844124634c"
+      "reason": "Preserve the existing public dated report-file source and normalize its result for historical estimates and the new cache.",
+      "source_sha256": "8205167f9ba3e8b1b40b49a1f0621e5187383a9fbe50fe60943a9f1166640500"
+    },
+    "public_market.py": {
+      "reason": "Shared channels use public sources without redistributing the ELTDX binaries."
+    },
+    "registration.py": {
+      "reason": "Preserve the shared application baseline and published distribution formatting.",
+      "source_sha256": "b5cb6dd531aedc3ea92a92270649e1861559d36cc240fb35fa70e21a02e48f4c"
+    },
+    "seal_monitor.py": {
+      "reason": "Use the public buy-one quote adapter and preserve the dated coverage requirements.",
+      "source_sha256": "a26d3efd11f45d84d71addf4813cb9b22b38545855a25d0c89011870f30860a9"
     },
     "seven_boards.py": {
-      "reason": "Keep publicly distributable minute collectors; verify opening prices through BaoStock daily records instead of ELTDX.",
-      "source_sha256": "56d2121ec742dfe929acae0e33fe37938c6f6db44672e3f2b612996f4a562e32"
+      "reason": "Preserve the existing public minute and BaoStock opening evidence.",
+      "source_sha256": "4def90f9c02d5e9b14c6c88e0ba3e9012cdb25087d55eab89da03acb1636c7b5"
     },
-    "web/styles.css": {
-      "source_sha256": "b229cd853e39b15c2a3a0d3aa160826d5771aa67bcadd129a4a7ca64d2cc07f9",
-      "reason": "Preserve shared channel, formal announcements, existing personal-data/update behavior, and public data collectors."
+    "shareholder_types.py": {
+      "reason": "Preserve shared classification history and existing account defaults.",
+      "source_sha256": "abbad30fed7acf0b0c2df357b77c1ea824e17b8a30f711676af44519422b38e9"
+    },
+    "shareholders.py": {
+      "reason": "Preserve the shared application baseline and published distribution formatting.",
+      "source_sha256": "aedeee776df7b06609f96abdffe99f863c63ddcdb793cbc3d269d02a34437f41"
+    },
+    "sync_data.py": {
+      "reason": "Preserve the shared application baseline and published distribution formatting.",
+      "source_sha256": "f82fa9f58f781e5aff5d758321b721dcd4c1b26b51ae6935feb19f7afcda399a"
+    },
+    "tdx_minutes.py": {
+      "reason": "Read standard public Tongdaxin minute history without the restricted binary."
+    },
+    "tdx_report_files.py": {
+      "reason": "Reusable standard report-file protocol for public Tongdaxin data."
+    },
+    "web/app.js": {
+      "reason": "Keep shared announcement delivery and the shared shareholder defaults.",
+      "source_sha256": "7072cc7e3c2b7ff8d05770977cf53e014ed0c6a68df363f3a9ffd8a93e3e0cc1"
+    },
+    "web/boardui-home.css": {
+      "reason": "Preserve the shared application baseline and published distribution formatting.",
+      "source_sha256": "95ba2ccd85c250d77e72f3fecdc74f12fbb943609834603fe09edc44a020045a"
     },
     "web/index.html": {
-      "source_sha256": "2c8d58b8a01fd06e909257392fa4f5d130b19781bf04697d0d3de0c462d6ac1b",
-      "reason": "Preserve shared channel, formal announcements, existing personal-data/update behavior, and public data collectors."
+      "reason": "Keep the shared announcement history while serving the new application views.",
+      "source_sha256": "b6df43160795a50f1e1a9c8390dae5c16da59f5d8ae50b32adf7ae4933a59c15"
+    },
+    "web/styles.css": {
+      "reason": "Preserve the shared announcement and installation UI styles.",
+      "source_sha256": "3c768ededdaa16ad474ba9ea7ee683a4e50d0b2762ebf708929c722522b804bc"
     }
   }
 }

@@ -9,6 +9,20 @@ import sys
 import uuid
 
 ROOT = Path(__file__).resolve().parent
+STORAGE_CONFIG = '.lianban-storage.json'
+
+
+def active_archive(install):
+    config = install / STORAGE_CONFIG
+    if not config.is_file():
+        return install / 'data/archive.sqlite3', None
+    directory = json.loads(config.read_text(encoding='utf-8')).get('directory', '')
+    if not isinstance(directory, str) or not Path(directory).is_absolute():
+        raise ValueError('原安装的数据目录设置无效。')
+    archive = Path(directory) / 'archive.sqlite3'
+    if not archive.is_file():
+        raise ValueError('原安装的数据目录不可用，请连接原数据目录后再升级。')
+    return archive, config
 
 
 def main(base, no_browser=False):
@@ -32,6 +46,7 @@ def main(base, no_browser=False):
     run(ROOT, 'verify')
     was_running = False
     if old:
+        source_archive, source_config = active_archive(old)
         # Ask the old interpreter about its own copy, not the new ROOT.
         python = old / '.runtime/macos/python/bin/python3'
         result = subprocess.run([str(python), '-c', 'import launcher_macos; print(bool(launcher_macos.session()))'],
@@ -39,15 +54,18 @@ def main(base, no_browser=False):
         was_running = result.stdout.strip() == 'True'
         run(old, 'stop')
     try:
-        if old and (old / 'data/archive.sqlite3').exists():
+        if old and source_archive.is_file():
             snapshots = base / 'snapshots'
             snapshots.mkdir(exist_ok=True)
             snapshot = snapshots / ('before-' + version + '-' + uuid.uuid4().hex + '.sqlite3')
-            with closing(sqlite3.connect((old / 'data/archive.sqlite3').as_uri() + '?mode=ro', uri=True)) as source, closing(sqlite3.connect(snapshot)) as target:
+            with closing(sqlite3.connect(source_archive.as_uri() + '?mode=ro', uri=True)) as source, closing(sqlite3.connect(snapshot)) as target:
                 source.backup(target)
-            (ROOT / 'data').mkdir(exist_ok=True)
-            with closing(sqlite3.connect(snapshot.as_uri() + '?mode=ro', uri=True)) as source, closing(sqlite3.connect(ROOT / 'data/archive.sqlite3')) as target:
-                source.backup(target)
+            if source_config:
+                (ROOT / STORAGE_CONFIG).write_bytes(source_config.read_bytes())
+            else:
+                (ROOT / 'data').mkdir(exist_ok=True)
+                with closing(sqlite3.connect(snapshot.as_uri() + '?mode=ro', uri=True)) as source, closing(sqlite3.connect(ROOT / 'data/archive.sqlite3')) as target:
+                    source.backup(target)
         run(ROOT, 'install')
         run(ROOT, 'start', *extra)
     except (OSError, subprocess.CalledProcessError):

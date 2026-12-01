@@ -47,4 +47,31 @@ context.state.tab = 'intraday'; update(); assert.equal(hints.hidden, true, 'othe
 context.state.tab = 'date'; scrollY = 2900; update(); assert.equal(hints.hidden, true, 'guidance ends with the matrix');
 sections = [sections[3]]; scrollY = 1000; update();
 assert.equal(hints.hidden, true, 'a single-board filter cannot hint at stocks that are not rendered');
-console.log('Industry scroll guidance: hidden higher cohorts, per-column totals, geometry, horizontal alignment, view and filter boundaries passed.');
+
+vm.runInContext(source.slice(source.indexOf('function escapeHTML'), source.indexOf('function debounce')), context);
+vm.runInContext(source.slice(source.indexOf('function stockTags'), source.indexOf('function renderTagEditor')), context);
+const rows = [
+  ['603451', 5, 'HYW', '浙江省', '机器人'],
+  ['603454', 5, 'HYK', '浙江省', '机器人'],
+  ['603452', 3, 'HYG', '浙江省', '机器人'],
+  ['002888', 3, 'QSR', '安徽省', '消费'],
+  ['603453', 1, 'HYL', '浙江省', '机器人'],
+].map(([code, boards, initials, province, tag]) => ({code, name: code, boards, initials, registered_province: province, tags: [tag]}));
+for (const limitDown of [false, true]) {
+  for (const [grouping, label] of [['industry', '机器人'], ['region', '浙江'], ['pinyin', 'HY'], ['code', '345']]) {
+    context.state.grouping = grouping;
+    const html = context.renderIndustryColumns(rows, null, {highlightLatest: false, limitDown});
+    const hintMarkup = html.match(/class="matrix-above-hints"[^>]*>[\s\S]*?<\/div>/)?.[0];
+    assert.ok(hintMarkup, `${grouping} renders the shared hint bar`);
+    const columnHints = [...hintMarkup.matchAll(/data-above-column="(\d+)"[^>]*><span class="matrix-above-label">↑ ([^<]+)<\/span>/g)];
+    const boardRows = [...html.matchAll(/data-board-height="(\d+)"[\s\S]*?(?=<section class="board-height-section"|$)/g)];
+    const matchingCounts = boardRows.map(([row, height]) => {
+      const cells = [...row.matchAll(/data-matrix-column="(\d+)" data-stock-count="(\d+)" data-group-label="([^"]+)"/g)];
+      assert.deepEqual(columnHints.map(([, index, name]) => [index, name]), cells.map(([, index, , name]) => [index, name]),
+        `${grouping} preserves column selectors and names for counts and return navigation`);
+      return [height, Number(cells.find(([, , , name]) => name === label)?.[2])];
+    });
+    assert.deepEqual(matchingCounts, [['5', 2], ['3', 1], ['1', 1]], `${grouping} maps each height's ${label} count onto the same column`);
+  }
+}
+console.log('Scroll guidance: rendered columns across daily groupings, hidden cohort counts, geometry, horizontal alignment and view/filter boundaries passed.');

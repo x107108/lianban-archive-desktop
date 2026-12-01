@@ -12,7 +12,8 @@ const rows = ['09:25:00', '09:30:00', '10:54:32', '11:30:00', '13:00:00', '13:05
 const before = JSON.stringify(rows);
 const header = (html, height = 1) => html.split(`data-board-height="${height}"`)[1].split('</header>')[1].split('</header>')[0];
 const html = context.renderIndustryColumns(rows);
-assert.ok(header(html).includes('>上4下4</span>'), 'first seals, including auction and session endpoints, determine AM/PM rather than last seals');
+assert.match(html, /<h4>首板<\/h4><span><strong>8<\/strong> 只股票<\/span>/);
+assert.ok(header(html).includes('>上 <strong>4</strong> 下 <strong>4</strong></span>'), 'first seals, including auction and session endpoints, determine AM/PM rather than last seals');
 assert.ok(header(html).includes('上午 4 只，下午 4 只；共 8 只'), 'hover retains explicit counts and the unique-stock total');
 assert.equal((html.match(/class="stock-session-summary"/g) || []).length, 1, 'overlapping child tags do not multiply the main count');
 assert.equal((html.match(/data-card-code=/g) || []).length, 8, 'identical child groups reuse eight cards');
@@ -20,9 +21,9 @@ assert.ok(!html.includes('class="board-badge'), 'stock cards no longer show a bo
 for (const row of rows) assert.ok(html.includes(`datetime="${row.first_time}" title="首次涨停时间：${row.first_time}">${row.first_time}</time>`));
 const mixed = [...rows, stock('000010', null), stock('000011', '13:01:02', 3)];
 const full = context.renderIndustryColumns(mixed);
-assert.ok(header(full, 1).includes('上4下4 · 未知1'));
-assert.ok(header(full, 3).includes('上0下1'), 'another board height has a separate session count');
-assert.ok(header(context.renderIndustryColumns(rows.slice(0, 4))).includes('上4下0'), 'filtered-out stocks cannot remain in session totals');
+assert.ok(header(full, 1).includes('上 <strong>4</strong> 下 <strong>4</strong> · 未知 <strong>1</strong>'));
+assert.ok(header(full, 3).includes('上 <strong>0</strong> 下 <strong>1</strong>'), 'another board height has a separate session count');
+assert.ok(header(context.renderIndustryColumns(rows.slice(0, 4))).includes('上 <strong>4</strong> 下 <strong>0</strong>'), 'filtered-out stocks cannot remain in session totals');
 assert.ok(!context.renderStockCard(stock('000010', null)).includes('datetime='));
 assert.ok(context.renderStockCard(stock('000010', null)).includes('title="首次涨停时间暂缺">—</time>'));
 context.state.grouping = 'region';
@@ -36,13 +37,14 @@ const element = id => {
     setAttribute() {}, querySelectorAll: () => [], querySelector: () => null});
   return elements.get(id);
 };
-let requests = [], pending, fail = false, clock = 100000;
+let requests = [], pending, fail = false, clock = 100000, shareTimer;
 const daily = {date: '2026-10-30', data_status: 'ok', rows: [stock('000001', null)], time_coverage: {cached: false, missing: 1}};
-const loader = vm.createContext({URLSearchParams, Date: {now: () => clock}, $: element,
+const loader = vm.createContext({URLSearchParams, Date: {now: () => clock, parse: Date.parse}, $: element,
+  setTimeout(callback, delay) {shareTimer = {callback, delay}; return 1;}, clearTimeout() {},
   state: {tab: 'date', meta: {capabilities: {edit_tags: true}}, requests: {}},
   setView() {}, clearError() {}, loadingHTML() {}, setStats() {}, updateDateNavigation() {}, updateURL() {}, loadShareholderAlerts() {},
   getDateQuery: () => new URLSearchParams({date: element('trade-date').value}),
-  renderDate() {}, updateIndustryNavigation() {}, window: {scrollX: 0, scrollY: 0, scrollTo() {}},
+  renderDate() {}, renderDateLeaders() {}, updateIndustryNavigation() {}, window: {scrollX: 0, scrollY: 0, scrollTo() {}},
   showError(error) {throw error;}, request: async (url, channel, options) => {
     requests.push({url, channel, options});
     if (channel === 'date') return {...daily};
@@ -54,6 +56,7 @@ vm.runInContext(source.slice(source.indexOf('async function loadDate'), source.i
 (async () => {
   await loader.loadDate();
   assert.equal(requests.filter(r => r.channel === 'date-times').length, 1);
+  assert.equal(JSON.parse(requests.find(r => r.channel === 'date-times').options.body).details, true);
   assert.equal(requests.filter(r => r.channel === 'date').length, 2, 'successful supplementation re-reads the date once');
   await loader.loadDate();
   assert.equal(requests.filter(r => r.channel === 'date-times').length, 1, 'filter changes cannot repeatedly collect a missing date');
@@ -72,6 +75,37 @@ vm.runInContext(source.slice(source.indexOf('async function loadDate'), source.i
   daily.data_status = 'ok'; daily.time_coverage.cached = true; requests = [];
   await loader.loadDate();
   assert.equal(requests.length, 1, 'an existing partial cache is reused');
+  loader.state.dateTimesRequested.clear(); requests = [];
+  daily.time_coverage.missing = 0; daily.daily_leaders = {needs_collection: true};
+  await loader.loadDate();
+  assert.equal(requests.filter(r => r.channel === 'date-times').length, 1, 'legacy caches with complete clocks can supplement ranking fields');
+  await loader.loadDate();
+  assert.equal(requests.filter(r => r.channel === 'date-times').length, 1, 'legacy ranking supplementation is attempted once per date');
+  clock += 3600000;
+  await loader.loadDate();
+  assert.equal(requests.filter(r => r.channel === 'date-times').length, 2, 'unavailable historical data can retry after an hour');
+  loader.state.dateTimesRequested.clear(); requests = [];
+  daily.daily_leaders = {needs_collection: false, micro: {missing: 1, retry_at: new Date(clock - 1).toISOString()}};
+  await loader.loadDate();
+  assert.equal(requests.filter(r => r.channel === 'date-times').length, 1, 'a cached 304 body cannot freeze a past retry deadline');
+  assert.equal(shareTimer.delay, 60000, 'an expired cached deadline cannot start a tight timer loop');
+  loader.state.dateTimesRequested.clear(); requests = [];
+  daily.daily_leaders.micro.retry_at = new Date(clock + 600000).toISOString();
+  await loader.loadDate();
+  assert.equal(shareTimer.delay, 600000, 'historical share supplementation schedules the server ten-minute deadline');
+  clock += 599999;
+  await loader.loadDate();
+  assert.equal(requests.filter(r => r.channel === 'date-times').length, 0, 'historical shares wait for the retry deadline');
+  clock++;
+  await loader.loadDate();
+  assert.equal(requests.filter(r => r.channel === 'date-times').length, 1, 'historical shares retry at ten minutes');
+  clock += 599999;
+  await loader.loadDate();
+  assert.equal(requests.filter(r => r.channel === 'date-times').length, 1, 'a stale cached deadline cannot retry within ten minutes');
+  clock++;
+  await loader.loadDate();
+  assert.equal(requests.filter(r => r.channel === 'date-times').length, 2, 'the next share retry is not held by the former one-hour client limit');
+  delete daily.daily_leaders; daily.time_coverage.missing = 1;
   loader.state.meta.live = {today: daily.date};
   loader.state.dateTimesRequested.clear(); requests = []; fail = true;
   await loader.loadDate();

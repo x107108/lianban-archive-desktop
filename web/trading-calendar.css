@@ -1,0 +1,139 @@
+.trading-date-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  inline-size: 142px;
+  min-inline-size: 0;
+  block-size: 34px;
+  padding-inline: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-xs);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.unified-query .date-input-wrap { inline-size: 144px; min-inline-size: 0; }
+.date-input-wrap > .trading-date-trigger { inline-size: 100%; block-size: var(--query-control-height, 40px); }
+.trading-date-trigger > svg { flex: none; inline-size: 16px; block-size: 16px; color: var(--muted); }
+.trading-date-trigger:hover:not(:disabled) { border-color: var(--color-border-button-hover); background: var(--color-background-primary-hover); }
+.trading-date-trigger[aria-expanded="true"] { border-color: var(--color-accent-600); }
+.trading-date-trigger:disabled { opacity: 1; box-shadow: none; color: var(--color-text-tertiary); background: var(--color-background-primary-disabled); }
+
+.trading-calendar {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  box-sizing: border-box;
+  inline-size: min(320px, calc(100vw - 16px));
+  max-block-size: calc(100dvh - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-md);
+  font-family: var(--font);
+  font-variant-numeric: tabular-nums;
+}
+
+.trading-calendar-header,
+.trading-calendar-period { display: flex; align-items: center; }
+.trading-calendar-header { justify-content: space-between; gap: 6px; padding-block-end: 10px; border-block-end: 1px solid var(--line); }
+.trading-calendar-period { gap: 4px; }
+
+.trading-calendar-period select,
+.trading-calendar-nav {
+  block-size: 34px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+}
+
+.trading-calendar-period select {
+  appearance: auto;
+  padding-inline: 4px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.trading-calendar-period option { background: var(--surface); color: var(--ink); }
+.trading-calendar-nav { display: grid; place-items: center; inline-size: 34px; padding: 0; color: var(--muted); }
+.trading-calendar-nav svg { inline-size: 16px; block-size: 16px; }
+.trading-calendar-nav:disabled { color: var(--color-text-tertiary); opacity: .5; }
+.trading-calendar-period select:hover,
+.trading-calendar-nav:hover:enabled { background: var(--color-background-primary-hover); color: var(--ink); }
+
+.trading-calendar-weekdays,
+.trading-calendar-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; }
+.trading-calendar-weekdays { padding-block: 8px 4px; color: var(--muted); text-align: center; font-size: 12px; line-height: 24px; }
+.trading-calendar-day {
+  display: grid;
+  place-items: center;
+  min-inline-size: 0;
+  block-size: 38px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.trading-calendar-day.is-outside:enabled { color: color-mix(in srgb, var(--ink) 82%, var(--surface)); }
+.trading-calendar-day:enabled:hover { background: var(--color-accent-50); color: var(--color-accent-700); }
+.trading-calendar-day:disabled {
+  background: color-mix(in srgb, var(--ink) 8%, var(--surface));
+  color: color-mix(in srgb, var(--ink) 42%, var(--surface));
+  font-weight: 400;
+  opacity: 1;
+  cursor: default;
+}
+.trading-calendar-day[aria-current="date"]:enabled { border-color: var(--color-accent-600); }
+.trading-calendar-day[aria-pressed="true"]:enabled,
+.trading-calendar-day[aria-pressed="true"]:enabled:hover {
+  color: var(--color-text-white);
+  background: var(--color-accent-600);
+  font-weight: 600;
+}
+
+.trading-date-trigger:focus-visible,
+.trading-calendar :is(button, select):focus-visible {
+  outline: 2px solid var(--color-border-focus-ring);
+  outline-offset: 2px;
+}
+.trading-calendar-day:focus-visible { position: relative; z-index: 1; }
+
+@media (max-width: 640px) {
+  .trading-date-trigger { gap: 4px; padding-inline: 8px; font-size: 13px; }
+  .cycle-day-controls .trading-date-trigger { inline-size: 116px; }
+}
+@media (max-width: 360px) {
+  .date-input-wrap > .trading-date-trigger { gap: 3px; padding-inline: 4px; font-size: 12px; }
+  .date-input-wrap > .trading-date-trigger svg { inline-size: 14px; block-size: 14px; }
+}
+@media (pointer: coarse) {
+  .trading-calendar { inline-size: min(344px, calc(100vw - 16px)); }
+  .trading-calendar-day { block-size: 44px; }
+  .trading-calendar-nav, .trading-calendar-period select { block-size: 40px; }
+  .trading-calendar-nav { inline-size: 40px; }
+}
+@media (forced-colors: active) {
+  .trading-calendar-day:disabled, .trading-calendar-nav:disabled { color: GrayText; }
+  .trading-calendar-day:disabled { border: 1px dashed GrayText; }
+  .trading-calendar-day[aria-pressed="true"]:enabled { background: Highlight; color: HighlightText; border-color: Highlight; forced-color-adjust: none; }
+}

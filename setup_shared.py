@@ -60,7 +60,8 @@ def install():
     for name, expected in bundle['dependencies'].items():
         if importlib.metadata.version(name) != expected:
             raise RuntimeError('Dependency version mismatch: ' + name)
-    target = ROOT/'data/archive.sqlite3'
+    import database
+    target = database.local_db_path()
     target.parent.mkdir(exist_ok=True)
     created = False
     if not target.exists():

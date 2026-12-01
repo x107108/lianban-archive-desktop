@@ -80,6 +80,22 @@ class SuspensionHistoryTests(unittest.TestCase):
             self.assertEqual(len(db.stock_view(conn, "600001", self.dates[0], self.dates[-1])["cycles"]), 2)
             self.assertEqual(history.cycle_gaps(conn, code="600001"), [])
 
+    def test_latest_only_checks_the_immediate_previous_confirmed_observation(self):
+        with closing(db.connect(self.path)) as conn:
+            self.assertEqual(history.cycle_gaps(conn, latest_only=True), [])
+            with conn:
+                conn.execute("INSERT INTO events SELECT date,'600002',name,market,industry,boards,close,pct_change,"
+                             "turnover,first_time,last_time,open_times,limit_up_reason,source FROM events "
+                             "WHERE code='600001' AND date IN (?,?)", (self.dates[0], self.dates[-3]))
+            db.save_day(conn, self.dates[-1],
+                        [{"code": "600002", "name": "最新复牌", "boards": 1}], "synthetic")
+            expected = [job for job in history.cycle_gaps(conn) if job["next_date"] == self.dates[-1]]
+            self.assertEqual(len(expected), 1)
+            self.assertEqual(expected[0]["previous_date"], self.dates[-3])
+            self.assertEqual(history.cycle_gaps(conn, latest_only=True), expected)
+            self.assertEqual(history.cycle_gaps(conn, code="600002", latest_only=True), expected)
+            self.assertEqual(history.cycle_gaps(conn, code="600001", latest_only=True), [])
+
     def test_partial_halt_does_not_bridge_a_normally_traded_day(self):
         self.assertEqual(self.collect(self.client(second_status="1"))["traded"], 1)
         with closing(db.connect(self.path)) as conn:

@@ -129,6 +129,7 @@ class Refresher:
         self.refresh_callback = refresh_callback
         self._lock = threading.Lock()
         self._running = False
+        self._thread = None
         self._retry_after = 0.0
 
     def maybe_refresh(self):
@@ -147,7 +148,12 @@ class Refresher:
                     return
                 self._running = True
                 db.set_settings(conn, **{f"{self.prefix}_status": "updating"})
-            threading.Thread(target=self._run, name=f"{self.prefix}-refresh", daemon=True).start()
+            self._thread = threading.Thread(target=self._run, name=f"{self.prefix}-refresh", daemon=True)
+            self._thread.start()
+
+    def wait(self):
+        if self._thread:
+            self._thread.join()
 
     def _run(self):
         retry_delay = 0
@@ -165,4 +171,4 @@ class Refresher:
 
 
 if __name__ == "__main__":
-    print(f"Updated {refresh()} current industry classifications.")
+    print(f"Updated {refresh(db.local_db_path())} current industry classifications.")

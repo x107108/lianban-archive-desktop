@@ -3,6 +3,8 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
 from datetime import date, datetime, timedelta
+from functools import cache as memoize
+import hashlib
 import json
 from pathlib import Path
 import sqlite3
@@ -13,6 +15,29 @@ from intraday_sources import BROKEN_POOL_SOURCE, fetch_broken_pool, fetch_json, 
 from provider import ProviderError
 from relationships import observed_runs
 from suspension_history import baostock_session
+
+
+def source_revision(archive_path):
+    """Hash archive changes and chart changes through the last confirmed session."""
+    archive = Path(archive_path).resolve()
+    if not archive.is_file():
+        return None
+    minute = intraday.store_path(archive)
+    try:
+        with closing(sqlite3.connect(archive.as_uri() + "?mode=ro", uri=True)) as conn:
+            token, latest = conn.execute(
+                "SELECT token,(SELECT MAX(date) FROM days WHERE status='ok') FROM seven_archive_revision WHERE day=''"
+            ).fetchone()
+        revision = hashlib.sha256(token.encode())
+        if minute.is_file():
+            with closing(sqlite3.connect(minute.as_uri() + "?mode=ro", uri=True)) as conn:
+                for day, token in conn.execute("SELECT day,token FROM seven_minute_revisions WHERE day<=? ORDER BY day", (latest or "",)):
+                    revision.update((day + token).encode())
+        return revision.hexdigest()
+    except sqlite3.OperationalError as exc:
+        if "no such table" not in str(exc):
+            raise
+        return None  # Older databases still use file validation until the local service prepares them.
 
 
 def archive_runs(archive, cache, *, since=None):
@@ -26,16 +51,26 @@ def archive_runs(archive, cache, *, since=None):
         suspensions.update(tuple(row) for row in cache.execute("SELECT date,code FROM seven_halts"))
     start = settings.get("range_start") or ""
     refresh_start = max(start, since or "")
-    broken_days = {}
-    if cache and cache.execute("SELECT 1 FROM sqlite_master WHERE name='broken_pools'").fetchone():
-        for day, rows, source, fetched_at in cache.execute("SELECT date,stocks_json,source,fetched_at FROM broken_pools WHERE date>=?", (refresh_start,)):
+    has_broken_pools = cache and cache.execute("SELECT 1 FROM sqlite_master WHERE name='broken_pools'").fetchone()
+
+    @memoize
+    def broken_on(day):
+        if has_broken_pools and day >= refresh_start:
+            saved = cache.execute("SELECT stocks_json,source,fetched_at FROM broken_pools WHERE date=?", (day,)).fetchone()
             # A same-day capture during trading can include stocks that seal again.
-            if fetched_at >= f"{day}T15:00":
-                broken_days[day] = ({row["code"]: row for row in json.loads(rows)}, source)
+            if saved and saved[2] >= f"{day}T15:00":
+                return {row["code"]: row for row in json.loads(saved[0])}, saved[1]
+        return {}, ""
 
     columns = "e.date,e.code,e.name,e.market,e.industry,e.boards,e.close,e.pct_change,e.first_time,e.open_times"
+    # A reconstructed height can differ from the source only when a verified halt joins two runs.
+    candidates = {r[0] for r in archive.execute("SELECT DISTINCT code FROM events WHERE boards IN (6,7)")}
+    candidates.update(code for _, code in suspensions)
+    if not candidates:
+        return [], set()
     rows = [dict(row) for row in archive.execute(f"SELECT {columns} FROM events e "
-            "JOIN days d ON d.date=e.date AND d.status='ok' ORDER BY e.code,e.date")]
+            "JOIN days d ON d.date=e.date AND d.status='ok' WHERE e.code IN (" +
+            ",".join("?" for _ in candidates) + ") ORDER BY e.code,e.date", tuple(candidates))]
     by_code = {}
     for day, code in suspensions:
         by_code.setdefault(code, set()).add(day)
@@ -59,7 +94,7 @@ def archive_runs(archive, cache, *, since=None):
         if day < refresh_start or day not in confirmed or archive.execute(
                 "SELECT 1 FROM events WHERE date=? AND code=?", (day, row["code"])).fetchone():
             continue
-        broken, source = broken_days.get(day, ({}, ""))
+        broken, source = broken_on(day)
         if source != BROKEN_POOL_SOURCE:
             unchecked.add(day)
         if row["code"] in broken:
@@ -90,7 +125,7 @@ def archive_runs(archive, cache, *, since=None):
                 if row and row["boards"] == len(board_days) + 1:
                     board_days.append(dict(row))
                     continue
-                broken, source = broken_days.get(day, ({}, ""))
+                broken, source = broken_on(day) if not row else ({}, "")
                 if not row and day >= refresh_start and source != BROKEN_POOL_SOURCE:
                     unchecked.add(day)
                 failed = broken.get(final["code"]) if not row else None
@@ -374,11 +409,12 @@ def collect(archive_path, *, recent=False, five_minute=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="补采 777 模块所需的公开历史分时")
-    parser.add_argument("--db", type=Path, default=db.DEFAULT_DB)
+    parser.add_argument("--db", type=Path)
     parser.add_argument("--five-minute", action="store_true", help="用 BaoStock 的 5 分钟行情补齐缺图")
     parser.add_argument("--openings", action="store_true", help="核对并补齐历史开盘价")
     args = parser.parse_args()
+    path = args.db or db.local_db_path()
     if args.openings:
-        collect_openings(args.db, five_minute=args.five_minute)
+        collect_openings(path, five_minute=args.five_minute)
     else:
-        collect(args.db, five_minute=args.five_minute)
+        collect(path, five_minute=args.five_minute)

@@ -1,25 +1,28 @@
 """Trading-day market values and the dated Tongdaxin free-float share count."""
-from datetime import datetime
+from datetime import datetime, timedelta
+from contextlib import closing
 from functools import lru_cache
 import io
+import json
 import math
-import socket
-import struct
 import zipfile
-import zlib
+import sqlite3
 from threading import Lock
 import time
 
 import requests
 
 import database as db
+import intraday
 from registration import secucode
+from tdx_report_files import download_report
 
 
 VALUATION_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 QUOTE_URL = "https://push2.eastmoney.com/api/qt/stock/get"
 HEADERS = {"User-Agent": "Mozilla/5.0", "Referer": "https://data.eastmoney.com/"}
 FREE_FLOAT_LOCK = Lock()
+FREE_FLOAT_COLLECTION_LOCK = Lock()
 
 
 def positive_number(value):
@@ -63,45 +66,8 @@ def fetch_valuation(code, day, bucket):
     return None, None, None, None
 
 
-def _read_exact(stream, size, deadline):
-    data = bytearray()
-    while len(data) < size:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("Tongdaxin statistics download timed out")
-        stream.settimeout(min(3, remaining))
-        part = stream.recv(size - len(data))
-        if not part:
-            raise OSError("Tongdaxin statistics connection closed")
-        data.extend(part)
-    return bytes(data)
-
-
 def _read_tdx_stats(host, deadline):
-    # Tongdaxin report-file protocol 0x06b9; see docs/FREE-FLOAT.md.
-    archive = bytearray()
-    with socket.create_connection((host, 7709), timeout=min(3, max(.001, deadline - time.monotonic()))) as stream:
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("Tongdaxin statistics download timed out")
-            stream.settimeout(min(3, remaining))
-            body = struct.pack("<HII100s", 0x06b9, len(archive), 30000, b"zhb.zip")
-            stream.sendall(bytes.fromhex("0c1234000000") + struct.pack("<HH", len(body), len(body)) + body)
-            packed_size, raw_size = struct.unpack_from("<HH", _read_exact(stream, 16, deadline), 12)
-            payload = _read_exact(stream, packed_size, deadline)
-            if packed_size != raw_size:
-                payload = zlib.decompress(payload)
-            if len(payload) != raw_size or raw_size < 4:
-                raise ValueError("Invalid Tongdaxin statistics response")
-            size = struct.unpack_from("<I", payload)[0]
-            if size > 30000 or size + 4 != len(payload):
-                raise ValueError("Invalid Tongdaxin statistics chunk")
-            if not size:
-                break
-            archive.extend(payload[4:])
-            if len(archive) > 10 * 1024 * 1024:
-                raise ValueError("Tongdaxin statistics archive is too large")
+    archive = download_report(host, "zhb.zip", deadline, 10 * 1024 * 1024)
     with zipfile.ZipFile(io.BytesIO(archive)) as package:
         member = package.getinfo("tdxstat.cfg")
         if member.file_size > 10 * 1024 * 1024:
@@ -130,31 +96,133 @@ def free_float_snapshot(bucket):
     for host in ("calc.tdx.com.cn", "calc2.tdx.com.cn"):
         try:
             return _read_tdx_stats(host, deadline)
-        except (OSError, ValueError, KeyError, struct.error, zlib.error, zipfile.BadZipFile):
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
             pass
     return {}
 
 
-def stock_view(conn, code, day, *, refresh=True):
+def cached_free_float_shares(archive_path, day, previous=None):
+    """Read only dated public share counts, never a later snapshot for an older day."""
+    path = intraday.store_path(archive_path)
+    result = {"stocks": {}, "exact_date": False, "retry_due": True, "retry_at": None, "note": ""}
+    if not path.is_file():
+        return result
+    # Match the seal-cache connection lifecycle; mixing read-only connections
+    # recreates empty WAL sidecars and invalidates ETags on every date read.
+    with closing(sqlite3.connect(path)) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='free_float_snapshots'").fetchone():
+            return result
+        for stats_day, raw in conn.execute("SELECT stats_date,shares_json FROM free_float_snapshots WHERE stats_date BETWEEN ? AND ? ORDER BY stats_date", (previous or day, day)):
+            result["stocks"].update({code: {"shares_10k": shares, "date": stats_day} for code, shares in json.loads(raw).items()})
+            result["exact_date"] = stats_day == day
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='free_float_history'").fetchone():
+            row = conn.execute("SELECT shares_json,fetched_at,note FROM free_float_history WHERE date=?", (day,)).fetchone()
+            if row:
+                for code, shares in json.loads(row[0]).items():
+                    result["stocks"].setdefault(code, shares)
+                retry_at = datetime.fromisoformat(row[1]) + timedelta(minutes=10)
+                result["retry_due"] = datetime.now(db.TZ) >= retry_at
+                result["retry_at"] = retry_at.isoformat()
+                result["note"] = row[2]
+    return result
+
+
+def collect_free_float_shares(archive_path, day):
+    """Save dated snapshot shares and backfill confirmed closing data from reports."""
+    with FREE_FLOAT_COLLECTION_LOCK:
+        now = db.now_iso()
+        today = now[:10]
+        with closing(db.connect(archive_path)) as conn:
+            stocks = [dict(row) for row in conn.execute("SELECT code,close FROM events WHERE date=?", (day,))]
+            previous = conn.execute("SELECT MAX(date) FROM days WHERE date<? AND status='ok'", (day,)).fetchone()[0]
+            confirmed_today = day == today and now[11:16] >= "15:00" and conn.execute(
+                "SELECT 1 FROM days WHERE date=? AND status='ok'", (day,)).fetchone() is not None
+        cached = cached_free_float_shares(archive_path, day, previous)
+        missing = [row for row in stocks if row["code"] not in cached["stocks"]]
+        if (stocks and not missing) or not cached["retry_due"]:
+            return {"cached": True}
+        result = {"cached": False}
+        if day >= today or not stocks:
+            with FREE_FLOAT_LOCK:
+                snapshot = free_float_snapshot(int(time.monotonic() // 1800))
+            groups = {}
+            for (_, code), (stats_day, shares_10k) in snapshot.items():
+                if stats_day <= today:
+                    groups.setdefault(stats_day, {})[code] = shares_10k
+            if groups:
+                with closing(intraday.connect(intraday.store_path(archive_path))) as conn, conn:
+                    for stats_day, shares in groups.items():
+                        existing = conn.execute("SELECT shares_json FROM free_float_snapshots WHERE stats_date=?", (stats_day,)).fetchone()
+                        if existing:
+                            shares = {**json.loads(existing[0]), **shares}
+                        raw = json.dumps(shares, sort_keys=True, allow_nan=False)
+                        conn.execute("INSERT INTO free_float_snapshots VALUES (?,?,?,?) ON CONFLICT(stats_date) DO UPDATE SET shares_json=excluded.shares_json,source=excluded.source,fetched_at=excluded.fetched_at WHERE free_float_snapshots.shares_json<>excluded.shares_json",
+                                     (stats_day, raw, "通达信带日期自由流通股本", db.now_iso()))
+            result["dates"] = sorted(groups)
+            if not confirmed_today or not stocks:
+                return result
+            cached = cached_free_float_shares(archive_path, day, previous)
+            missing = [row for row in stocks if row["code"] not in cached["stocks"]]
+            if not missing:
+                return result
+
+        import historical_free_float
+        try:
+            shares, unavailable = historical_free_float.fetch(archive_path, day, missing)
+            note = "部分股票股本变更或资料缺失，10 分钟后自动重试" if unavailable else ""
+        except (OSError, ValueError, requests.RequestException):
+            shares, note = {}, "历史股本来源暂时不可用，10 分钟后自动重试"
+        combined = {code: value for code, value in cached["stocks"].items() if value.get("basis") == "report"}
+        combined.update(shares)
+        with closing(intraday.connect(intraday.store_path(archive_path))) as conn, conn:
+            conn.execute("INSERT INTO free_float_history VALUES (?,?,?,?) ON CONFLICT(date) DO UPDATE SET shares_json=excluded.shares_json,fetched_at=excluded.fetched_at,note=excluded.note",
+                         (day, json.dumps(combined, allow_nan=False), db.now_iso(), note))
+        return {**result, "count": len(combined), "note": note}
+
+
+def stock_view(conn, code, day, *, refresh=True, archive_path=None, cache=None):
     security = secucode(code)
     if conn.execute("SELECT 1 FROM stocks WHERE code=?", (code,)).fetchone() is None:
         raise ValueError("未收录该股票")
     result = {"date": day, "total": None, "circulating": None, "free_float": None,
-              "quote_at": None, "free_float_date": None}
+              "quote_at": None, "free_float_date": None, "actual_circulating": None,
+              "actual_circulating_report_date": None, "actual_circulating_holding_ratio": None}
     if not refresh:
         return result
     current = datetime.now(db.TZ).date().isoformat()
     bucket = int(time.monotonic() // (60 if day == current else 3600))
-    price, total, circulating, quote_at = fetch_valuation(code, day, bucket)
+    valuation_key = f"valuation:{code}:{day}"
+    historical = cache if day < current else None
+    stored = historical.get(valuation_key, "eastmoney-close-v1") if historical else None
+    if stored is not None:
+        price, total, circulating, quote_at = json.loads(stored)
+    else:
+        price, total, circulating, quote_at = fetch_valuation(code, day, bucket)
+        if historical and price and total and circulating and quote_at is None:
+            historical.put(valuation_key, "eastmoney-close-v1", json.dumps([price, total, circulating, quote_at]).encode(),
+                           retain=True)
     result.update(total=total, circulating=circulating, quote_at=quote_at)
+    profile = conn.execute("SELECT report_date,ratio_checked FROM shareholder_profiles WHERE code=? AND scope='float'", (code,)).fetchone()
+    if profile and profile["ratio_checked"] and profile["report_date"] and profile["report_date"] <= day:
+        holders = conn.execute("SELECT holding_ratio FROM stock_shareholders WHERE code=? AND scope='float' AND report_date=?",
+                               (code, profile["report_date"])).fetchall()
+        if len(holders) == 10 and all(row["holding_ratio"] is not None for row in holders):
+            ratio = math.fsum(row["holding_ratio"] for row in holders)
+            if 0 <= ratio <= 100:
+                result.update(actual_circulating_report_date=profile["report_date"], actual_circulating_holding_ratio=ratio)
+                if circulating is not None:
+                    result["actual_circulating"] = circulating * (1 - ratio / 100)
     if price and circulating:
-        market = {"SZ": 0, "SH": 1, "BJ": 2}[security[-2:]]
-        with FREE_FLOAT_LOCK:
-            row = free_float_snapshot(int(time.monotonic() // 1800)).get((market, code))
-        if row:
-            stats_day, shares_10k = row
-            previous = conn.execute("SELECT MAX(date) FROM days WHERE date<? AND status='ok'", (day,)).fetchone()[0]
-            free_float = price * shares_10k * 10000
+        previous = conn.execute("SELECT MAX(date) FROM days WHERE date<? AND status='ok'", (day,)).fetchone()[0]
+        shares = cached_free_float_shares(archive_path, day, previous)["stocks"].get(code) if archive_path and str(archive_path) != ":memory:" else None
+        if not shares or shares.get("basis") == "report":
+            market = {"SZ": 0, "SH": 1, "BJ": 2}[security[-2:]]
+            with FREE_FLOAT_LOCK:
+                row = free_float_snapshot(int(time.monotonic() // 1800)).get((market, code))
+            shares = {"date": row[0], "shares_10k": row[1]} if row else None
+        if shares:
+            stats_day = shares["date"]
+            free_float = price * shares["shares_10k"] * 10000
             if (previous or day) <= stats_day <= day and free_float <= circulating * 1.0001:
                 result.update(free_float=free_float, free_float_date=stats_day)
     return result

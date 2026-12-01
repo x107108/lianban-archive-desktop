@@ -105,6 +105,20 @@ class SevenBoardTests(unittest.TestCase):
         self.assertEqual(data["total"], 13)
         self.assertEqual([row["date"] for row in data["rows"]], ["2026-10-21"] + ["2026-10-20"] * 12)
 
+    def test_verified_halt_keeps_stock_whose_source_heights_all_stay_below_six(self):
+        path = Path(__file__).parent / "test-data" / ("seven-" + uuid4().hex) / "archive.sqlite3"
+        dates = ["2026-10-" + str(day) for day in (19, 20, 21, 22, 23, 26, 27, 28)]
+        with closing(db.connect(path)) as archive:
+            for day, height in zip(dates, (1, 2, 3, 4, 0, 1, 2, 3)):
+                rows = [{"code": "600001", "name": "示例", "boards": height}] if height else []
+                db.save_day(archive, day, rows, "synthetic")
+            with archive:
+                archive.execute("INSERT INTO verified_suspension_days VALUES (?,?,?,?)",
+                                (dates[4], "600001", "synthetic", db.now_iso()))
+        data = app.read_api(SimpleNamespace(db_path=path), "/api/seven-boards")
+        self.assertEqual(data["total"], 1)
+        self.assertEqual([day["boards"] for day in data["rows"][0]["days"]], list(range(1, 8)))
+
     def test_yearly_seal_counts_deduplicate_within_year_and_follow_filters(self):
         path = Path(__file__).parent / "test-data" / ("seven-" + uuid4().hex) / "archive.sqlite3"
         normal = {"code": "600001", "name": "示例", "boards": 7}

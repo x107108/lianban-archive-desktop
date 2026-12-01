@@ -147,10 +147,10 @@ const IntradayCompare = (() => {
   const volumeText = ratio => ratio === null ? "此前量不足" : ratio < 1.3 ? `未明显增量 · ${ratio.toFixed(1)} 倍` : `成交增加 · ${ratio.toFixed(1)} 倍`;
   const escape = value => String(value).replace(/[&<>"']/g, char => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[char]));
 
-  function mount(root, {getContext = () => ({dates: [], date: ""}), onDateChange = () => {}, loadData, collectData, canCollect = () => true, onOpenPair = () => {}, renderProfile = () => "", targetHistory} = {}) {
+  function mount(root, {getContext = () => ({dates: [], date: ""}), onDateChange = () => {}, loadData, collectData, canCollect = () => true, onOpenPair = () => {}, renderProfile = () => "", stockHref = (date, code) => `?${new URLSearchParams({date, code})}`, targetHistory} = {}) {
     const config = {date: "", source: "", start: 0, end: 30, mode: "sync", range: "limit_up", excludeST: true, excludeGEM: true, scoreBand: null};
     let stocks = [], result = findMatches(config), hover = 30, dragStart = null, dragOrigin = null;
-    let loadedDate = "", pendingDate = "", pending = null, generation = 0, loading = false, message = "", poolKnown = null;
+    let loadedDate = "", pendingDate = "", pending = null, generation = 0, loading = false, loadError = "", poolKnown = null;
     let collection = null, pageRows = [], page = 0;
     const attempted = new Set();
     let calendar = [];
@@ -170,16 +170,16 @@ const IntradayCompare = (() => {
         </div>
       </section>
       </div>
-      <p id="demo-data-status" class="compare-data-status" role="status" hidden></p>
       <section class="panel compare-demo-reference" aria-labelledby="demo-reference-title">
-        <div class="compare-demo-section-head"><div><span class="compare-demo-step">01</span><h3 id="demo-reference-title">框选参考区间</h3><span id="demo-reference-name"></span></div></div>
-        <p id="demo-window-change" class="compare-demo-window" role="status" title="走势长度按主要波动计算，计入框选边缘连续的同向走势"></p>
-        <p class="compare-demo-hint">拖动框选任意区间，下方实时匹配；可跨午休，休市时间自动跳过。图表获得焦点后用 ← / → 平移，Shift＋方向键调整结束时间。</p>
+        <div class="compare-demo-section-head"><div><h3 id="demo-reference-title">框选参考区间</h3><span id="demo-reference-name"></span></div></div>
+        <p id="demo-window-change" class="compare-demo-window" role="status" title="走势长度按主要波动计算，计入框选边缘连续的同向走势" hidden></p>
+        <p id="demo-reference-hint" class="compare-demo-hint" hidden>拖动框选任意区间，下方实时匹配；可跨午休，休市时间自动跳过。图表获得焦点后用 ← / → 平移，Shift＋方向键调整结束时间。</p>
         <div id="demo-source-chart" class="compare-demo-chart"></div><div id="demo-source-volume" class="compare-demo-volume"></div>
+        <p id="demo-data-status" class="compare-demo-empty" role="status" hidden></p>
       </section>
       <section class="panel compare-demo-comparison" aria-labelledby="demo-comparison-title">
         <div class="compare-demo-section-head">
-          <div><span class="compare-demo-step">02</span><h3 id="demo-comparison-title">匹配分时</h3><span id="demo-result-count" role="status"></span></div>
+          <div><h3 id="demo-comparison-title" tabindex="-1">匹配分时</h3><span id="demo-result-count" role="status"></span></div>
           <div class="compare-result-filters">
             <label><input type="checkbox" id="demo-exclude-st" checked>屏蔽ST</label>
             <label><input type="checkbox" id="demo-exclude-gem" checked>屏蔽创业板</label>
@@ -241,15 +241,25 @@ const IntradayCompare = (() => {
       if (day === config.date) return;
       config.date = day; onDateChange(day); return loadDay();
     }
+    function resetDay() {
+      generation++;
+      loadedDate = ""; pendingDate = ""; pending = null;
+      loading = false; loadError = ""; poolKnown = null;
+      stocks = []; result = findMatches(config);
+      collection = null; page = 0; config.scoreBand = null;
+      dragStart = null; dragOrigin = null;
+      closeTargetPicker();
+    }
     function loadDay(force = false) {
       const day = config.date;
       if (!force && pendingDate === day && pending) return pending;
       if (!force && loadedDate === day) { render(); startCollection(); return Promise.resolve(); }
-      const current = ++generation;
-      collection = null; page = 0;
-      config.scoreBand = null;
+      resetDay();
+      const current = generation;
       if (force) attempted.clear();
-      pendingDate = day; loadedDate = ""; loading = true; message = "正在读取当日分时…"; stocks = []; poolKnown = null; result = findMatches(config); render();
+      pendingDate = day;
+      loading = true;
+      render();
       pending = (async () => {
         try {
           const payload = await loadData(day);
@@ -261,10 +271,10 @@ const IntradayCompare = (() => {
           const target = targets.find(stock => stock.code === config.source) || targets[0];
           config.source = target?.code || "";
           if (target && targetHistory) recentTargets = targetHistory.remember(target, recentTargets);
-          result = findMatches(config, stocks); message = "";
+          result = findMatches(config, stocks);
         } catch (error) {
           if (current !== generation) return;
-          loadedDate = ""; message = error.message || "读取失败，请刷新重试。";
+          loadedDate = ""; loadError = error.message || "读取失败，请刷新重试。";
         } finally {
           if (current === generation) { loading = false; pending = null; pendingDate = ""; render(); startCollection(); }
         }
@@ -276,8 +286,12 @@ const IntradayCompare = (() => {
       calendar = context.dates;
       config.date = context.date || config.date || calendar.at(-1) || "";
       if (!config.source) config.source = context.code || "";
-      if (context.active === false || !calendar.includes(config.date)) { render(); return Promise.resolve(); }
-      return loadDay();
+      if (context.active !== false) {
+        if (calendar.includes(config.date)) return loadDay();
+        resetDay();
+      }
+      render();
+      return Promise.resolve();
     }
     const collectionScope = () => `${config.source}:${config.range}:${config.excludeST}:${config.excludeGEM}`;
     const collecting = () => collection !== null && collection.done < collection.total;
@@ -377,19 +391,31 @@ const IntradayCompare = (() => {
         </div><div class="minute-volume-times" aria-hidden="true"><span style="left:${62 / 980 * 100}%">09:30</span><span style="left:${491 / 980 * 100}%">11:30 / 13:00</span><span style="left:${920 / 980 * 100}%">15:00</span></div>`;
     }
     function render(preserveBrush = false) {
+      const currentStock = source(), hasPoints = Boolean(currentStock?.pointCount);
+      const dayAvailable = calendar.includes(config.date);
       const dateInput = field("demo-date"); dateInput.value = config.date; dateInput.min = calendar[0] || ""; dateInput.max = calendar.at(-1) || ""; dateInput.disabled = !calendar.length;
+      globalThis.TradingCalendar?.sync(dateInput, calendar);
       field("demo-prev-date").disabled = !calendar.some(day => day < config.date); field("demo-next-date").disabled = !calendar.some(day => day > config.date); field("demo-latest-date").disabled = !calendar.length;
-      field("demo-refresh").disabled = loading; field("demo-source-toggle").disabled = loading || !stocks.length;
-      field("demo-data-status").hidden = !message; field("demo-data-status").textContent = message;
+      field("demo-refresh").disabled = loading || !dayAvailable; field("demo-source-toggle").disabled = !currentStock;
       field("demo-exclude-st").checked = config.excludeST; field("demo-exclude-gem").checked = config.excludeGEM;
       renderTargetPicker();
       renderRecentTargets();
-      const currentStock = source(), hasPoints = Boolean(currentStock?.pointCount);
+      field("demo-reference-name").textContent = [config.date.replaceAll("-", "."), currentStock?.name, currentStock?.code].filter(Boolean).join(" · ");
+      const status = field("demo-data-status");
+      const statusText = loading ? "正在读取当日分时…" : loadError || (hasPoints ? ""
+        : !dayAvailable ? "请选择有数据的交易日。"
+        : currentStock ? "该股票暂无当日分时数据，可更换目标股票或交易日。"
+        : "所选交易日没有可用的目标股票，可更换交易日。");
+      status.hidden = !statusText;
+      if (status.textContent !== statusText) status.textContent = statusText;
       const stats = windowStats(currentStock, config.start, config.end);
-      field("demo-reference-name").textContent = `${config.date ? `${config.date.replaceAll("-", ".")} · ` : ""}${currentStock ? `${currentStock.name} · ${currentStock.code}` : ""}`;
-      field("demo-window-change").textContent = stats ? `已选 ${clock(config.start)}—${clock(config.end)} · ${config.end - config.start} 个交易分钟 · 走势长度 ${stats.moveMinutes} 分钟 · ${signed(stats.from)}% → ${signed(stats.to)}% · ${signed(stats.delta)} 个百分点` : loading ? "正在读取…" : hasPoints ? "所选区间存在缺失分钟，请重新框选。" : "该股票当日分时暂缺，可更换股票或日期。";
+      const selectionStatus = field("demo-window-change");
+      selectionStatus.hidden = !hasPoints;
+      selectionStatus.textContent = stats ? `已选 ${clock(config.start)}—${clock(config.end)} · ${config.end - config.start} 个交易分钟 · 走势长度 ${stats.moveMinutes} 分钟 · ${signed(stats.from)}% → ${signed(stats.to)}% · ${signed(stats.delta)} 个百分点` : hasPoints ? "所选区间存在缺失分钟，请重新框选。" : "";
+      field("demo-reference-hint").hidden = !hasPoints;
       if (!preserveBrush) {
-        field("demo-source-chart").innerHTML = hasPoints ? chart(currentStock, {reference: true}) : '<p class="compare-demo-empty">暂无当日分时数据</p>';
+        field("demo-source-chart").setAttribute("aria-busy", String(loading));
+        field("demo-source-chart").innerHTML = hasPoints ? chart(currentStock, {reference: true}) : "";
         field("demo-source-volume").innerHTML = hasPoints ? volumeChart(currentStock, {reference: true}) : "";
       }
       else {
@@ -419,19 +445,19 @@ const IntradayCompare = (() => {
       pageRows = visibleRows.slice(page * 20, (page + 1) * 20);
       const count = field("demo-result-count");
       count.textContent = `${visibleRows.length} 只匹配`;
-      count.hidden = !visibleRows.length && (loading || collecting());
+      const referenceUnavailable = loading || loadError || !source()?.pointCount;
+      count.hidden = !visibleRows.length && (referenceUnavailable || collecting());
       renderCollectionProgress();
       field("demo-result-pages").hidden = visibleRows.length <= 20;
       field("demo-result-pages").innerHTML = `<span>第 ${page * 20 + 1}—${Math.min((page + 1) * 20, visibleRows.length)} 只 / 共 ${visibleRows.length} 只</span><div><button class="button secondary" id="demo-prev-results"${page ? "" : " disabled"}>上一页</button><button class="button secondary" id="demo-next-results"${(page + 1) * 20 < visibleRows.length ? "" : " disabled"}>下一页</button></div>`;
       field("demo-comparison-charts").innerHTML = pageRows.map((row, index) => `<article class="compare-demo-match" data-demo-match-code="${row.stock.code}" data-demo-match-score="${row.matchScore}" data-window-start="${row.start}" data-window-end="${row.end}" aria-label="第${page * 20 + index + 1}名 ${escape(row.stock.name)} 匹配度${row.matchScore.toFixed(1)}分">
-        <header class="compare-demo-match-head"><div><span class="compare-demo-rank">${String(page * 20 + index + 1).padStart(2, "0")}</span><h4><a class="compare-demo-stock-link" href="?${escape(new URLSearchParams({date: config.date, code: row.stock.code}))}">${escape(row.stock.name)}</a></h4><span>${row.stock.code} · 当日${row.stock.boards >= 2 ? `连板 ${row.stock.boards} 板` : row.stock.boards === 1 ? "首板" : "非涨停"}</span></div><div class="compare-demo-match-actions"><strong class="compare-demo-score">匹配度 ${row.matchScore.toFixed(1)}<small> / 100</small></strong><button type="button" class="button secondary small" data-open-minute-pair="${row.stock.code}" aria-label="与${escape(row.stock.name)}做分时对比">分时对比</button></div></header>
+        <header class="compare-demo-match-head"><div><span class="compare-demo-rank">${String(page * 20 + index + 1).padStart(2, "0")}</span><h4><a class="compare-demo-stock-link" data-stock-detail-link href="${escape(stockHref(config.date, row.stock.code))}">${escape(row.stock.name)}</a></h4><span>${row.stock.code} · 当日${row.stock.boards >= 2 ? `连板 ${row.stock.boards} 板` : row.stock.boards === 1 ? "首板" : "非涨停"}</span></div><div class="compare-demo-match-actions"><strong class="compare-demo-score">匹配度 ${row.matchScore.toFixed(1)}<small> / 100</small></strong><button type="button" class="button secondary small" data-open-minute-pair="${row.stock.code}" aria-label="与${escape(row.stock.name)}做分时对比">分时对比</button></div></header>
         <div class="compare-demo-stock-profile">${renderProfile(row.stock)}</div>
         <div class="compare-demo-match-summary"><span class="compare-demo-match-window">${clock(row.start)}—${clock(row.end)}</span><span title="走势长度按主要波动计算，计入框选边缘连续的同向走势">走势长度 ${row.stats.moveMinutes} 分钟</span><span class="${row.stats.delta >= 0 ? "demo-up" : "demo-down"}">${signed(row.stats.delta)} 个百分点</span><span>${signed(row.stats.from)}% → ${signed(row.stats.to)}%</span><span>${row.relation}${row.quality > 0 ? ` · ${timing(row.lag)}` : ""}${config.mode === "lag" && row.offset ? ` · 窗口偏移 ${row.offset > 0 ? "+" : ""}${row.offset} 个交易分钟` : ""}</span></div>
         <p class="compare-demo-reading" data-demo-reading="${row.stock.code}"></p>
         ${chart(row.stock, {selectionStart: row.start, selectionEnd: row.end})}
         <div class="compare-demo-volume">${volumeChart(row.stock, {selectionStart: row.start, selectionEnd: row.end, stats: row.stats})}</div>
-      </article>`).join("") || (collecting() ? "" : `<p class="compare-demo-empty">${loading ? "正在读取当日数据…"
-        : !result.reference ? "目标股票在所选区间缺少分钟数据，暂不能比较。"
+      </article>`).join("") || (collecting() || referenceUnavailable ? "" : `<p class="compare-demo-empty">${!result.reference ? "目标股票在所选区间缺少分钟数据，暂不能比较。"
         : poolKnown === false ? "当日涨停池未收录，暂不能区分涨停与非涨停。"
         : !result.total ? "当前筛选下没有候选股票，可切换范围或调整屏蔽项。"
         : result.analyzed ? "暂无匹配结果。"
@@ -522,7 +548,11 @@ const IntradayCompare = (() => {
       else if (button.dataset.openMinutePair) onOpenPair(config.date, config.source, button.dataset.openMinutePair);
       else if (button.id === "demo-refresh") loadDay(true);
       else if (button.id === "demo-prev-results" || button.id === "demo-next-results") {
-        page += button.id === "demo-next-results" ? 1 : -1; render(); field("demo-comparison-title").scrollIntoView({block: "start"});
+        page += button.id === "demo-next-results" ? 1 : -1;
+        renderResults();
+        const heading = field("demo-comparison-title");
+        if (event.detail === 0) heading.focus({preventScroll: true});
+        heading.scrollIntoView({block: "center"});
       }
     });
     function pointerSlot(event, svg) {
@@ -579,7 +609,7 @@ const IntradayCompare = (() => {
 var intradayComparisonUI;
 if (typeof module !== "undefined" && module.exports) module.exports = IntradayCompare;
 else intradayComparisonUI = IntradayCompare.mount(document.getElementById("intraday-comparison-demo"), {
-  getContext: () => ({active: state.tab === "intraday" && state.intradayPane === "compare", code: state.intradayCode || new URLSearchParams(location.search).get("minute_code") || "", date: state.intradayDate || document.getElementById("trade-date").value || new URLSearchParams(location.search).get("date") || "", dates: [...new Set(state.meta?.query_dates || state.meta?.dates || [])].sort()}),
+  getContext: () => ({active: state.tab === "intraday" && state.intradayPane === "compare", code: state.minuteCompareCodes?.[0] || "", date: state.intradayDate || document.getElementById("trade-date").value, dates: state.meta?.minute_dates || []}),
   loadData: day => request(`/api/intraday/comparison?date=${encodeURIComponent(day)}`, "intraday-comparison"),
   canCollect: () => state.meta?.capabilities?.edit_tags === true,
   renderProfile: stock => `<div class="compare-demo-stock-info">
@@ -594,5 +624,6 @@ else intradayComparisonUI = IntradayCompare.mount(document.getElementById("intra
     remember: (stock, previous) => rememberRecentStock(RECENT_TREND_TARGETS_KEY, stock, previous),
   },
   onOpenPair: openMinuteMatchPair,
+  stockHref: stockDetailHref,
   onDateChange: day => { state.intradayDate = day; updateURL(); }
 });

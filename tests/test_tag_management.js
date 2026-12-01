@@ -3,13 +3,16 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const source = fs.readFileSync(require("node:path").join(__dirname, "../web/app.js"), "utf8");
-const elements = new Map(), calls = [];
+const elements = new Map(), listeners = new Map(), calls = [];
+let focused;
 function element(id) {
   if (!elements.has(id)) elements.set(id, {
     value:"", textContent:"", innerHTML:"", hidden:false, disabled:false, open:false,
     classList:{toggle() {}},
     setAttribute(name, value) { this[name] = value; },
-    querySelectorAll() { return []; }, addEventListener() {},
+    removeAttribute(name) { delete this[name]; },
+    querySelectorAll() { return []; }, addEventListener(type, fn) { listeners.set(`${id}:${type}`, fn); },
+    focus() { focused = this; },
     showModal() { this.open = true; }, close() { this.open = false; }
   });
   return elements.get(id);
@@ -47,12 +50,21 @@ const context = vm.createContext({
 vm.runInContext(source.slice(source.indexOf("function escapeHTML"), source.indexOf("const RECENT_STOCKS_KEY")), context);
 vm.runInContext(source.slice(source.indexOf("function canManageTags"), source.indexOf("function renderMeta")), context);
 vm.runInContext(source.slice(source.indexOf("function stockTags"), source.indexOf("function canEditTags")), context);
+context.bindTagManager();
 
 (async () => {
   await context.loadTagManager();
   assert.equal(context.state.tab, "tags");
   assert.equal(context.state.tagManagerName, "");
   assert.equal(element("tag-manager-detail").hidden,true,"initial page devotes full width to all tags");
+  const tag = {dataset:{manageTag:"人形机器人"}, focus() { focused = this; }};
+  element("tag-manager-list").querySelectorAll = selector => selector === "[data-manage-tag]" ? [tag] : [];
+  listeners.get("tag-manager-list:click")({target:{closest:() => tag}});
+  assert.equal(focused,element("tag-manager-name"),"opening a tag moves focus into its details");
+  assert.equal(focused.tabIndex,-1);
+  listeners.get("tag-manager-close:click")();
+  assert.equal(focused,tag,"closing focuses the corresponding tag in the refreshed catalog");
+
   await context.selectManagerTag("人形机器人");
   assert.equal(context.state.tagManagerName, "人形机器人");
   assert.equal(element("tag-manager-member-count").textContent,"2 只");
@@ -64,6 +76,48 @@ vm.runInContext(source.slice(source.indexOf("function stockTags"), source.indexO
   assert.match(element("tag-manager-summary").textContent,/当前匹配 1/);
   assert.doesNotMatch(element("tag-manager-list").innerHTML,/data-manage-tag="机器人"/);
   element("tag-manager-filter").value = "";
+
+  const input = element("tag-manager-stock-search"), popup = element("tag-manager-suggestions");
+  const options = [element("first-option"), element("last-option")];
+  popup.querySelectorAll = () => options;
+  popup.querySelector = () => options.find(option => option["aria-selected"] === "true");
+  options.forEach(option => { option.scrollIntoView = () => {}; });
+  const key = (value, extra = {}) => {
+    const event = {key:value, preventDefault() { this.prevented = true; }, ...extra};
+    listeners.get("tag-manager-stock-search:keydown")(event);
+    return event.prevented;
+  };
+  const rows = [{code:"600003",name:"丙"}, {code:"600004",name:"丁"}];
+  const beforeSelection = calls.length;
+  context.showManagerSuggestions(rows);
+  assert.match(popup.innerHTML,/tabindex="-1" id="tag-manager-stock-option-1"/);
+  assert.ok(key("ArrowUp"));
+  assert.equal(input["aria-activedescendant"],"tag-manager-stock-option-1");
+  assert.equal(options[1]["aria-selected"],"true");
+  assert.ok(!key("Enter",{isComposing:true}),"IME Enter leaves the option and the form alone");
+  assert.ok(key("Enter"));
+  assert.equal(input.value,"丁 600004");
+  assert.equal(popup.hidden,true);
+  assert.equal(input["aria-activedescendant"],undefined);
+  assert.equal(calls.length,beforeSelection,"keyboard selection does not change stock tags");
+
+  let finishSuggestions;
+  context.override = () => new Promise(resolve => { finishSuggestions = resolve; });
+  input.value = "丙";
+  listeners.get("tag-manager-stock-search:input")();
+  assert.ok(key("Escape"),"Escape can cancel pending suggestions");
+  finishSuggestions({rows});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(popup.hidden,true,"pending search does not reopen the closed popup");
+
+  context.override = async () => ({rows});
+  input.value = "多个匹配";
+  await context.addManagerStock();
+  assert.equal(focused,input,"ambiguous submit returns focus to the stock search");
+  assert.equal(popup.hidden,false);
+  assert.equal(calls.at(-1).channel,"tag-manager-search","ambiguity never sends a write");
+  key("Escape");
+  context.override = null;
 
   element("tag-manager-rename").value = "机器人";
   pendingRename = {needs_merge:true,source:"人形机器人",target:"机器人",source_count:2,target_count:3,combined_count:4,revision:"v1"};
@@ -154,5 +208,5 @@ vm.runInContext(source.slice(source.indexOf("function stockTags"), source.indexO
   assert.equal(element("tag-manager-detail").hidden,true);
   assert.equal(context.state.meta.tag_order.length,0);
   assert.match(element("tag-manager-feedback").textContent,/已删除“机器人”/);
-  console.log("Tag manager catalog, counts, search, confirmation/cancel/merge, assignment, read-only and stale responses: passed.");
+  console.log("Tag manager counts, keyboard search and focus, confirmation/cancel/merge, assignment, read-only and stale responses: passed.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

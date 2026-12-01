@@ -5,12 +5,14 @@ import argparse
 import hashlib
 import json
 import re
-from contextlib import closing
+import sqlite3
+from contextlib import closing, contextmanager
 from datetime import date, timedelta
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Condition, Thread
 from time import monotonic
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import database as db
 import app_version
@@ -20,6 +22,7 @@ import convertible_bonds
 import registration
 import shareholders
 import market_values
+import closing_speed
 import control_owners
 import subsidiaries
 import live_update
@@ -27,7 +30,10 @@ import live_pool
 import suspension
 import intraday
 import seven_boards
+import seven_revisions
+import seal_monitor
 import tag_management
+from query_cache import QueryCache
 
 WEB = Path(__file__).resolve().parent / "web"
 FONT_ASSETS = {"/fonts/NotoSansSC-VF.woff2", "/fonts/OFL.txt", "/fonts/SOURCE.md"}
@@ -47,30 +53,69 @@ def query_etag(db_path, request_path):
     minute_routes = ("/api/intraday", "/api/intraday/stock", "/api/intraday/timeline", "/api/intraday/comparison")
     archive_routes = ("/api/stock", "/api/comparison", "/api/date", "/api/blacklist", "/api/tags",
                       "/api/tag-stocks", "/api/stock-tags", "/api/stock-note", "/api/stock-shareholders",
-                      "/api/shareholder-alerts", "/api/seven-boards", "/api/announcement", "/api/site-links")
+                      "/api/shareholder-alerts", "/api/seven-boards", "/api/announcement", "/api/site-links",
+                      "/api/stocks", "/api/date/sector")
     if route not in archive_routes + minute_routes or str(db_path) == ":memory:":
         return None
+    if route == "/api/seven-boards":
+        request_path = seven_query_key(urlparse(request_path).query)
+        if (revision := seven_boards.source_revision(db_path)) is not None:
+            token = repr((str(Path(db_path).resolve()), app_version.VERSION, request_path, revision)).encode()
+            return 'W/"' + hashlib.sha256(token).hexdigest() + '"'
     today = db.now_iso()[:10]
     if route in minute_routes:
         day = parse_qs(urlparse(request_path).query).get("date", [""])[0]
         if not day or day >= today:
             return None  # Today's minute refresh decisions depend on the clock, not just stored rows.
+    return data_etag(db_path, request_path, today,
+                     minute=route in minute_routes + ("/api/date", "/api/seven-boards"),
+                     seal=route == "/api/date")
+
+
+def data_etag(db_path, key, today, *, minute=False, seal=False):
     archive = Path(db_path).resolve()
     paths = [archive]
-    if route in minute_routes + ("/api/date", "/api/seven-boards"):
+    if minute:
         paths.append(intraday.store_path(archive))  # Minute charts, catalogue, seal times and 777 evidence.
+    if seal:
+        paths.append(seal_monitor.result_path(archive))
     signature = []
     for path in paths:
         for file in (path, Path(str(path) + "-wal")):
             try:
                 stat = file.stat()
-                signature.append((stat.st_ino, stat.st_size, stat.st_mtime_ns))
+                signature.append((stat.st_ino, stat.st_size, stat.st_mtime_ns) if file == path or stat.st_size else None)
             except FileNotFoundError:
                 signature.append(None)
     if signature[0] is None:
         return None
-    token = repr((str(archive), app_version.VERSION, today, request_path, signature)).encode("utf-8")
+    token = repr((str(archive), app_version.VERSION, today, key, signature)).encode("utf-8")
     return 'W/"' + hashlib.sha256(token).hexdigest() + '"'
+
+
+def seven_query_key(query):
+    args = parse_qs(query)
+    return "/api/seven-boards?" + urlencode({
+        name: "0" if args.get(name, ["1"])[0] == "0" else "1" for name in ("exclude_st", "exclude_gem")
+    })
+
+
+def encode_json(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+def cached_archive_result(server, key, compute):
+    cache = getattr(server, "query_cache", None)
+    if cache is None:
+        return compute()
+    today = db.now_iso()[:10]
+    revision = data_etag(server.db_path, key, today)
+    if revision and (body := cache.get(key, revision)) is not None:
+        return json.loads(body)
+    result = compute()
+    if revision and data_etag(server.db_path, key, today) == revision:
+        cache.put(key, revision, encode_json(result))
+    return result
 
 
 def read_api(server, path):
@@ -79,10 +124,44 @@ def read_api(server, path):
     args = parse_qs(parsed.query)
     arg = lambda name, default="": args.get(name, [default])[0]
     editable = not getattr(server, "read_only", False)
+    if editable and parsed.path in ("/api/abnormal", "/api/abnormal/metrics", "/api/abnormal/suspensions"):
+        day = valid_day(arg("date")) if arg("date") else None
+        if day and day > db.now_iso()[:10]:
+            raise ValueError("请选择今天或之前的交易日")
+        if parsed.path == "/api/abnormal/suspensions":
+            if not day:
+                raise ValueError("请选择交易日")
+            with closing(db.connect(server.db_path)) as conn:
+                if not (conn.execute("SELECT 1 FROM days WHERE date=? AND status='ok'", (day,)).fetchone()
+                        or day in db.get_settings(conn).get("calendar_dates", ()) or day in live_pool.metadata(conn)["dates"]):
+                    raise ValueError("请选择档案中已知的交易日")
+                refresher = getattr(server, "suspension_refresher", None)
+                if refresher:
+                    refresher.maybe_refresh(day)
+                return suspension.view(conn, day)
+        import abnormal
+        refresh = arg("refresh") == "1"
+        if parsed.path == "/api/abnormal":
+            return abnormal.overview(server.db_path, day, refresh=refresh)
+        codes = list(dict.fromkeys(arg("codes").split(",")))
+        if not day or not 1 <= len(codes) <= 12 or any(not re.fullmatch(r"[0-9]{6}", code) for code in codes):
+            raise ValueError("请选择交易日并输入 1 至 12 个六位证券代码")
+        return abnormal.measure(day, codes, refresh=refresh)
     if parsed.path == "/api/stock-subsidiaries":
         return subsidiaries.stock_view(server.db_path, arg("code"), refresh=editable)
     if parsed.path == "/api/intraday":
         return intraday.overview(server.db_path, arg("date") or None, include_live=editable)
+    if parsed.path == "/api/intraday/sectors":
+        import intraday_sectors
+        day, code, codes = valid_day(arg("date")), arg("code"), arg("codes")
+        if codes:
+            return intraday_sectors.stocks_catalog(server.db_path, day, codes.split(","), refresh=editable)
+        if code:
+            return intraday_sectors.stock_catalog(server.db_path, day, code, refresh=editable)
+        return intraday_sectors.catalog(server.db_path, day, refresh=editable)
+    if parsed.path == "/api/intraday/sector":
+        import intraday_sectors
+        return intraday_sectors.detail(server.db_path, valid_day(arg("date")), arg("code"), refresh=editable)
     if parsed.path == "/api/intraday/comparison":
         import intraday_comparison
         return intraday_comparison.view(server.db_path, valid_day(arg("date")), include_live=editable)
@@ -111,7 +190,8 @@ def read_api(server, path):
             server.convertible_bond_refresher.maybe_refresh()
     with closing(db.connect(server.db_path)) as conn:
         if parsed.path == "/api/stock-market-values":
-            return market_values.stock_view(conn, arg("code"), valid_day(arg("date")), refresh=editable)
+            return market_values.stock_view(conn, arg("code"), valid_day(arg("date")), refresh=editable,
+                                            archive_path=server.db_path, cache=getattr(server, "query_cache", None))
         if parsed.path == "/api/stock-shareholders":
             return shareholders.stock_view(conn, arg("code"), day=valid_day(arg("date")) if arg("date") else None, include_live=editable)
         if parsed.path == "/api/shareholder-alerts":
@@ -122,21 +202,36 @@ def read_api(server, path):
             return db.get_site_links(conn)
         if parsed.path == "/api/blacklist":
             return db.get_blacklist(conn)
-        if parsed.path == "/api/tags":
-            return tag_management.catalog(conn)
+        if parsed.path in ("/api/tags", "/api/meta"):
+            catalog = cached_archive_result(server, "tag-catalog", lambda: tag_management.catalog(conn))
+            if parsed.path == "/api/tags":
+                return catalog
         if parsed.path == "/api/tag-stocks":
             return tag_management.members(conn, arg("tag"))
         if parsed.path == "/api/stock-note":
             return db.get_stock_note(conn, arg("code"))
-        metadata = db.meta(conn)
-        editable = not getattr(server, "read_only", False)
-        metadata["capabilities"] = {"edit_tags": editable, "edit_blacklist": editable, "edit_notes": editable, "manage_tags": editable}
-        metadata["tag_alias_revision"] = db.tag_alias_revision(conn)
+        if parsed.path == "/api/date/limit-down" and editable:
+            import limit_down
+            day = valid_day(arg("date"))
+            exclude_st, exclude_gem = arg("exclude_st", "0"), arg("exclude_gem", "0")
+            if exclude_st not in ("0", "1") or exclude_gem not in ("0", "1"):
+                raise ValueError("股票筛选值应为 0 或 1")
+            return db.limit_down_view(conn, day, limit_down.snapshot(server.db_path, day),
+                                      exclude_st=exclude_st == "1", exclude_gem=exclude_gem == "1")
         if parsed.path == "/api/meta":
+            metadata = cached_archive_result(server, "archive-meta", lambda: db.meta(conn))
+            metadata["capabilities"] = {"edit_tags": editable, "edit_blacklist": editable, "edit_notes": editable,
+                                        "manage_tags": editable, "limit_down": editable, "abnormal": editable}
+            if getattr(server, "storage_config", None):
+                metadata["capabilities"]["local_storage"] = True
+                metadata["storage_revision"] = server.storage_revision
+            metadata["tag_alias_revision"] = db.tag_alias_revision(conn)
             metadata["app_version"] = {"channel": app_version.CHANNEL, "version": app_version.VERSION}
+            metadata["minute_dates"] = intraday.trading_dates(conn, include_live=editable)
             if editable:
                 metadata["live"] = live_pool.metadata(conn)
-            catalog = tag_management.catalog(conn)
+                if hasattr(server, "closing_speed_collector"):
+                    metadata["closing_speed_update"] = server.closing_speed_collector.last_update
             metadata["tag_order"] = [tag["name"] for tag in catalog["tags"]]
             metadata["tag_hierarchy"] = catalog["hierarchy"]
             metadata["tag_catalog_revision"] = catalog["revision"]
@@ -156,14 +251,15 @@ def read_api(server, path):
                 raise ValueError("请输入六位股票代码")
             # Use visible archive bounds; only the explicit latest-day filter
             # may shorten them. Ignore obsolete ranges and the daily query date.
-            start = metadata["available_start"] or metadata["range_start"]
-            end = metadata["available_end"] or metadata["range_end"]
+            settings = db.get_settings(conn)
+            dates = db.archive_dates(conn, settings)
+            start = dates[0] if dates else settings["range_start"]
+            end = dates[-1] if dates else settings["range_end"]
             exclude_latest = arg("exclude_latest", "0")
             if exclude_latest not in ("0", "1"):
                 raise ValueError("最新交易日筛选值应为 0 或 1")
-            if exclude_latest == "1" and metadata["latest_date"]:
-                previous_dates = [day for day in metadata["dates"] if day < metadata["latest_date"]]
-                end = previous_dates[-1] if previous_dates else (date.fromisoformat(metadata["latest_date"]) - timedelta(days=1)).isoformat()
+            if exclude_latest == "1" and dates:
+                end = dates[-2] if len(dates) > 1 else (date.fromisoformat(end) - timedelta(days=1)).isoformat()
             if parsed.path == "/api/comparison":
                 peer = arg("peer")
                 if not re.fullmatch(r"[0-9]{6}", peer) or peer == code:
@@ -174,16 +270,22 @@ def read_api(server, path):
                 if editable and hasattr(server, "suspension_refresher"):
                     server.suspension_refresher.maybe_refresh_cycles(code)
                     server.suspension_refresher.maybe_refresh_cycles(peer)
-                return db.stock_pair_comparison(conn, code, peer, start, end, db.get_settings(conn),
+                return db.stock_pair_comparison(conn, code, peer, start, end, settings,
                                                 exclude_st=exclude_st == "1", exclude_gem=exclude_gem == "1")
             result = db.stock_view(conn, code, start, end)
             result["range_mode"] = "archive"
             if editable and hasattr(server, "suspension_refresher"):
                 result["cycle_verification_pending"] = server.suspension_refresher.maybe_refresh_cycles(code)
-        elif parsed.path == "/api/date":
-            live = live_pool.metadata(conn) if editable else {}
-            day = valid_day(arg("date", max(filter(None, [live.get("date"), metadata["latest_date"]]), default=metadata["range_end"])))
-            if hasattr(server, "suspension_refresher"):
+        elif parsed.path in ("/api/date", "/api/date/sector"):
+            sector_only = parsed.path == "/api/date/sector"
+            day = arg("date")
+            if not day:
+                settings = db.get_settings(conn)
+                dates = db.archive_dates(conn, settings)
+                live = live_pool.metadata(conn) if editable else {}
+                day = max(filter(None, [live.get("date"), dates[-1] if dates else None]), default=settings["range_end"])
+            day = valid_day(day)
+            if not sector_only and hasattr(server, "suspension_refresher"):
                 server.suspension_refresher.maybe_refresh(day)
             minimum = int(arg("min_boards", "1"))
             if not 1 <= minimum <= 100:
@@ -200,15 +302,38 @@ def read_api(server, path):
                 if not re.fullmatch(r"[0-9]+", selected) or not 1 <= int(selected) <= 100:
                     raise ValueError("连板数应为 1 至 100 的整数")
                 boards = int(selected)
-            result = db.date_view(conn, day, minimum, arg("market", "all"), arg("q")[:100],
-                                  exclude_st == "1", boards, exclude_gem=exclude_gem == "1",
-                                  snapshot=live_pool.snapshot(conn, day) if editable else None)
+            market, query = arg("market", "all"), arg("q")[:100]
+            include_sector = sector_only or arg("sector") != "0"
+            key = "date-pool?" + urlencode(dict(date=day, market=market, q=query, exclude_st=exclude_st,
+                                               exclude_gem=exclude_gem, sector=int(include_sector)))
+            pool = cached_archive_result(server, key, lambda: db.date_pool(
+                conn, day, market, query, exclude_st == "1", exclude_gem == "1",
+                snapshot=live_pool.snapshot(conn, day) if editable else None, include_sector=include_sector))
+            if sector_only:
+                return {field: pool[field] for field in ("date", "data_status", "provisional", "sector_similarity")}
+            result = db.filter_date_boards(pool, minimum, boards)
+            if not include_sector and result["data_status"] in ("ok", "provisional"):
+                result["sector_pending"] = True
             import intraday_timeline
             result["time_coverage"] = intraday_timeline.enrich_seal_times(server.db_path, day, result["rows"])
-            if editable and result["data_status"] != "ok" and day in live.get("dates", []):
-                result["live"] = live
-                if not result["provisional"] and result["data_status"] != "ok":
-                    result["coverage_note"] = "当天盘中数据尚未取得，每分钟自动重试；空返回不代表没有涨停。"
+            previous = conn.execute("SELECT MAX(date) FROM days WHERE date<? AND status='ok'", (day,)).fetchone()[0]
+            leader_pool = result.pop("leader_pool")
+            rankings = intraday_timeline.date_leaders(server.db_path, day, leader_pool, previous=previous)
+            rankings["tail"] = closing_speed.view(conn, server.db_path, day,
+                                                  exclude_st=exclude_st == "1", exclude_gem=exclude_gem == "1")
+            result["daily_leaders"] = rankings
+            leader_rows = [row for group in (rankings, rankings["consecutive"])
+                           for key in ("morning", "afternoon", "micro") for row in group[key]["rows"]]
+            leader_rows.extend(rankings["tail"]["rows"])
+            intraday_timeline.enrich_seal_times(server.db_path, day, leader_rows)
+            if editable and result["data_status"] == "ok" and str(server.db_path) != ":memory:":
+                seal_monitor.attach_results([*result["rows"], *leader_rows], seal_monitor.read_results(server.db_path, day) or {})
+            if editable and result["data_status"] != "ok":
+                live = live_pool.metadata(conn)
+                if day in live["dates"]:
+                    result["live"] = live
+                    if not result["provisional"]:
+                        result["coverage_note"] = "当天盘中数据尚未取得，每分钟自动重试；空返回不代表没有涨停。"
         else:
             return None
         return result
@@ -228,7 +353,9 @@ class Handler(SimpleHTTPRequestHandler):
         super().end_headers()
 
     def reply(self, value, status=200, etag=None):
-        raw = json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        return self.reply_json(encode_json(value), status, etag)
+
+    def reply_json(self, raw, status=200, etag=None):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
@@ -241,23 +368,36 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if not parsed.path.startswith("/api/"):
-            if parsed.path in ("/", "/index.html", "/styles.css", "/boardui-home.css", "/ui-theme.js", "/app.js", "/intraday-compare.css", "/intraday-compare.js", "/favicon.ico") or parsed.path in FONT_ASSETS | IMAGE_ASSETS:
+            if parsed.path in ("/", "/index.html", "/styles.css", "/boardui-home.css", "/ui-theme.js", "/app.js",
+                               "/intraday-compare.css", "/intraday-compare.js", "/abnormal.css", "/abnormal.js",
+                               "/trading-calendar.css", "/trading-calendar.js", "/favicon.ico") or parsed.path in FONT_ASSETS | IMAGE_ASSETS:
                 return super().do_GET()
             return self.reply({"error": "页面不存在"}, 404)
         try:
-            etag = query_etag(self.server.db_path, self.path)
-            if etag and etag in [value.strip() for value in self.headers.get("If-None-Match", "").split(",")]:
+            seven = parsed.path == "/api/seven-boards"
+            key = seven_query_key(parsed.query) if seven else self.path
+            etag = query_etag(self.server.db_path, key)
+            cache = getattr(self.server, "query_cache", None)
+            conditional = etag and etag in [value.strip() for value in self.headers.get("If-None-Match", "").split(",")]
+            cached = cache.get(key, etag) if cache and etag and not conditional else None
+            if conditional or cached is not None:
                 # Cache hits still schedule the same non-blocking suspension checks.
                 pending = False
                 refresher = getattr(self.server, "suspension_refresher", None)
                 if refresher and parsed.path in ("/api/date", "/api/stock", "/api/comparison"):
                     args = parse_qs(parsed.query)
                     if parsed.path == "/api/date":
-                        refresher.maybe_refresh(args.get("date", [""])[0])
+                        day = args.get("date", [""])[0]
+                        if day:
+                            refresher.maybe_refresh(day)
+                        else:
+                            pending = True  # The default date is chosen from live and archive metadata.
                     else:
-                        for key in ("code", "peer") if parsed.path == "/api/comparison" else ("code",):
-                            pending = refresher.maybe_refresh_cycles(args[key][0]) or pending
-                if not pending and query_etag(self.server.db_path, self.path) == etag:
+                        for field in ("code", "peer") if parsed.path == "/api/comparison" else ("code",):
+                            pending = refresher.maybe_refresh_cycles(args[field][0]) or pending
+                if not pending and query_etag(self.server.db_path, key) == etag:
+                    if cached is not None:
+                        return self.reply_json(cached, etag=etag)
                     self.send_response(304)
                     self.send_header("Cache-Control", "private, no-cache")
                     self.send_header("ETag", etag)
@@ -267,13 +407,19 @@ class Handler(SimpleHTTPRequestHandler):
             if (result is None or result.get("cycle_verification_pending") or result.get("provisional")
                     or result.get("status") in ("error", "failed", "updating")
                     or result.get("needs_collection") or result.get("needs_refresh")
-                    or parsed.path == "/api/date" and result.get("data_status") != "ok"
+                    or parsed.path in ("/api/date", "/api/date/sector") and result.get("data_status") != "ok"
                     or parsed.path == "/api/intraday/stock" and result.get("status") != "ok"
                     or parsed.path == "/api/intraday/timeline" and (result.get("jobs") or result.get("time_coverage", {}).get("missing"))
                     or parsed.path == "/api/stock-shareholders" and result.get("date_status") != "confirmed"):
                 etag = None
-            return self.reply(result if result is not None else {"error": "接口不存在"},
-                              200 if result is not None else 404, etag=etag)
+            if result is None:
+                return self.reply({"error": "接口不存在"}, 404)
+            body = encode_json(result)
+            if cache and etag and query_etag(self.server.db_path, key) == etag:
+                cache.put(key, etag, body, retain=seven)
+            return self.reply_json(body, etag=etag)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            return  # Navigation can cancel the browser's connection while the result is being sent.
         except (ValueError, OverflowError) as exc:
             return self.reply({"error": str(exc)}, 400)
         except Exception:
@@ -284,7 +430,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        if path not in ("/api/stock-tags", "/api/blacklist", "/api/stock-note", "/api/tag-rename", "/api/tag-stocks", "/api/tag-delete", "/api/tag-node", "/api/intraday/collect", "/api/intraday/comparison/collect", "/api/intraday/timeline/times", "/api/intraday/broken-pool"):
+        if path not in ("/api/stock-tags", "/api/blacklist", "/api/stock-note", "/api/tag-rename", "/api/tag-stocks", "/api/tag-delete", "/api/tag-node", "/api/intraday/collect", "/api/intraday/comparison/collect", "/api/intraday/timeline/times", "/api/intraday/broken-pool", "/api/intraday/closing-speed"):
             return self.reply({"error": "接口不存在"}, 404)
         if getattr(self.server, "read_only", False):
             return self.reply({"error": "公开版本仅供查询"}, 403)
@@ -298,6 +444,8 @@ class Handler(SimpleHTTPRequestHandler):
             data = json.loads(self.rfile.read(length))
             if not isinstance(data, dict):
                 raise ValueError(f"{subject}内容格式无效")
+            if path == "/api/intraday/closing-speed":
+                return self.reply(self.server.closing_speed_collector.start(valid_day(data.get("date", "")), retry=data.get("retry") is True))
             if path == "/api/intraday/collect":
                 import intraday_sources
                 return self.reply(intraday_sources.collect_requested(self.server.db_path, valid_day(data.get("date", "")), data.get("code", ""), force=data.get("force") is True))
@@ -309,7 +457,21 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.reply(intraday_sources.collect_broken_pool(self.server.db_path, valid_day(data.get("date", ""))))
             if path == "/api/intraday/timeline/times":
                 import intraday_timeline
-                return self.reply(intraday_timeline.collect_seal_times(self.server.db_path, valid_day(data.get("date", "")), force=data.get("force") is True))
+                options = {"force": data.get("force") is True}
+                if data.get("details") is True:
+                    options["details"] = True
+                day = valid_day(data.get("date", ""))
+                if data.get("details") is True:
+                    from provider import ProviderError
+                    shares = market_values.collect_free_float_shares(self.server.db_path, day)
+                    try:
+                        result = intraday_timeline.collect_seal_times(self.server.db_path, day, **options)
+                    except (ValueError, ProviderError):
+                        result = {"date": day, "times_error": "封板时间暂未补齐，保留已有资料"}
+                    result["free_float"] = shares
+                else:
+                    result = intraday_timeline.collect_seal_times(self.server.db_path, day, **options)
+                return self.reply(result)
             with closing(db.connect(self.server.db_path)) as conn:
                 if path == "/api/blacklist":
                     result = db.save_blacklist(conn, data.get("code"), data.get("action"))
@@ -347,59 +509,238 @@ class Handler(SimpleHTTPRequestHandler):
             return self.reply({"error": f"{subject}保存失败，请稍后重试。"}, 500)
 
 
-def main():
-    parser = argparse.ArgumentParser(description="A 股连板历史本地查询")
-    parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--db", type=Path, default=db.DEFAULT_DB)
-    args = parser.parse_args()
-    with closing(db.connect(args.db)) as conn:
-        db.set_settings(conn, range_start=db.get_settings(conn)["range_start"], range_end=db.get_settings(conn)["range_end"])
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-    server.db_path = args.db
-    server.industry_refresher = industry.Refresher(args.db)
-    server.concept_refresher = concept_tags.Refresher(args.db)
-    server.convertible_bond_refresher = industry.Refresher(args.db, prefix="convertible_bond", refresh_callback=convertible_bonds.refresh)
-    server.shareholder_refresher = shareholders.Refresher(args.db)
-    server.control_owner_refresher = control_owners.Refresher(args.db)
-    server.registration_refresher = registration.Refresher(args.db)
-    server.suspension_refresher = suspension.Refresher(args.db)
-    server.industry_refresher.maybe_refresh()
-    server.concept_refresher.maybe_refresh()
-    server.registration_refresher.maybe_refresh()
-    def after_archive_update():
-        server.registration_refresher.maybe_refresh()
-        server.shareholder_refresher.maybe_refresh()
-        server.control_owner_refresher.maybe_refresh()
-        server.concept_refresher.maybe_refresh()
-        server.convertible_bond_refresher.maybe_refresh()
-        with closing(db.connect(args.db)) as conn:
-            server.suspension_refresher.maybe_refresh(db.meta(conn)["latest_date"])
-        server.suspension_refresher.maybe_refresh_cycles()
-    after_archive_update()
-    last_seven_refresh = float("-inf")
+class LocalHandler(Handler):
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path == "/api/settings/storage":
+            return self.storage_settings()
+        if not path.startswith("/api/"):
+            return super().do_GET()
+        with self.server.data_request() as allowed:
+            if allowed:
+                return super().do_GET()
+            return self.reply({"error": "正在切换数据目录，请稍后重试。"}, 503)
 
-    def refresh_after_update():
-        nonlocal last_seven_refresh
+    def do_POST(self):
+        if urlparse(self.path).path == "/api/settings/storage":
+            return self.storage_settings()
+        with self.server.data_request() as allowed:
+            if allowed:
+                return super().do_POST()
+            return self.reply({"error": "正在切换数据目录，请稍后重试。"}, 503)
+
+    def storage_settings(self):
+        if not self.server.storage_config:
+            return self.reply({"error": "接口不存在"}, 404)
+        host = self.headers.get("Host", "")
+        port = self.server.server_port
+        origin = self.headers.get("Origin")
+        if host not in (f"127.0.0.1:{port}", f"localhost:{port}") or (origin and origin != f"http://{host}"):
+            return self.reply({"error": "请从本地网站打开设置。"}, 403)
+        if self.command == "GET":
+            return self.reply(self.server.storage_settings())
+        if self.headers.get("Content-Type", "").split(";", 1)[0].strip() != "application/json":
+            return self.reply({"error": "请使用 JSON 提交数据目录。"}, 415)
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 16384:
+                return self.reply({"error": "数据目录内容大小无效。"}, 413)
+            data = json.loads(self.rfile.read(length))
+            if not isinstance(data, dict):
+                raise ValueError("数据目录格式无效。")
+            result = self.server.change_storage(data.get("directory"), choose=data.get("choose") is True)
+            return self.reply(result, 202 if result["status"] in ("choosing", "switching") else 200)
+        except (ValueError, OSError, RuntimeError) as exc:
+            return self.reply({"error": str(exc)}, 400)
+
+
+def initialize_archive(path):
+    with closing(db.connect(path)) as conn:
+        settings = db.get_settings(conn)
+        db.set_settings(conn, range_start=settings["range_start"], range_end=settings["range_end"])
+        seven_revisions.install(conn)
+    minute = intraday.store_path(path)
+    if minute.is_file():
+        with closing(intraday.connect(minute)):
+            pass
+    try:
+        return QueryCache(path)
+    except sqlite3.Error:
+        print("本地查询缓存不可用，继续直接读取档案。", flush=True)
+        return None
+
+
+class LocalServer(ThreadingHTTPServer):
+    request_handler = LocalHandler
+
+    def __init__(self, port, path, config=None):
+        self.db_path = path.resolve()
+        self.storage_config = config
+        self.storage_revision = 0
+        self._condition = Condition()
+        self._active_requests = 0
+        self._storage_status = "ready"
+        self._storage_error = ""
+        self.query_cache = self.initialize_storage(self.db_path)
+        super().__init__(("127.0.0.1", port), self.request_handler)
+
+    def initialize_storage(self, path):
+        return initialize_archive(path)
+
+    @contextmanager
+    def data_request(self):
+        with self._condition:
+            allowed = self._storage_status != "switching"
+            if allowed:
+                self._active_requests += 1
+        try:
+            yield allowed
+        finally:
+            if allowed:
+                with self._condition:
+                    self._active_requests -= 1
+                    self._condition.notify_all()
+
+    def storage_settings(self):
+        with self._condition:
+            return {"directory": str(self.db_path.parent), "default_directory": str(db.DEFAULT_DB.parent),
+                    "status": self._storage_status, "error": self._storage_error}
+
+    def change_storage(self, value, *, choose=False):
+        with self._condition:
+            if self._storage_status in ("choosing", "switching"):
+                return self.storage_settings()
+            if choose:
+                self._storage_status, self._storage_error = "choosing", ""
+                Thread(target=self._choose_storage, name="storage-picker", daemon=True).start()
+            else:
+                self._start_storage_change(value)
+            return self.storage_settings()
+
+    def _choose_storage(self):
+        from local_storage import pick_directory
+
+        try:
+            directory = pick_directory(self.db_path.parent)
+            with self._condition:
+                if directory:
+                    self._start_storage_change(directory)
+                else:
+                    self._storage_status = "ready"
+        except (OSError, ValueError, RuntimeError) as exc:
+            with self._condition:
+                self._storage_status, self._storage_error = "error", str(exc)
+
+    def _start_storage_change(self, directory):
+        from local_storage import destination
+
+        target = destination(directory, self.db_path)
+        self._storage_error = ""
+        if target == self.db_path:
+            self._storage_status = "ready"
+        else:
+            self._storage_status = "switching"
+            Thread(target=self._switch_storage, args=(target,), name="storage-switch", daemon=True).start()
+
+    def _switch_storage(self, target):
+        from local_storage import prepare_directory, save_directory
+
+        with self._condition:
+            self._condition.wait_for(lambda: self._active_requests == 0)
+        error = ""
+        self.stop_data_services(wait=True)
+        try:
+            prepare_directory(self.db_path, target)
+            cache = self.initialize_storage(target)
+            save_directory(self.storage_config, target.parent)
+            with self._condition:
+                self.db_path, self.query_cache = target, cache
+                self.storage_revision += 1
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+            error = str(exc)
+        finally:
+            with self._condition:
+                self._storage_status = "error" if error else "saved"
+                self._storage_error = error
+                self.start_data_services()
+
+    def start_data_services(self):
+        import abnormal_daily
+
+        path = self.db_path
+        self.closing_speed_collector = closing_speed.Collector(path)
+        self.industry_refresher = industry.Refresher(path)
+        self.concept_refresher = concept_tags.Refresher(path)
+        self.convertible_bond_refresher = industry.Refresher(path, prefix="convertible_bond", refresh_callback=convertible_bonds.refresh)
+        self.shareholder_refresher = shareholders.Refresher(path)
+        self.control_owner_refresher = control_owners.Refresher(path)
+        self.registration_refresher = registration.Refresher(path)
+        self.suspension_refresher = suspension.Refresher(path)
+
+        def after_archive_update():
+            self.registration_refresher.maybe_refresh()
+            self.shareholder_refresher.maybe_refresh()
+            self.control_owner_refresher.maybe_refresh()
+            self.concept_refresher.maybe_refresh()
+            self.convertible_bond_refresher.maybe_refresh()
+            with closing(db.connect(path)) as conn:
+                dates = db.archive_dates(conn, db.get_settings(conn))
+                if dates:
+                    self.suspension_refresher.maybe_refresh(dates[-1])
+            self.suspension_refresher.maybe_refresh_cycles()
+
+        self.industry_refresher.maybe_refresh()
         after_archive_update()
-        now = monotonic()
-        if now - last_seven_refresh >= 30 * 60:
-            last_seven_refresh = now
-            seven_boards.collect(args.db, recent=True)
+        last_seven_refresh = float("-inf")
 
-    server.archive_refresher = live_update.Refresher(args.db, on_update=refresh_after_update)
-    server.archive_refresher.start()
-    server.live_refresher = live_pool.Refresher(args.db)
-    server.live_refresher.start()
-    print(f"连板档案已启动：http://127.0.0.1:{args.port}", flush=True)
+        def refresh_after_update():
+            nonlocal last_seven_refresh
+            after_archive_update()
+            seal_monitor.prune_confirmed(path)
+            now = monotonic()
+            if now - last_seven_refresh >= 30 * 60:
+                last_seven_refresh = now
+                seven_boards.collect(path, recent=True)
+
+        self.archive_refresher = live_update.Refresher(path, on_update=refresh_after_update)
+        self.live_refresher = live_pool.Refresher(path, on_tick=self.closing_speed_collector.check_scheduled)
+        self.seal_refresher = seal_monitor.Refresher(path)
+        self.abnormal_refresher = abnormal_daily.Refresher(path)
+        self.archive_refresher.start()
+        self.live_refresher.start()
+        self.seal_refresher.start()
+        self.abnormal_refresher.start()
+
+    def stop_data_services(self, *, wait=False):
+        recurring = (self.archive_refresher, self.live_refresher, self.seal_refresher,
+                     self.suspension_refresher, self.abnormal_refresher)
+        for worker in recurring:
+            worker.stop()
+        if wait:
+            for worker in (*recurring, self.industry_refresher, self.concept_refresher, self.convertible_bond_refresher,
+                           self.shareholder_refresher, self.control_owner_refresher, self.registration_refresher,
+                           self.closing_speed_collector):
+                worker.wait()
+
+
+def run_server(server):
+    server.start_data_services()
+    print(f"连板档案已启动：http://127.0.0.1:{server.server_port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        server.archive_refresher.stop()
-        server.live_refresher.stop()
-        server.suspension_refresher.stop()
+        server.stop_data_services()
         server.server_close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="A 股连板历史本地查询")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--db", type=Path)
+    args = parser.parse_args()
+    run_server(LocalServer(args.port, args.db or db.local_db_path(), None if args.db else db.STORAGE_CONFIG))
 
 
 if __name__ == "__main__":

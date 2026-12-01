@@ -34,9 +34,14 @@ function anchor(code){return {dataset:{shareholderCode:code},isConnected:true,at
   pending[0].resolve(data);await first;
   assert.equal(marketRequests[0].url,"/api/stock-market-values?code=000001&date=2026-10-29");
   assert.ok(tooltip.innerHTML.includes("正在读取市值") && tooltip.innerHTML.includes("共同股东"));
-  marketRequests[0].resolve({date:data.date,total:5171852308.33,circulating:4745005711.11,free_float:2778208120,free_float_date:"2026-10-28"});
+  marketRequests[0].resolve({date:data.date,total:5171852308.33,circulating:4745005711.11,free_float:2778208120,free_float_date:"2026-10-28",
+    actual_circulating:1898002284.444,actual_circulating_report_date:"2026-06-30",actual_circulating_holding_ratio:60});
   await new Promise(resolve=>setImmediate(resolve));
   assert.ok(marketSection.innerHTML.includes("51.72")&&marketSection.innerHTML.includes("27.78")&&marketSection.innerHTML.includes("自由流通股本 2026-10-28"));
+  assert.ok(marketSection.innerHTML.includes("实际流通市值")&&marketSection.innerHTML.includes("18.98")&&marketSection.innerHTML.includes("股东报告期 2026-06-30"));
+  assert.ok(marketSection.innerHTML.includes("合计 60%")&&marketSection.innerHTML.includes("按最新披露估算"));
+  assert.match(context.renderShareholderMarketValues({date:data.date,circulating:1e9}), /实际流通市值<\/span><strong>暂缺/);
+  assert.match(context.renderShareholderMarketValues({date:data.date,actual_circulating:0,actual_circulating_report_date:"2026-06-30",actual_circulating_holding_ratio:100}), /实际流通市值<\/span><strong>0\.00/);
   assert.ok(tooltip.innerHTML.includes("当日同涨停")&&tooltip.innerHTML.includes("盘中暂定")&&tooltip.innerHTML.includes("涨停快照延迟"));
   assert.ok(tooltip.innerHTML.includes("共同&lt;script&gt;机构")&&!tooltip.innerHTML.includes("<script>"));
   assert.doesNotMatch(tooltip.innerHTML,/披露口径|占总股本|占总流通股本/);
@@ -57,6 +62,7 @@ function anchor(code){return {dataset:{shareholderCode:code},isConnected:true,at
   assert.ok(infoContent.innerHTML.includes("公开&lt;&amp;来源")&&infoContent.innerHTML.includes("2 / 5 只股票"));
   assert.ok(infoContent.innerHTML.includes("2026-10-29 08:00")&&infoContent.innerHTML.includes("正在更新"));
   assert.ok(infoContent.innerHTML.includes("规则&lt;script&gt;纯文本&lt;/script&gt;")&&!infoContent.innerHTML.includes("<script>"));
+  assert.ok(infoContent.innerHTML.includes("实际流通市值＝流通市值 ×（1－十大流通股东占流通股本比例合计）"));
   infoDialog.close();
   assert.equal(tooltip.hidden,false,"dismissing help leaves the stock list open");
   context.openShareholderInfo();context.hideShareholderTooltip();
@@ -116,7 +122,7 @@ function anchor(code){return {dataset:{shareholderCode:code},isConnected:true,at
   assert.equal(context.state.shareholderPinned,true);
   assert.ok(tooltip.innerHTML.includes('data-shareholder-tab="holders" aria-selected="true"'));
   assert.deepEqual([...tooltip.innerHTML.matchAll(/data-shareholder-tab="([^"]+)"/g)].map(match=>match[1]),["common","float","holders","subsidiaries"]);
-  assert.ok(tooltip.innerHTML.includes("报告期 2026-09-30")&&!tooltip.innerHTML.includes("报告期 2026-06-30"));
+  assert.ok(tooltip.innerHTML.includes('<h4>十大股东</h4><span>报告期 2026-09-30</span>'));
   assert.ok(tooltip.innerHTML.includes("本股机构&lt;&amp;")&&!tooltip.innerHTML.includes("香港中央结算有限公司</span>"),"the total-holder tab contains only its own list and ignores common-holder blocks");
   assert.match(tooltip.innerHTML,/合计持股占比<\/span>\s*<small>2 位股东 · 占总股本<\/small><\/div>\s*<strong>51\.93%<\/strong>/);
   assert.ok(!tooltip.innerHTML.includes("占总流通股本"));
@@ -138,7 +144,7 @@ function anchor(code){return {dataset:{shareholderCode:code},isConnected:true,at
   context.state.shareholderTab = "holders";
   context.switchShareholderTab("float");
   assert.equal(pending.length,readsBeforeTabs,"both shareholder tabs reuse the fetched stock data");
-  assert.ok(tooltip.innerHTML.includes("报告期 2026-06-30")&&!tooltip.innerHTML.includes("报告期 2026-09-30"));
+  assert.ok(tooltip.innerHTML.includes('<h4>十大流通股东</h4><span>报告期 2026-06-30</span>'));
   assert.ok(tooltip.innerHTML.includes("香港中央结算有限公司")&&!tooltip.innerHTML.includes("本股机构&lt;&amp;"));
   assert.ok(tooltip.innerHTML.includes("占总流通股本")&&tooltip.innerHTML.includes("21.1102%")&&tooltip.innerHTML.includes("合计持股占比"));
   assert.ok(tooltip.innerHTML.includes("120,000,000 股")&&!tooltip.innerHTML.includes("200,000,000"),"totals use only the selected list");

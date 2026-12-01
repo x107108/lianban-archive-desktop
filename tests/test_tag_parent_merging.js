@@ -22,7 +22,7 @@ for (const tag of ['有色金属', '跨境', '芯片', '黄金', '参股长鑫']
 }
 assert.ok(html.includes('有色金属 / </small>') && html.includes('芯片 / </small>'), 'child headings retain their different parent paths');
 for (const tag of singleton.tags) assert.ok(html.includes(`<span class="stock-tag">${tag}</span>`));
-assert.ok(html.includes('保留备注') && html.includes('上0下0 · 未知1'));
+assert.ok(html.includes('保留备注') && html.includes('上 <strong>0</strong> 下 <strong>0</strong> · 未知 <strong>1</strong>'));
 assert.equal(JSON.stringify({rows, counts, meta: context.state.meta}), before, 'the merge changes presentation only');
 
 // A standalone label may rank ahead of both parents; no child branch may disappear.

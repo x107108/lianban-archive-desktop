@@ -3,6 +3,8 @@ import io
 import socket
 import struct
 import time
+from pathlib import Path
+from uuid import uuid4
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -10,6 +12,12 @@ import zlib
 
 import database as db
 import market_values as mv
+import app
+import intraday
+import intraday_timeline
+import shareholders
+import tdx_report_files
+from query_cache import QueryCache
 
 
 class MarketValueTests(unittest.TestCase):
@@ -38,7 +46,7 @@ class MarketValueTests(unittest.TestCase):
             del responses[:len(chunk)]
             return chunk
 
-        with patch.object(mv.socket, "create_connection") as connect:
+        with patch.object(tdx_report_files.socket, "create_connection") as connect:
             stream = connect.return_value.__enter__.return_value
             stream.recv.side_effect = receive
             parsed = mv._read_tdx_stats("calc.tdx.com.cn", time.monotonic() + 6)
@@ -74,6 +82,105 @@ class MarketValueTests(unittest.TestCase):
                     snapshot.return_value = {(0, "002578"): row}
                     self.assertIsNone(mv.stock_view(conn, "002578", "2026-11-24")["free_float"])
 
+    def test_verified_history_and_dated_shares_are_reused_after_restart(self):
+        root = Path(__file__).parent / "test-data" / ("historical-value-" + uuid4().hex)
+        root.mkdir(parents=True)
+        archive = root / "archive.sqlite3"
+        day, code = "2025-11-27", "002578"
+        with closing(db.connect(archive)) as conn:
+            db.save_day(conn, day, [{"code": code, "name": "样本", "boards": 1}], "fixture")
+            with closing(intraday.connect(intraday.store_path(archive))) as minute, minute:
+                minute.execute("INSERT INTO free_float_snapshots VALUES (?,?,?,?)",
+                               (day, '{"002578":5000}', "fixture", db.now_iso()))
+            with patch.object(mv, "fetch_valuation", side_effect=[(5, 2e9, None, None), (5, 2e9, 1e9, None)]) as quote, \
+                 patch.object(mv, "free_float_snapshot") as shares:
+                def load():
+                    return mv.stock_view(conn, code, day, archive_path=archive, cache=QueryCache(archive))
+                self.assertIsNone(load()["circulating"])
+                confirmed = load()
+                self.assertEqual(load(), confirmed)
+                self.assertEqual(confirmed["free_float"], 250000000)
+                self.assertEqual(quote.call_count, 2)
+                shares.assert_not_called()
+
+    def test_actual_circulating_uses_all_ten_float_ratios_without_rounding(self):
+        with closing(db.connect(":memory:")) as conn:
+            db.save_day(conn, "2026-11-27", [{"code": "002578", "name": "样本", "boards": 1}], "fixture")
+            holders = [{"code": "002578", "holder_key": str(i), "holder_name": f"股东{i}", "holder_type": "个人",
+                        "report_date": "2026-09-30", "holding_ratio": 6.1234567, "holding_shares": 100}
+                       for i in range(10)]
+            shareholders.save_batch(conn, ["002578"], {"float": holders, "total": [{**row, "holding_ratio": 1} for row in holders]})
+            with patch.object(mv, "fetch_valuation", return_value=(10, 2e9, 1e9, None)), patch.object(mv, "free_float_snapshot", return_value={}):
+                result = mv.stock_view(conn, "002578", "2026-11-27")
+                self.assertAlmostEqual(result["actual_circulating"], 1e9 * (1 - 61.234567 / 100))
+                self.assertAlmostEqual(result["actual_circulating_holding_ratio"], 61.234567)
+                self.assertEqual(result["actual_circulating_report_date"], "2026-09-30")
+                self.assertIsNone(result["free_float"], "this metric is independent of the vendor free-float shares")
+                for ratio, expected in [(0, 1e9), (10, 0)]:
+                    conn.execute("UPDATE stock_shareholders SET holding_ratio=? WHERE scope='float'", (ratio,))
+                    self.assertEqual(mv.stock_view(conn, "002578", "2026-11-27")["actual_circulating"], expected)
+
+    def test_actual_circulating_does_not_estimate_from_incomplete_or_future_holders(self):
+        cases = ["missing_holder", "missing_ratio", "wrong_report", "future_report", "unverified", "over_100", "no_quote"]
+        for case in cases:
+            with self.subTest(case=case), closing(db.connect(":memory:")) as conn:
+                db.save_day(conn, "2026-11-27", [{"code": "002578", "name": "样本", "boards": 1}], "fixture")
+                holders = [{"code": "002578", "holder_key": str(i), "holder_name": f"股东{i}", "holder_type": "个人",
+                            "report_date": "2026-09-30", "holding_ratio": 6, "holding_shares": 100} for i in range(10)]
+                shareholders.save_batch(conn, ["002578"], {"float": holders})
+                if case == "missing_holder":
+                    conn.execute("DELETE FROM stock_shareholders WHERE holder_key='0'")
+                elif case == "missing_ratio":
+                    conn.execute("UPDATE stock_shareholders SET holding_ratio=NULL WHERE holder_key='0'")
+                elif case == "wrong_report":
+                    conn.execute("UPDATE stock_shareholders SET report_date='2026-06-30' WHERE holder_key='0'")
+                elif case == "future_report":
+                    conn.execute("UPDATE shareholder_profiles SET report_date='2026-12-31'")
+                    conn.execute("UPDATE stock_shareholders SET report_date='2026-12-31'")
+                elif case == "unverified":
+                    conn.execute("UPDATE shareholder_profiles SET ratio_checked=0")
+                elif case == "over_100":
+                    conn.execute("UPDATE stock_shareholders SET holding_ratio=11")
+                with patch.object(mv, "fetch_valuation", return_value=(10, 2e9, None if case == "no_quote" else 1e9, None)), \
+                        patch.object(mv, "free_float_snapshot", return_value={}):
+                    self.assertIsNone(mv.stock_view(conn, "002578", "2026-11-27")["actual_circulating"])
+
+    def test_free_float_rank_snapshot_persists_and_avoids_repeated_source_fetches(self):
+        root = Path(__file__).parent / "test-data" / ("float-snapshot-" + uuid4().hex)
+        root.mkdir(parents=True)
+        archive = root / "archive.sqlite3"
+        with closing(db.connect(archive)) as conn:
+            db.save_day(conn, "2026-11-27", [{"code": "000001", "name": "样本", "boards": 1}], "fixture")
+        etag = app.query_etag(archive, "/api/date?date=2026-11-27")
+        snapshot = {(0, "000001"): ("2026-11-27", 5000),
+                    (1, "600001"): ("2026-11-26", 6000)}
+        with patch.object(db, "now_iso", return_value="2026-11-27T16:00:00+08:00"), patch.object(mv, "free_float_snapshot", return_value=snapshot) as fetch:
+            mv.collect_free_float_shares(archive, "2026-11-27")
+            self.assertTrue(mv.collect_free_float_shares(archive, "2026-11-27")["cached"])
+            fetch.assert_called_once()
+        self.assertNotEqual(app.query_etag(archive, "/api/date?date=2026-11-27"), etag)
+        cached = mv.cached_free_float_shares(archive, "2026-11-27", "2026-11-26")
+        self.assertEqual(cached["stocks"]["000001"], {"shares_10k": 5000, "date": "2026-11-27"})
+        self.assertEqual(cached["stocks"]["600001"]["date"], "2026-11-26")
+        intraday_timeline.cached_seal_times(archive, "2026-11-27")
+        mv.cached_free_float_shares(archive, "2026-11-27", "2026-11-26")
+        stable_etag = app.query_etag(archive, "/api/date?date=2026-11-27")
+        intraday_timeline.cached_seal_times(archive, "2026-11-27")
+        mv.cached_free_float_shares(archive, "2026-11-27", "2026-11-26")
+        self.assertEqual(app.query_etag(archive, "/api/date?date=2026-11-27"), stable_etag, "reading both caches cannot invalidate the browser ETag")
+        self.assertNotIn("000001", mv.cached_free_float_shares(archive, "2026-11-26", "2026-11-25")["stocks"], "future shares never leak into a historical ranking")
+        self.assertEqual(mv.cached_free_float_shares(archive, "2026-11-30", "2026-11-28")["stocks"], {}, "overly old shares remain unknown")
+        with patch.object(mv, "free_float_snapshot", return_value={}):
+            mv.collect_free_float_shares(archive, "2026-11-25")
+        self.assertEqual(mv.cached_free_float_shares(archive, "2026-11-27", "2026-11-26"), cached)
+        supplement = {(0, "000002"): ("2026-11-27", 1000)}
+        with patch.object(db, "now_iso", return_value="2026-11-30T10:30:00+08:00"), patch.object(mv, "free_float_snapshot", return_value=supplement) as fetch:
+            self.assertFalse(mv.collect_free_float_shares(archive, "2026-11-30")["cached"])
+            fetch.assert_called_once()
+        updated = mv.cached_free_float_shares(archive, "2026-11-27", "2026-11-26")["stocks"]
+        self.assertEqual(updated["000001"], cached["stocks"]["000001"])
+        self.assertEqual(updated["000002"], {"shares_10k": 1000, "date": "2026-11-27"})
+
     def test_free_float_uses_dated_vendor_shares_and_selected_day_price(self):
         with closing(db.connect(":memory:")) as conn:
             for day in ("2026-11-06", "2026-11-09"):
@@ -92,7 +199,9 @@ class MarketValueTests(unittest.TestCase):
                 self.assertEqual(result["circulating"], 4745005711.11)
                 self.assertIsNone(result["free_float"])
                 fetch.reset_mock()
-                self.assertIsNone(mv.stock_view(conn, "002578", "2026-11-09", refresh=False)["total"])
+                read_only = mv.stock_view(conn, "002578", "2026-11-09", refresh=False)
+                self.assertIsNone(read_only["total"])
+                self.assertIsNone(read_only["actual_circulating"])
                 fetch.assert_not_called()
 
     def test_valuation_does_not_accept_a_different_trade_date(self):

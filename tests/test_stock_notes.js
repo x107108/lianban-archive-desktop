@@ -26,7 +26,7 @@ element("stock-note-history").querySelectorAll=selector=>selector==='[data-note-
 element("stock-note-history").querySelector=selector=>historyRows.find(row=>row.dataset.noteId===selector.match(/"([0-9]+)"/)[1]);
 element("stock-note-content").matches=()=>true;
 element("stock-note-content").closest=()=>null;
-const context = vm.createContext({$: element, state: {meta: {capabilities: {}}, requests: {}, dateData: {rows: [{code: "601811"}]}},
+const context = vm.createContext({$: element, state: {meta: {capabilities: {}}, requests: {}, dateData: {rows: [{code: "601811"}], daily_leaders: {morning: {rows: [{code: "601811"}]}, tail: {rows: [{code: "601811"}]}}}},
   URLSearchParams, canEditTags: () => false, canEditBlacklist: () => false,
   loadEditorTags() {}, updateTagEditorControls() {}, hideTagSuggestions() {},
   setTimeout(callback){const id=++nextTimer;timers.set(id,callback);return id;}, clearTimeout(id){timers.delete(id);}, window: {innerWidth: 1236, innerHeight: 1044}, document: {querySelectorAll(selector) {
@@ -43,6 +43,9 @@ const submit = {preventDefault() {}};
 assert.ok(context.renderStockNote({code: "601811", name: "股票", note: "内容"}).includes("has-note"));
 assert.ok(!context.renderStockNote({code: "601811", name: "股票", note: "内容"}).includes("stock-note-label"));
 assert.ok(!context.renderStockNote({code: "601811", name: "股票", note: ""}).includes("stock-note-label"));
+assert.ok(!context.renderStockNote({code: "601811", name: "股票", note: "一条备注", note_count: 1}).includes("stock-note-entry-count"));
+const multipleNotes = context.renderStockNote({code: "601811", name: "股票", note: "最新备注 <原文>", note_count: 2});
+assert.ok(multipleNotes.includes("has-multiple-notes") && multipleNotes.includes("共 2 条") && multipleNotes.includes("&lt;原文&gt;"));
 const profileStock = {code: "601811", name: "样本股票", note: "已有备注 <纯文本>\n下一行"};
 context.renderStockHeaderNote(profileStock);
 assert.equal(element("stock-profile-note").hidden, false);
@@ -106,6 +109,8 @@ context.state.selectedStock = {...profileStock};
   assert.equal(context.stockNoteFields(1).dateTag.hidden,false,"existing dated notes retain their visible date tag");
   assert.equal(context.stockNoteFields(1).content.value,draft,"leading newlines and literal HTML survive list rendering");
   assert.equal(context.state.dateData.rows[0].note,draft);
+  assert.equal(context.state.dateData.daily_leaders.morning.rows[0].note,draft);
+  assert.equal(context.state.dateData.daily_leaders.tail.rows[0].note,draft);
   assert.equal(context.state.stockData.stock.note,draft);
   assert.equal(context.state.selectedStock.note,draft);
   assert.equal(cards[0].innerHTML,cards[1].innerHTML);
@@ -118,6 +123,10 @@ context.state.selectedStock = {...profileStock};
   assert.equal(JSON.parse(requests[2].options.body).revision,1,"continuous additions use the refreshed stock revision");
   requests[2].resolve({...note("601811",entries[0].content,2),entries}); await next;
   assert.equal(historyRows.length,2,"all history rows are expanded together");
+  assert.equal(context.state.dateData.rows[0].note_count,2);
+  assert.equal(context.state.dateData.daily_leaders.morning.rows[0].note_count,2);
+  assert.equal(context.state.stockData.stock.note_count,2);
+  assert.ok(cards.every(card=>card.innerHTML.includes("共 2 条")),"adding a second entry updates all visible cards immediately");
   element("stock-note-content").scrollHeight=34;
   context.stockNoteFields(1).content.scrollHeight=78;
   context.updateStockNoteControls();
@@ -168,6 +177,7 @@ context.state.selectedStock = {...profileStock};
   context.closeStockEditor();
   context.state.meta.capabilities.edit_notes=false;
   assert.equal(context.renderStockNote({code:"601811",name:"股票",note:""}),"");
+  assert.ok(context.renderStockNote({code:"601811",name:"股票",note:"",note_count:2}).includes("查看备注"),"multiple entries remain discoverable when the latest entry is empty, including read-only views");
   context.renderStockHeaderNote({code:"000001",name:"其他股票"});
   assert.equal(element("stock-profile-note").hidden,true);
   const readOnly=context.openStockEditor("601811"); requests[9].resolve({...note("601811",entries[0].content,3),entries:revised}); await readOnly;
@@ -208,6 +218,7 @@ context.state.selectedStock = {...profileStock};
   assert.deepEqual(JSON.parse(requests[13].options.body),{code:"601811",revision:5,entry_id:3,action:"delete"});
   requests[13].resolve({...note("601811",entries[0].content,6),entries:revised}); await remove;
   assert.equal(historyRows.length,2);
+  assert.equal(context.state.dateData.rows[0].note_count,2,"deleting a note updates the count");
   assert.equal(element("undo-stock-note").hidden,false);
   assert.equal(context.state.noteUndoId,3);
   assert.equal(context.state.dateData.rows[0].note,entries[0].content,"deleting the latest note restores the next summary");
@@ -216,6 +227,7 @@ context.state.selectedStock = {...profileStock};
   const undo=context.changeStockNoteEntryEditor(submit,3,"restore");
   requests[14].resolve({...note("601811",newEntry.content,7),entries:all}); await undo;
   assert.equal(historyRows.length,3);
+  assert.ok(cards.every(card=>card.innerHTML.includes("共 3 条")),"undo restores the visible count");
   assert.equal(context.stockNoteFields(3).time.value,"");
   assert.equal(context.stockNoteFields(3).dateTag.hidden,true,"restored undated history returns to no date tag");
   assert.equal(element("undo-stock-note").hidden,true);

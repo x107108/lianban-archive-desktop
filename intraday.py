@@ -11,10 +11,11 @@ import sqlite3
 
 import database as db
 import live_pool
+import seven_revisions
 
 EASTMONEY_URL = "https://push2his.eastmoney.com/api/qt/stock/trends2/get"
 TENCENT_URL = "https://web.ifzq.gtimg.cn/appstock/app/day/query"
-SCOPE = "当前沪深 A 股主板目录（已剔除 ST、*ST，不含创业板、科创板、北交所及 B 股）；按所选日期查看，未缓存个股选中后按需采集。"
+SCOPE = "沪深 A 股主板。按所选交易日的证券简称筛除 ST、*ST，无当日记录时使用目录简称。未缓存个股选中后按需采集。"
 
 
 def store_path(archive_path):
@@ -43,6 +44,7 @@ def connect(path):
             source TEXT NOT NULL, fetched_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS universe_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS sector_cache (key TEXT PRIMARY KEY, payload TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS session_context (
             date TEXT NOT NULL, code TEXT NOT NULL, stock_json TEXT NOT NULL,
             reference_basis TEXT NOT NULL, PRIMARY KEY(date,code)
@@ -55,6 +57,14 @@ def connect(path):
         CREATE TABLE IF NOT EXISTS seal_times (
             date TEXT PRIMARY KEY, stocks_json TEXT NOT NULL, source TEXT NOT NULL,
             fetched_at TEXT NOT NULL, raw_path TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS free_float_snapshots (
+            stats_date TEXT PRIMARY KEY, shares_json TEXT NOT NULL,
+            source TEXT NOT NULL, fetched_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS free_float_history (
+            date TEXT PRIMARY KEY, shares_json TEXT NOT NULL,
+            fetched_at TEXT NOT NULL, note TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS broken_pools (
             date TEXT PRIMARY KEY, stocks_json TEXT NOT NULL, source TEXT NOT NULL,
@@ -73,6 +83,7 @@ def connect(path):
             fetched_at TEXT NOT NULL, PRIMARY KEY(date,code)
         );
     """)
+    seven_revisions.install(conn, minute=True)
     return conn
 
 
@@ -309,11 +320,13 @@ def overview(archive_path, day=None, *, include_live=False):
         snapshot = live_pool.snapshot(conn, selected) if include_live else None
         if snapshot:
             events = {r["code"]: dict(r) for r in snapshot["records"]}
-        if universe and selected:
-            rows = [{"date": selected, "boards": 0, "industry": None, **{k: r[k] for k in ("code", "name", "market")}, **events.get(r["code"], {})} for r in universe if not db.is_st_name(r["name"])]
-        else:
-            rows = [r for r in events.values() if is_mainboard(r["code"])]
-        rows = [r for r in rows if not db.is_st_name(r["name"])]
+        members = {r["code"]: {"date": selected, "boards": 0, "industry": None,
+                               **{k: r[k] for k in ("code", "name", "market")}}
+                   for r in universe} if selected else {}
+        for code, event in events.items():
+            if is_mainboard(code):
+                members[code] = {**members.get(code, {}), **event}
+        rows = [r for r in members.values() if not db.is_st_name(r["name"])]
         for start in range(0, len(rows), 250):
             db.enrich_industries(conn, rows[start:start + 250])
         pool = conn.execute("SELECT status,source FROM days WHERE date=?", (selected,)).fetchone()
@@ -350,8 +363,6 @@ def stock_view(archive_path, day, code, *, include_live=False, cached_match=Fals
                     context = conn.execute("SELECT stock_json FROM session_context WHERE date=? AND code=?", (day, code)).fetchone()
                     if context:
                         member = json.loads(context[0])
-    elif member and db.is_st_name(member["name"]):
-        raise ValueError("分时数据已剔除 ST、*ST 股票")
     with closing(db.connect(archive_path)) as conn:
         if day not in trading_dates(conn, include_live=include_live):
             raise ValueError("该日期不在项目已知交易日历中，请选择交易日")

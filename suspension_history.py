@@ -36,14 +36,28 @@ def cycle_gaps(conn, *, code=None, latest_only=False, plausible_only=False):
                       {r[0] for r in conn.execute("SELECT date FROM days WHERE status='ok'")})
     indices = {day: i for i, day in enumerate(calendar)}
     latest = conn.execute("SELECT MAX(date) FROM days WHERE status='ok'").fetchone()[0]
-    checks = {(r["code"], r["previous_date"], r["next_date"]): r for r in conn.execute(
-        "SELECT * FROM suspension_gap_checks" + (" WHERE code=?" if code else ""), (code,) if code else ())}
-    sql = "SELECT e.* FROM events e JOIN days d ON d.date=e.date AND d.status='ok'"
+    where, args = [], []
     if code:
-        sql += " WHERE e.code=?"
-    elif latest_only:
-        sql += " WHERE e.code IN (SELECT code FROM events WHERE date=?)"
-    rows = conn.execute(sql + " ORDER BY e.code,e.date", (code,) if code else (latest,) if latest_only else ())
+        where.append("code=?")
+        args.append(code)
+    if latest_only:
+        where.append("next_date=?")
+        args.append(latest)
+    checks = {(r["code"], r["previous_date"], r["next_date"]): r for r in conn.execute(
+        "SELECT * FROM suspension_gap_checks" + (" WHERE " + " AND ".join(where) if where else ""), args)}
+    if latest_only:
+        # Each current stock can only contribute the gap immediately before its latest observation.
+        rows = conn.execute(
+            "WITH current AS (SELECT * FROM events WHERE date=?" + (" AND code=?" if code else "") + ") "
+            "SELECT * FROM current UNION ALL "
+            "SELECT p.* FROM current c JOIN events p ON p.code=c.code AND p.date=("
+            "SELECT e.date FROM events e JOIN days d ON d.date=e.date AND d.status='ok' "
+            "WHERE e.code=c.code AND e.date<c.date ORDER BY e.date DESC LIMIT 1) ORDER BY code,date",
+            (latest, code) if code else (latest,))
+    else:
+        sql = "SELECT e.* FROM events e JOIN days d ON d.date=e.date AND d.status='ok'"
+        rows = conn.execute(sql + (" WHERE e.code=?" if code else "") + " ORDER BY e.code,e.date",
+                            (code,) if code else ())
     previous, jobs = None, []
     for row in rows:
         if previous is not None and row["code"] == previous["code"]:
@@ -154,14 +168,14 @@ def collect(path, *, code=None, latest_only=False, plausible_only=False, limit=N
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="核验涨停周期之间的历史交易状态")
-    parser.add_argument("--db", type=Path, default=db.DEFAULT_DB)
+    parser.add_argument("--db", type=Path)
     parser.add_argument("--code")
     parser.add_argument("--latest", action="store_true")
     parser.add_argument("--plausible-only", action="store_true")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    result = collect(args.db, code=args.code, latest_only=args.latest, plausible_only=args.plausible_only, limit=args.limit)
+    result = collect(args.db or db.local_db_path(), code=args.code, latest_only=args.latest, plausible_only=args.plausible_only, limit=args.limit)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")

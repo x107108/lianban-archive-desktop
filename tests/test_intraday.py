@@ -237,32 +237,40 @@ class IntradayTests(unittest.TestCase):
                     sources.collect_broken_pool(self.path, "2026-10-21")
             self.assertEqual(minute.broken_pool_view(self.path, "2026-10-21"), cached, "invalid metadata cannot replace a verified day")
 
-    def test_st_is_excluded_from_lists_totals_cached_details_and_on_demand_collection(self):
-        rows = [event(), {**event(), "code": "600002", "name": "历史普通股"},
-                {**event(), "code": "600003", "name": " *st 测试 "}]
+    def test_intraday_uses_dated_names_for_st_filtering_and_new_listings(self):
+        rows = [event(), {**event(), "code": "600002", "name": "摘帽测试", "boards": 2},
+                {**event(), "code": "600003", "name": " *st 测试 "},
+                {**event(), "code": "600004", "name": "新入选主板"},
+                {**event(), "code": "300001", "name": "创业板测试"}]
         with closing(db.connect(self.path)) as conn:
             db.save_day(conn, "2026-10-21", rows, "synthetic")
+            db.save_day(conn, "2026-10-20", [event("2026-10-20"),
+                                           {**event("2026-10-20"), "code": "600002", "name": "*ST测试"}], "synthetic")
         sources.save_catalog(self.path, [{"code": "600001", "name": "分时测试"},
-                                        {"code": "600002", "name": "ST当前股"},
+                                        {"code": "600002", "name": "*ST目录旧简称"},
                                         {"code": "600003", "name": "当前普通股"},
                                         {"code": "000002", "name": "*ST目录股"}], 4)
         with closing(minute.connect(minute.store_path(self.path))) as conn:
             for row in rows:
                 minute.save_session(conn, row, complete_points(), "synthetic", "cached.json")
         overview = minute.overview(self.path, "2026-10-21")
-        self.assertEqual([row["code"] for row in overview["rows"]], ["600001"])
-        self.assertEqual((overview["total"], overview["ready"], overview["missing"]), (1, 1, 0))
+        self.assertEqual([(row["code"], row["name"], row["boards"]) for row in overview["rows"]],
+                         [("600001", "分时测试", 1), ("600002", "摘帽测试", 2), ("600004", "新入选主板", 1)])
+        self.assertEqual((overview["total"], overview["ready"], overview["missing"]), (3, 3, 0))
+        self.assertEqual([row["code"] for row in minute.overview(self.path, "2026-10-20")["rows"]], ["600001", "600003"])
+        detail = minute.stock_view(self.path, "2026-10-21", "600002")
+        self.assertEqual((detail["stock"]["name"], detail["stock"]["boards"], detail["status"]), ("摘帽测试", 2, "ok"))
         with patch.object(sources, "fetch_json", side_effect=AssertionError("ST must not be collected")) as fetch:
-            for code in ("600002", "600003", "000002"):
-                with self.subTest(code=code), self.assertRaisesRegex(ValueError, "已剔除 ST"):
-                    minute.stock_view(self.path, "2026-10-21", code)
-                with self.subTest(code=code), self.assertRaisesRegex(ValueError, "已剔除 ST"):
-                    sources.collect_requested(self.path, "2026-10-21", code, force=True)
+            for day, code in (("2026-10-20", "600002"), ("2026-10-21", "600003"), ("2026-10-21", "000002")):
+                with self.subTest(day=day, code=code), self.assertRaisesRegex(ValueError, "已剔除 ST"):
+                    minute.stock_view(self.path, day, code)
+                with self.subTest(day=day, code=code), self.assertRaisesRegex(ValueError, "已剔除 ST"):
+                    sources.collect_requested(self.path, day, code, force=True)
             fetch.assert_not_called()
         with closing(minute.connect(minute.store_path(self.path))) as conn:
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 3)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 5)
         with closing(db.connect(self.path)) as conn:
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM events WHERE date='2026-10-21'").fetchone()[0], 3)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM events WHERE date='2026-10-21'").fetchone()[0], 5)
 
     def test_st_is_also_excluded_before_the_mainboard_catalog_is_synced(self):
         with closing(db.connect(self.path)) as conn:
@@ -271,7 +279,7 @@ class IntradayTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "已剔除 ST"):
             minute.stock_view(self.path, "2026-10-21", "600002")
 
-    def test_batch_collection_skips_st_by_current_and_selected_day_names(self):
+    def test_batch_collection_skips_st_by_selected_day_name(self):
         with closing(db.connect(self.path)) as conn:
             db.save_day(conn, "2026-10-21", [event(), {**event(), "code": "600002", "name": "*ST当日"},
                         {**event(), "code": "600003", "name": "历史普通股"}], "synthetic")
@@ -280,9 +288,9 @@ class IntradayTests(unittest.TestCase):
                                         {"code": "600003", "name": " st 当前股"}], 3)
         with patch("collect_intraday.fetch_stock", return_value=([], [])) as fetch:
             report = collect(self.path, ["2026-10-21"], force=True)
-        self.assertEqual(fetch.call_count, 1)
-        self.assertEqual([r["code"] for r in fetch.call_args.args[0]], ["600001"])
-        self.assertEqual(report["days"][0]["total"], 1)
+        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual({r["code"] for call in fetch.call_args_list for r in call.args[0]}, {"600001", "600003"})
+        self.assertEqual(report["days"][0]["total"], 2)
 
     def test_auction_is_independent_date_checked_match_and_never_copies_0930(self):
         payload = [{"symbol": "sh600001", "ticktime": "09:25:00", "price": "11", "volume": "100"}]

@@ -16,7 +16,7 @@ const row = {...stock,created_at:'2026-10-17T12:30:00+08:00'};
 let rows = [], calls = [], fail = false, pending = null, searchRows = [stock], url = '';
 const context = vm.createContext({
   document:{documentElement:{classList:{toggle(){}}}},
-  state:{tab:'date',requests:{},meta:{capabilities:{edit_blacklist:true}},excludeST:true,grouping:'region',boards:'2'},
+  state:{tab:'date',requests:{},meta:{capabilities:{edit_blacklist:true}},excludeST:true,grouping:'region'},
   $:element, URLSearchParams, markets:{sh:'沪市主板'}, location:{pathname:'/'}, history:{replaceState(a,b,next){url=next;},pushState(a,b,next){url=next;}},
   hideSuggestions(){}, clearError(){}, loadingHTML:()=>'<loading>', emptyHTML:title=>title,
   request:async (path,channel,options)=>{
@@ -40,7 +40,8 @@ element('trade-date').value='2026-10-16';
   assert.equal(context.state.tab,'blacklist');
   assert.equal(element('date-view').hidden,true);
   assert.equal(element('blacklist-view').hidden,false);
-  assert.ok(url.includes('view=blacklist')&&url.includes('exclude_st=1')&&url.includes('boards=2'));
+  assert.equal(url,'/?view=blacklist');
+  assert.equal(calls[0].path,'/api/blacklist');
   assert.equal(element('blacklist-count').textContent,'0');
   element('blacklist-search').value='fjsn';
   await context.changeBlacklist('add');

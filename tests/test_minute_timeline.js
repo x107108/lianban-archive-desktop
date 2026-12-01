@@ -11,21 +11,31 @@ const peer = {...row, id: "b", code: "600001", name: "乙测试", initials: "YCS
 const isolated = {...row, id: "c", code: "600002", name: "孤立涨停"};
 const interaction = {id: "interaction-a", start: "09:40", end: "09:41", stock_count: 2, events: [row, peer], kinds: ["volume"], links: [{anchor_id: "a", event_id: "b", delta: 1}]};
 const data = {date: "2026-10-23", events: [row, peer, isolated], interactions: [interaction, {id: "bad-single", events: [isolated], links: [{anchor_id: "c", event_id: "c", delta: 0}]}], jobs: [], coverage: {total: 3, analyzed: 2, partial: 0, missing: 1}};
-let responder, records = [], positions = [], navigation = [];
+let responder, records = [], positions = [], navigation = [], sectorSelections = [];
 const context = vm.createContext({$, URLSearchParams,
   state: {tab: "intraday", intradayDate: data.date, intradayGeneration: 1, meta: {capabilities: {edit_tags: true}}, requests: {}, minuteTimelineData: data},
   request: (...args) => responder(...args), loadingHTML: () => "loading", emptyHTML: title => title,
-  recordMinuteData: value => records.push(value), showMinutePoint: index => positions.push(index), showMinuteAuctionPoint: () => positions.push("auction"),
-  loadMinuteStock: async code => {context.state.intradayCode = code; context.state.minuteDetail = {date: context.state.intradayDate, stock: {code}, points: [{time: "09:40"}, {time: "09:41"}]}; navigation.push(code);},
-  clearMinuteComparisons: () => {context.state.minuteCompareCodes = [];},
-  selectMinuteComparison: async code => {navigation.push(code); (context.state.minuteCompareCodes ||= []).push(code);},
-  updateURL() {}, renderMinuteCompareList() {}
+  recordMinuteData: value => records.push(value), showMinuteSlot: slot => positions.push(slot), minutePointAt: () => undefined,
+  clearMinuteStocks() {context.state.minuteCompareCodes = []; context.state.minuteComparisons = new Map();},
+  loadMinuteSectorCatalog() {sectorSelections.push(Array.from(context.state.minuteCompareCodes));},
+  loadMinuteComparisons: async codes => {
+    for (const code of codes) {
+      context.state.minuteComparisons.set(code, {data: {stock: {code}, points: [{time: "09:40", slot: 10}, {time: "09:41", slot: 11}]}});
+      navigation.push(code);
+    }
+  },
+  selectMinuteStock: async code => {
+    if (context.state.minuteCompareCodes.includes(code)) return;
+    context.state.minuteCompareCodes.push(code);
+    await context.loadMinuteComparisons([code]);
+  },
+  updateURL() {}, rememberStockFilter() {}, renderMinuteCompareList() {}
 });
 vm.runInContext(source.slice(source.indexOf("function escapeHTML"), source.indexOf("const RECENT_STOCKS_KEY")), context);
 vm.runInContext(source.slice(source.indexOf("function dateLabel"), source.indexOf("function latestLimitUp")), context);
 vm.runInContext(source.slice(source.indexOf("function stockTags"), source.indexOf("function applyTagOrder")), context);
 vm.runInContext(source.slice(source.indexOf("function minuteTimelineLiveEnabled"), source.indexOf("function minuteDisplayPoint")), context);
-vm.runInContext(source.slice(source.indexOf("function minuteTimelineViewSnapshot"), source.indexOf("function openMethod")), context);
+vm.runInContext(source.slice(source.indexOf("function minuteTimelineViewSnapshot"), source.indexOf("async function loadStorageSettings")), context);
 $("minute-chart").querySelector = () => ({focus() {}});
 $("minute-chart").scrollIntoView = () => {};
 
@@ -392,13 +402,15 @@ $("minute-chart").scrollIntoView = () => {};
   context.state.minuteCompareCodes = ["600002", "600003"];
   await context.openMinuteTimelineNode("000001", "09:40:05", "600001");
   assert.deepEqual(navigation, ["000001", "600001"]);
-  assert.deepEqual(Array.from(context.state.minuteCompareCodes), ["600001"], "timeline comparison replaces existing peers");
-  assert.deepEqual(positions, [0]);
+  assert.deepEqual(Array.from(context.state.minuteCompareCodes), ["000001", "600001"], "timeline comparison replaces existing peers");
+  assert.deepEqual(sectorSelections.at(-1), ["000001", "600001"], "timeline comparison refreshes sector memberships for both stocks");
+  assert.deepEqual(positions, [10]);
   await context.openMinuteTimelineNode("000001", "09:40:51");
-  assert.deepEqual(positions, [0, 1], "source seconds locate the closest available minute rather than always rounding down");
-  assert.deepEqual(Array.from(context.state.minuteCompareCodes), ["600001"], "opening a single evidence record does not reset manually selected peers");
+  assert.deepEqual(positions, [10, 11], "source seconds locate the closest available minute rather than always rounding down");
+  assert.deepEqual(Array.from(context.state.minuteCompareCodes), ["000001", "600001"], "opening a single evidence record does not reset manually selected peers");
   await context.openMinuteTimelineNode("000001", "09:41", "600002");
-  assert.deepEqual(Array.from(context.state.minuteCompareCodes), ["600002"], "repeated clicks on the same primary switch the pair rather than accumulate peers");
+  assert.deepEqual(Array.from(context.state.minuteCompareCodes), ["000001", "600002"], "repeated clicks on the same stock switch the pair rather than accumulate peers");
+  assert.deepEqual(sectorSelections.at(-1), ["000001", "600002"], "changing the pair refreshes the sector memberships");
 
   const gem = {...peer, id: "gem", code: "300001", name: "创业测试"};
   $("minute-timeline-exclude-gem").checked = false;

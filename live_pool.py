@@ -3,6 +3,7 @@ from contextlib import closing
 from datetime import datetime, time, timedelta
 from pathlib import Path
 import json
+import logging
 import threading
 
 import database as db
@@ -95,10 +96,12 @@ def refresh(path=db.DEFAULT_DB, *, now=None):
     checked_at = current.isoformat(timespec="seconds")
     today = current.date().isoformat()
     with closing(db.connect(path)) as conn:
-        if not polling_time(current):
-            db.set_settings(conn, live_update_status="paused", live_update_checked_at=checked_at)
-            return
         settings = db.get_settings(conn)
+        if not polling_time(current):
+            # An idle heartbeat carries no new quote and invalidates cached history.
+            if settings.get("live_update_status") != "paused":
+                db.set_settings(conn, live_update_status="paused", live_update_checked_at=checked_at)
+            return
         raw_dir = Path(path).resolve().parent / "raw"
         try:
             # An index's first daily bar can arrive after 09:30. Cache positive
@@ -120,8 +123,9 @@ def refresh(path=db.DEFAULT_DB, *, now=None):
 
 
 class Refresher:
-    def __init__(self, path):
+    def __init__(self, path, on_tick=None):
         self.path = path
+        self.on_tick = on_tick
         self._stop = threading.Event()
         self._thread = None
 
@@ -134,8 +138,17 @@ class Refresher:
     def stop(self):
         self._stop.set()
 
+    def wait(self):
+        if self._thread:
+            self._thread.join()
+
     def _run(self):
         while not self._stop.is_set():
+            if self.on_tick:
+                try:
+                    self.on_tick()
+                except Exception:
+                    logging.exception("收盘分钟采集调度失败")
             try:
                 refresh(self.path)
             except Exception as exc:

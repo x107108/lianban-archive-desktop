@@ -22,10 +22,20 @@ from shareholder_types import classify_holder
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_DB = ROOT / "data" / "archive.sqlite3"
+STORAGE_CONFIG = ROOT / ".lianban-storage.json"
 REQUEST_START = "2020-01-01"
 REQUEST_END = "2026-10-14"
 TZ = timezone(timedelta(hours=8))
 NOTE_DATE_UNSET = object()
+
+
+def local_db_path():
+    if not STORAGE_CONFIG.exists():
+        return DEFAULT_DB
+    path = Path(json.loads(STORAGE_CONFIG.read_text(encoding="utf-8"))["directory"]) / DEFAULT_DB.name
+    if not path.is_file():
+        raise ValueError(f"设置中的档案数据库不可用：{path}")
+    return path
 
 
 def now_iso():
@@ -49,6 +59,10 @@ def connect(path=DEFAULT_DB):
             date TEXT PRIMARY KEY, records_json TEXT NOT NULL, source TEXT NOT NULL,
             fetched_at TEXT NOT NULL, raw_path TEXT, note TEXT NOT NULL DEFAULT ''
         );
+        CREATE TABLE IF NOT EXISTS abnormal_daily_snapshots (
+            date TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT,
+            PRIMARY KEY (date, kind)
+        );
         CREATE TABLE IF NOT EXISTS stocks (
             code TEXT PRIMARY KEY, name TEXT NOT NULL, market TEXT NOT NULL,
             last_seen TEXT NOT NULL
@@ -62,6 +76,7 @@ def connect(path=DEFAULT_DB):
             PRIMARY KEY (date, code)
         );
         CREATE INDEX IF NOT EXISTS events_code_date ON events(code, date);
+        CREATE INDEX IF NOT EXISTS events_code_name ON events(code, name);
         CREATE TABLE IF NOT EXISTS convertible_bonds (
             bond_code TEXT PRIMARY KEY, stock_code TEXT NOT NULL, name TEXT NOT NULL,
             listed TEXT, delisted TEXT, expires TEXT NOT NULL
@@ -469,6 +484,20 @@ def enrich_industries(conn, rows, *, as_of=None):
         if registration:
             row.update(registered_province=registration["province"],
                        registration_source=registration["source"], registration_as_of=registration["fetched_at"])
+    enrich_stock_tags(conn, rows, codes)
+    notes = {r["code"]: r["content"] for r in conn.execute(
+        "SELECT code,content FROM stock_notes WHERE code IN (" + ",".join("?" for _ in codes) + ")", codes)}
+    note_counts = {r["code"]: r["total"] for r in conn.execute(
+        "SELECT e.code,COUNT(*) AS total FROM stock_note_entries e "
+        "LEFT JOIN stock_note_options o ON o.entry_id=e.id "
+        "WHERE o.deleted_at IS NULL AND e.code IN (" + ",".join("?" for _ in codes) + ") GROUP BY e.code", codes)}
+    for row in rows:
+        row["note"] = notes.get(row["code"], "")
+        row["note_count"] = note_counts.get(row["code"], 0)
+    return rows
+
+
+def enrich_stock_tags(conn, rows, codes, *, details=True):
     overrides = {r["code"]: dict(r) for r in conn.execute(
         "SELECT * FROM stock_tag_overrides WHERE code IN (" + ",".join("?" for _ in codes) + ")", codes)}
     defaults = default_tag_map(conn, codes, {row["code"]: row.get("industry") for row in rows})
@@ -481,15 +510,11 @@ def enrich_industries(conn, rows, *, as_of=None):
         customized = bool(override and override["tags_json"] is not None)
         default = defaults.get(row["code"], {})
         custom = json.loads(override["tags_json"]) if customized else None
-        row.update(tags=named_stock_tags(effective_stock_tags(custom, default.get("tags", []), exclusions.get(row["code"], []), merge_defaults), aliases),
-                   source_tags=named_stock_tags(default.get("tags", []), aliases), tags_source=default.get("source"),
-                   tags_as_of=default.get("fetched_at"),
-                   tags_customized=customized, tags_revision=override["revision"] if override else 0)
-    notes = {r["code"]: r["content"] for r in conn.execute(
-        "SELECT code,content FROM stock_notes WHERE code IN (" + ",".join("?" for _ in codes) + ")", codes)}
-    for row in rows:
-        row["note"] = notes.get(row["code"], "")
-    return rows
+        row["tags"] = named_stock_tags(effective_stock_tags(custom, default.get("tags", []), exclusions.get(row["code"], []), merge_defaults), aliases)
+        if details:
+            row.update(source_tags=named_stock_tags(default.get("tags", []), aliases), tags_source=default.get("source"),
+                       tags_as_of=default.get("fetched_at"),
+                       tags_customized=customized, tags_revision=override["revision"] if override else 0)
 
 
 class TagConflictError(ValueError):
@@ -814,11 +839,17 @@ def save_day(conn, day, records, source, status="ok", note="", raw_path=None):
     return True
 
 
+def archive_dates(conn, settings):
+    return [r[0] for r in conn.execute(
+        "SELECT date FROM days WHERE status='ok' AND date BETWEEN ? AND ? ORDER BY date",
+        (settings["range_start"], settings["range_end"]))]
+
+
 def meta(conn):
     settings = get_settings(conn)
     settings.pop("site_links", None)  # Link configuration has its own public, filtered response.
     start, end = settings["range_start"], settings["range_end"]
-    dates = [r[0] for r in conn.execute("SELECT date FROM days WHERE status='ok' AND date BETWEEN ? AND ? ORDER BY date", (start, end))]
+    dates = archive_dates(conn, settings)
     counts = conn.execute("SELECT COUNT(*) records, COUNT(DISTINCT code) stocks FROM events WHERE date BETWEEN ? AND ?", (start, end)).fetchone()
     attempts = Counter(r["status"] for r in conn.execute("SELECT status FROM days WHERE date BETWEEN ? AND ?", (start, end)))
     last = conn.execute("SELECT MAX(fetched_at) FROM days").fetchone()[0]
@@ -836,11 +867,19 @@ def meta(conn):
             "latest_limit_ups": latest_limit_ups}
 
 
+@lru_cache(maxsize=20000)
 def is_st_name(name):
     return bool(re.match(r"^\*?ST", re.sub(r"\s+", "", name).upper()))
 
 
 def date_view(conn, day, min_boards=1, market="all", query="", exclude_st=False, boards=None, exclude_gem=False, *, snapshot=None):
+    if boards is not None and (isinstance(boards, bool) or not isinstance(boards, int) or not 1 <= boards <= 100):
+        raise ValueError("连板数应为 1 至 100 的整数")
+    result = date_pool(conn, day, market, query, exclude_st, exclude_gem, snapshot=snapshot)
+    return filter_date_boards(result, min_boards, boards)
+
+
+def date_pool(conn, day, market="all", query="", exclude_st=False, exclude_gem=False, *, snapshot=None, include_sector=True):
     settings = get_settings(conn)
     market = {"sh": "沪市主板", "sz": "深市主板", "gem": "创业板", "star": "科创板", "bj": "北交所"}.get(market, market)
     coverage = conn.execute("SELECT * FROM days WHERE date=?", (day,)).fetchone()
@@ -857,6 +896,23 @@ def date_view(conn, day, min_boards=1, market="all", query="", exclude_st=False,
             and (not exclude_gem or market_for(r["code"]) != "创业板")]
     board_counts = Counter(r["boards"] for r in rows)
     available_total = len(rows)
+    # Similarities use first boards independently of the detail list's board-height filter.
+    first_board_codes = [r["code"] for r in rows if r["boards"] == 1]
+    first_board_total = len(first_board_codes)
+    similarity = {"current_total": first_board_total, "compared_days": conn.execute(
+        "SELECT COUNT(*) FROM days WHERE status='ok' AND date BETWEEN ? AND ? AND date<?",
+        (settings["range_start"], settings["range_end"], day)).fetchone()[0], "match": None}
+    if first_board_codes:
+        conn.create_function("is_st_name", 1, is_st_name, deterministic=True)
+        match = conn.execute(
+            "SELECT e.date,COUNT(*) common_count FROM events e JOIN days d ON d.date=e.date "
+            "WHERE d.status='ok' AND e.boards=1 AND e.date BETWEEN ? AND ? AND e.date<? "
+            "AND e.code IN (" + ",".join("?" for _ in first_board_codes) + ") "
+            "AND (?=0 OR is_st_name(e.name)=0) "
+            "GROUP BY e.date ORDER BY common_count DESC,e.date DESC LIMIT 1",
+            (settings["range_start"], settings["range_end"], day, *first_board_codes, int(exclude_st))).fetchone()
+        if match:
+            similarity["match"] = {**dict(match), "similarity_pct": round(match["common_count"] / first_board_total * 100, 1)}
     # Keep the full day's tag cohorts when the visible rows select one height.
     tag_board_counts = {}
     from tag_management import hierarchy
@@ -867,16 +923,63 @@ def date_view(conn, day, min_boards=1, market="all", query="", exclude_st=False,
             seen.add(name.casefold())
             name = parents[name.casefold()]
         return name
+    sector_counts = Counter()
+    tagged_stocks = 0
     for row in rows:
+        if row["boards"] == 1:
+            sectors = {root_tag(tag).casefold() for tag in row["tags"]}
+            sector_counts.update(sectors)
+            tagged_stocks += bool(sectors)
         for tag in dict.fromkeys([*row["tags"], *(root_tag(tag) for tag in row["tags"])]):
             counts = tag_board_counts.setdefault(tag, {})
             height = str(row["boards"])
             counts[height] = counts.get(height, 0) + 1
-    if boards is not None and (isinstance(boards, bool) or not isinstance(boards, int) or not 1 <= boards <= 100):
-        raise ValueError("连板数应为 1 至 100 的整数")
-    rows = [r for r in rows if r["boards"] >= min_boards and (boards is None or r["boards"] == boards)]
-    suspended = [r for r in suspended_leaders(conn, day) if r["boards"] >= min_boards
-                 and (boards is None or r["boards"] == boards) and (market == "all" or r["market"] == market)
+    sector_similarity = {"current_total": len(sector_counts), "tagged_stocks": tagged_stocks,
+                         "pool_total": first_board_total, "historical_days": similarity["compared_days"],
+                         "compared_days": 0, "match": None}
+    if include_sector and sector_counts:
+        history = [dict(r) for r in conn.execute(
+            "SELECT e.date,e.code,e.name,e.market,e.industry FROM events e JOIN days d ON d.date=e.date "
+            "WHERE d.status='ok' AND e.boards=1 AND e.date BETWEEN ? AND ? AND e.date<?",
+            (settings["range_start"], settings["range_end"], day))
+            if (market == "all" or r["market"] == market)
+            and (not query or query.casefold() in (r["code"] + r["name"]).casefold())
+            and (not exclude_st or not is_st_name(r["name"]))
+            and (not exclude_gem or market_for(r["code"]) != "创业板")]
+        # Reuse the page's effective tags once per stock profile. Industry-based
+        # defaults retain each observation's source industry when no current
+        # profile overrides it; concept defaults are independent of industry.
+        concept_defaults = settings.get("default_tag_mode") == "concept_intersection"
+        profile_groups = {}
+        for record in history:
+            key = None if concept_defaults else record["industry"]
+            profile_groups.setdefault(key, {}).setdefault(record["code"], {"code": record["code"], "industry": record["industry"]})
+        sector_profiles = {}
+        for key, profiles in profile_groups.items():
+            enrich_industries(conn, list(profiles.values()), as_of=day)
+            for code, profile in profiles.items():
+                sector_profiles[key, code] = {root_tag(tag).casefold() for tag in profile["tags"]}
+        historical_counts = {}
+        for record in history:
+            sectors = sector_profiles[None if concept_defaults else record["industry"], record["code"]]
+            if sectors:
+                historical_counts.setdefault(record["date"], Counter()).update(sectors)
+        sector_similarity["compared_days"] = len(historical_counts)
+        current_norm = math.sqrt(sum(count * count for count in sector_counts.values()))
+        best_rank = (0, "")
+        for historical_day, counts in historical_counts.items():
+            dot = sum(count * counts.get(tag, 0) for tag, count in sector_counts.items())
+            if not dot:
+                continue
+            score = min(1.0, dot / (current_norm * math.sqrt(sum(count * count for count in counts.values()))))
+            # Resolve numerical equality before the date tie-break, while keeping
+            # ranking much more precise than the displayed one-decimal percent.
+            rank = (round(score, 12), historical_day)
+            if rank > best_rank:
+                best_rank = rank
+                sector_similarity["match"] = {"date": historical_day,
+                    "common_count": len(sector_counts.keys() & counts.keys()), "similarity_pct": round(score * 100, 1)}
+    suspended = [r for r in suspended_leaders(conn, day) if (market == "all" or r["market"] == market)
                  and (not query or query.casefold() in (r["code"] + r["name"]).casefold())
                  and (not exclude_st or not is_st_name(r["name"]))
                  and (not exclude_gem or market_for(r["code"]) != "创业板")]
@@ -885,7 +988,6 @@ def date_view(conn, day, min_boards=1, market="all", query="", exclude_st=False,
         row["blacklisted"] = row["code"] in blacklist_codes
         row["initials"] = stock_initials(row["name"])
     suspension_day = conn.execute("SELECT * FROM suspension_days WHERE date=?", (day,)).fetchone()
-    groups = Counter(r["boards"] for r in rows)
     note = settings["scope_note"]
     if not coverage:
         note = "该日期尚未收录。休市、数据缺失或接口不支持历史日期均可能导致无记录，不能据此判断没有涨停。"
@@ -896,15 +998,63 @@ def date_view(conn, day, min_boards=1, market="all", query="", exclude_st=False,
     return {"date": day, "coverage_note": note, "data_status": coverage["status"] if coverage else "missing",
             "provisional": bool(snapshot), "fetched_at": snapshot["fetched_at"] if snapshot else coverage["fetched_at"] if coverage else None,
             "source": coverage["source"] if coverage else None,
-            "rows": rows, "selected_boards": boards, "available_total": available_total,
+            "available_total": available_total,
+            "historical_similarity": similarity,
+            "sector_similarity": sector_similarity if include_sector else None,
+            "leader_pool": rows,
             "tag_board_counts": tag_board_counts,
             "suspended_rows": suspended,
             "suspension_status": suspension_day["status"] if suspension_day else "unknown",
+            "board_counts": [{"boards": k, "count": v} for k, v in sorted(board_counts.items())]}
+
+
+def filter_date_boards(pool, minimum, boards):
+    rows = [r for r in pool["leader_pool"] if r["boards"] >= minimum and (boards is None or r["boards"] == boards)]
+    suspended = [r for r in pool["suspended_rows"] if r["boards"] >= minimum and (boards is None or r["boards"] == boards)]
+    groups = Counter(r["boards"] for r in rows)
+    return {**pool, "rows": rows, "selected_boards": boards, "suspended_rows": suspended,
             "trading_max_boards": max(groups, default=0),
-            "board_counts": [{"boards": k, "count": v} for k, v in sorted(board_counts.items())],
             "stats": {"total": len(rows), "consecutive": sum(r["boards"] >= 2 for r in rows),
                                       "max_boards": max([*groups, *(r["boards"] for r in suspended)], default=0), "first_boards": groups.get(1, 0)},
             "groups": [{"boards": k, "count": v} for k, v in sorted(groups.items(), reverse=True)]}
+
+
+def limit_down_view(conn, day, snapshot, *, exclude_st=False, exclude_gem=False):
+    rows = []
+    for record in snapshot["records"]:
+        market = record.get("market") or market_for(record["code"])
+        if (exclude_st and is_st_name(record["name"])) or (exclude_gem and market == "创业板"):
+            continue
+        rows.append({**record, "date": day, "market": market, "limit_down": True,
+                     "first_time": record.get("first_time"), "last_time": record.get("last_time"),
+                     "initials": stock_initials(record["name"])})
+    enrich_industries(conn, rows, as_of=day)
+    if rows:
+        codes = [row["code"] for row in rows]
+        known = {r[0] for r in conn.execute("SELECT code FROM stocks WHERE code IN (" + ",".join("?" for _ in codes) + ")", codes)}
+        blacklist = {r[0] for r in conn.execute("SELECT code FROM stock_blacklist")}
+        for row in rows:
+            row.update(archived=row["code"] in known, blacklisted=row["code"] in blacklist)
+    rows.sort(key=lambda row: (-(row["boards"] or 0), row["code"]))
+    heights = Counter(row["boards"] for row in rows)
+    unverified = heights.pop(None, 0)
+    board_counts = [{"boards": height, "count": count} for height, count in sorted(heights.items())]
+    groups = list(reversed(board_counts))
+    if unverified:
+        group = {"boards": None, "count": unverified}
+        board_counts.append(group)
+        groups.append(group)
+    status = snapshot["status"]
+    records_available = status in ("ok", "provisional", "closed") and snapshot.get("records_available", True)
+    count = len(rows) if records_available else None
+    return {"date": day, "data_status": status, "provisional": status == "provisional",
+            "coverage_note": snapshot["note"], "source": snapshot["source"],
+            "source_excludes_st": snapshot.get("source_excludes_st", False),
+            "market_count": snapshot.get("market_count"), "records_available": records_available,
+            "fetched_at": snapshot.get("fetched_at"), "stale": snapshot.get("stale", False), "rows": rows,
+            "board_counts": board_counts, "groups": groups, "unverified_boards": unverified,
+            "stats": {"total": count, "first_boards": heights[1],
+                      "max_boards": max(heights, default=None if unverified or count is None else 0)}}
 
 
 @lru_cache(maxsize=20000)
@@ -918,17 +1068,18 @@ def search_stocks(conn, query=""):
     initials = re.sub(r"\s+", "", query).upper()
     use_initials = bool(re.fullmatch(r"[A-Z]+", initials))
     conn.create_function("stock_initials", 1, stock_initials, deterministic=True)
-    # Match past source-provided names too, rather than only today's name.
+    # Match each distinct historical code/name pair once.
+    historical = "(SELECT DISTINCT code,name FROM events LIMIT -1)"
     pattern = "%" + query + "%"
     if use_initials:
         rows = conn.execute("SELECT s.code,s.name,s.market FROM stocks s WHERE s.code LIKE ? OR s.name LIKE ? "
-                            "OR stock_initials(s.name) LIKE ? OR EXISTS(SELECT 1 FROM events e WHERE e.code=s.code "
-                            "AND (e.name LIKE ? OR stock_initials(e.name) LIKE ?)) "
+                            f"OR stock_initials(s.name) LIKE ? OR s.code IN (SELECT e.code FROM {historical} e WHERE "
+                            "e.name LIKE ? OR stock_initials(e.name) LIKE ?) "
                             "ORDER BY CASE WHEN stock_initials(s.name)=? THEN 0 ELSE 1 END,s.last_seen DESC,s.code LIMIT 40",
                             (pattern, pattern, "%" + initials + "%", pattern, "%" + initials + "%", initials))
     else:
         rows = conn.execute("SELECT s.code,s.name,s.market FROM stocks s WHERE s.code LIKE ? OR s.name LIKE ? "
-                            "OR EXISTS(SELECT 1 FROM events e WHERE e.code=s.code AND e.name LIKE ?) "
+                            f"OR s.code IN (SELECT e.code FROM {historical} e WHERE e.name LIKE ?) "
                             "ORDER BY CASE WHEN s.code=? OR s.name=? THEN 0 ELSE 1 END,s.last_seen DESC,s.code LIMIT 40",
                             (pattern, pattern, pattern, query, query))
     return {"rows": [{**dict(r), "initials": stock_initials(r["name"])} for r in rows]}

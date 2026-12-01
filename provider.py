@@ -189,6 +189,7 @@ def normalize_pool(payload: dict, day: str) -> tuple[list[dict], str]:
             raise ProviderError("百分数换算结果超出有限数值范围")
         if turnover is not None and turnover < 0:
             raise ProviderError("turnover_ratio 不得为负数")
+        total_capital = _number(raw.get("total_capital"), "total_capital", optional=True)
         open_times = _number(raw.get("break_limit_up_times"), "break_limit_up_times", optional=True)
         if open_times is not None and (open_times < 0 or open_times != int(open_times) or open_times > 9223372036854775807):
             raise ProviderError("break_limit_up_times 必须为非负整数")
@@ -200,6 +201,7 @@ def normalize_pool(payload: dict, day: str) -> tuple[list[dict], str]:
                   "pct_change": pct_percent, "turnover": turnover_percent,
                   "first_time": first_time, "last_time": last_time,
                   "open_times": int(open_times) if open_times is not None else None,
+                  "total_market_cap": total_capital if total_capital is not None and total_capital > 0 else None,
                   "limit_up_reason": str(reason.get("stock_reason") or ""), "source": SOURCE}
         if code in normalized:
             if normalized[code] != record:

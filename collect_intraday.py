@@ -73,14 +73,13 @@ def fetch_stock(events, raw_dir):
 
 def collect(archive_path, dates, *, force=False, workers=3):
     dates = sorted(set(intraday.validate_day(day) for day in dates))
-    excluded_st = {r["code"] for r in intraday.catalog(archive_path) if db.is_st_name(r["name"])}
     with closing(db.connect(archive_path)) as archive:
         events = []
         for day in dates:
             status = archive.execute("SELECT status FROM days WHERE date=?", (day,)).fetchone()
             if not status or status["status"] != "ok":
                 raise ValueError(f"{day} 尚无通过校验的收盘涨停池，请先更新档案")
-            events.extend(dict(r) for r in archive.execute("SELECT * FROM events WHERE date=? ORDER BY code", (day,)) if not db.is_st_name(r["name"]) and r["code"] not in excluded_st)
+            events.extend(dict(r) for r in archive.execute("SELECT * FROM events WHERE date=? ORDER BY code", (day,)) if not db.is_st_name(r["name"]))
     raw_dir = Path(archive_path).resolve().parent / "intraday_raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
     with closing(intraday.connect(intraday.store_path(archive_path))) as conn:
@@ -120,9 +119,9 @@ def collect(archive_path, dates, *, force=False, workers=3):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="采集指定日期涨停池的近期分时数据，不改动涨停事实库")
-    parser.add_argument("--db", type=Path, default=db.DEFAULT_DB)
+    parser.add_argument("--db", type=Path)
     parser.add_argument("--dates", nargs="+", required=True)
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
-    report = collect(args.db, args.dates, force=args.force)
+    report = collect(args.db or db.local_db_path(), args.dates, force=args.force)
     raise SystemExit(1 if any(day["missing"] or day["partial"] for day in report["days"]) else 0)

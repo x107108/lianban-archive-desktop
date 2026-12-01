@@ -67,6 +67,11 @@ const cycleArticles=cycleHTML.split('data-cycle-start=');
 assert.equal((cycleArticles[1].match(/data-round-date=/g)||[]).length,8);
 assert.equal((cycleArticles[2].match(/data-round-date=/g)||[]).length,9);
 assert.ok(cycleHTML.includes("周期边界待确认") && cycleHTML.includes("已结束"));
+const currentCycle = {start:"2026-07-29",end:"2026-07-30",boards:2,ongoing:true,start_known:true};
+const currentCycleHTML = context.renderStockCycles({cycles:[currentCycle]});
+assert.doesNotMatch(currentCycleHTML, /cycle-status|仍在连板/);
+assert.match(currentCycleHTML, /data-cycle-day="2026-07-29"/);
+assert.match(context.renderStockCycles({cycles:[{...currentCycle,start_known:false}]}), /周期边界待确认/);
 assert.ok(cycleHTML.includes('aria-label="全部逐轮竞争记录" tabindex="0"'));
 assert.equal(JSON.stringify(cycleData),cycleDataBefore,"cycle grouping is presentation-only");
 assert.ok(context.renderStockCycles({cycles:[]}).includes("暂无连板周期"));
@@ -287,11 +292,10 @@ const dailyHTML = context.renderIndustryColumns(rows);
 assert.ok(dailyHTML.indexOf('data-card-code="000009"') < dailyHTML.indexOf('data-card-code="000001"'));
 assert.ok(dailyHTML.includes('class="industry-stock latest-limit-up"'));
 assert.ok(!context.renderStockCard(currentRows[8]).includes("latest-limit-up"));
-const retainedHTML = context.renderSuspendedLeaders([{ ...rows[0], boards: 10, suspended: true,
-  board_date: "2026-07-23", resume_date: "2026-07-31" }]);
-assert.ok(retainedHTML.includes('aria-label="停牌保留高度"'));
-assert.ok(retainedHTML.includes("未计入当日涨停家数"));
+const retainedHTML = context.renderStockCard({ ...rows[0], boards: 10, suspended: true,
+  board_date: "2026-07-23", resume_date: "2026-07-31" });
 assert.ok(retainedHTML.includes('aria-label="停牌信息"'));
+assert.match(retainedHTML, /停牌中<span class="suspension-boards">停牌前 10 板<\/span><\/div>/);
 assert.ok(retainedHTML.includes('末次涨停</dt><dd><time datetime="2026-07-23">2026.07.23</time>'));
 assert.ok(retainedHTML.includes('预计复牌</dt><dd><time datetime="2026-07-31">2026.07.31</time>'));
 console.log("Latest-day priority, unique peers, win/loss/common sorting in both directions, merged evidence and scrollable records: passed.");

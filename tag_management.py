@@ -99,10 +99,15 @@ def descendants(nodes, name):
         keys = expanded
 
 
-def _inventory(conn):
-    rows = [dict(row) for row in conn.execute("SELECT code,name,market FROM stocks ORDER BY code")]
+def _inventory(conn, *, profiles=True):
+    rows = [dict(row) for row in conn.execute("SELECT code,name,market FROM stocks ORDER BY code" if profiles else
+            "SELECT s.code,i.industry FROM stocks s LEFT JOIN stock_industries i USING(code) ORDER BY s.code")]
     for offset in range(0, len(rows), 500):
-        db.enrich_industries(conn, rows[offset:offset + 500])
+        batch = rows[offset:offset + 500]
+        if profiles:
+            db.enrich_industries(conn, batch)
+        else:
+            db.enrich_stock_tags(conn, batch, [row["code"] for row in batch], details=False)
     groups = {}
     for stock in rows:
         for name in stock["tags"]:
@@ -117,7 +122,7 @@ def _inventory(conn):
 
 
 def catalog(conn):
-    groups, revision = _inventory(conn)
+    groups, revision = _inventory(conn, profiles=False)
     nodes = hierarchy(conn)
     tags = sorted(({"name": group["name"], "count": len({r["code"] for key in descendants(nodes, group["name"]) for r in groups.get(key, {}).get("rows", [])})} for group in groups.values()),
                   key=lambda tag: (-tag["count"], tag["name"].casefold()))
@@ -193,7 +198,7 @@ def save_stock_tag_paths(conn, code, labels, revision, use_source=False, alias_r
         raise ValueError("恢复默认标签时不能同时新建子标签")
     with conn:
         conn.execute("BEGIN IMMEDIATE")
-        groups, _ = _inventory(conn)
+        groups, _ = _inventory(conn, profiles=False)
         nodes = {node["name"].casefold(): node for node in hierarchy(conn)}
         original = dict(nodes)
         selected = []

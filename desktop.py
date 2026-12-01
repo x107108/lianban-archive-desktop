@@ -1,4 +1,4 @@
-"""Launch the unchanged local application with per-copy lifecycle management."""
+"""Launch the shared application with per-copy lifecycle management."""
 from pathlib import Path
 import argparse
 import hashlib
@@ -20,27 +20,22 @@ PROJECT_KEY = hashlib.sha256(str(ROOT).casefold().encode('utf-8')).hexdigest()
 
 def serve(port, no_updates=False):
     import app
+    import abnormal_daily
     import published_tags
-    published_tags.apply(ROOT/'data/archive.sqlite3')
-    published_tags.initialize_catalog(ROOT/'data/archive.sqlite3')
     import shareholder_seed
-    shareholder_seed.apply(ROOT/'data/archive.sqlite3')
     import suspension_seed
-    suspension_seed.apply(ROOT/'data/archive.sqlite3')
     import seven_seed
-    seven_seed.apply(ROOT/'data/archive.sqlite3')
     session_file = ROOT/'data/desktop-session.json'
     session = {'pid': os.getpid(), 'port': port, 'project_key': PROJECT_KEY,
                'instance_id': secrets.token_hex(16), 'token': secrets.token_hex(32), 'state': 'starting'}
     session_file.write_text(json.dumps(session), encoding='utf-8')
-    original_handler = app.Handler
     version = json.loads((ROOT/'VERSION.json').read_text(encoding='utf-8'))['version']
     notices = NoticeService(version, ROOT/'data/update-notice-cache.json')
     notices.refresh()
     announcements = AnnouncementService(ROOT/"data/shared-announcements.json")
     announcements.refresh()
 
-    class DesktopHandler(original_handler):
+    class DesktopHandler(app.LocalHandler):
         def send_head(self):
             path = urlsplit(self.path).path
             if path in ('/', '/index.html', '/updates.js', '/updates.css', '/migration.js', '/migration.css'):
@@ -94,7 +89,10 @@ def serve(port, no_updates=False):
                     data = personal_data.validate(json.loads(self.rfile.read(length)))
                     if self.path.endswith('/preview'):
                         return self.reply(personal_data.summary(data))
-                    return self.reply(personal_data.import_data(ROOT/'data/archive.sqlite3', data))
+                    with self.server.data_request() as allowed:
+                        if not allowed:
+                            return self.reply({'error': '正在切换数据目录，请稍后重试。'}, 503)
+                        return self.reply(personal_data.import_data(self.server.db_path, data))
                 except (ValueError, TypeError, KeyError, OverflowError) as exc:
                     return self.reply({'error': str(exc) or '迁移文件格式无效。'}, 400)
             if urlsplit(self.path).path == '/__desktop__/shutdown':
@@ -106,12 +104,23 @@ def serve(port, no_updates=False):
                 return
             return super().do_POST()
 
-    app.Handler = DesktopHandler
+    class DesktopServer(app.LocalServer):
+        request_handler = DesktopHandler
+
+        def initialize_storage(self, path):
+            published_tags.apply(path)
+            published_tags.initialize_catalog(path)
+            shareholder_seed.apply(path)
+            suspension_seed.apply(path)
+            seven_seed.apply(path)
+            return super().initialize_storage(path)
+
     class OfflineRefresher:
         def __init__(self, *args, **kwargs): pass
         def maybe_refresh(self, *args, **kwargs): pass
         def start(self): pass
         def stop(self): pass
+        def wait(self): pass
         def maybe_refresh_cycles(self, *args): return False
         cycles_updating = False
     # Published labels remain the default; provider refreshes cannot replace them.
@@ -124,12 +133,14 @@ def serve(port, no_updates=False):
         app.live_pool.Refresher = OfflineRefresher
         app.shareholders.Refresher = OfflineRefresher
         app.control_owners.Refresher = OfflineRefresher
+        app.seal_monitor.Refresher = OfflineRefresher
+        abnormal_daily.Refresher = OfflineRefresher
         app.convertible_bonds.refresh = lambda *args, **kwargs: None
-    sys.argv = [str(ROOT/'app.py'), '--port', str(port), '--db', str(ROOT/'data/archive.sqlite3')]
+    server = DesktopServer(port, app.db.local_db_path(), app.db.STORAGE_CONFIG)
     session['state'] = 'running'
     session_file.write_text(json.dumps(session), encoding='utf-8')
     try:
-        app.main()
+        app.run_server(server)
     finally:
         session['state'] = 'stopped'
         session_file.write_text(json.dumps(session), encoding='utf-8')

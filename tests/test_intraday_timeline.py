@@ -120,6 +120,18 @@ class TimelineTests(unittest.TestCase):
                     finally:
                         client.close()
                 collect.assert_called_once_with(server.db_path, "2026-10-23", force=False)
+            server.read_only = False
+            with patch.object(timeline, "collect_seal_times", side_effect=ValueError("source unavailable")), \
+                    patch.object(app.market_values, "collect_free_float_shares", return_value={"count": 3}) as shares:
+                client = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+                try:
+                    client.request("POST", "/api/intraday/timeline/times", json.dumps({"date": "2026-10-23", "details": True}), {"Content-Type": "application/json"})
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(json.loads(response.read())["free_float"]["count"], 3)
+                    shares.assert_called_once()
+                finally:
+                    client.close()
         finally:
             server.shutdown()
             server.server_close()
@@ -378,8 +390,10 @@ class TimelineTests(unittest.TestCase):
         for query in ("window=-1", "window=99", "multiple=nan", "multiple=9", "multiple=101", "exclude_gem=yes"):
             with self.assertRaises(ValueError):
                 app.read_api(SimpleNamespace(db_path=path), "/api/intraday/timeline?date=2026-10-23&" + query)
-        intraday_sources.save_catalog(path, [{"code": "000001", "name": "ST当前股"}], 1)
-        self.assertEqual(timeline.timeline(path, "2026-10-23")["coverage"]["total"], 0)
+        intraday_sources.save_catalog(path, [{"code": "000001", "name": "ST目录旧名"},
+                                             {"code": "600001", "name": "目录普通股"}], 2)
+        dated = timeline.timeline(path, "2026-10-23")
+        self.assertEqual([(row["code"], row["name"]) for row in dated["pool"]], [("000001", "测试股")])
 
 
 if __name__ == "__main__":

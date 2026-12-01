@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 import json
 import math
+from pathlib import Path
 import re
 import sqlite3
 from statistics import median
@@ -11,6 +12,7 @@ from statistics import median
 import database as db
 import intraday
 import live_pool
+import market_values
 
 SEAL_KINDS = ("seal", "relock", "last_seal")
 
@@ -22,11 +24,11 @@ def cached_seal_times(archive_path, day):
     with closing(sqlite3.connect(path)) as conn:
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='seal_times'").fetchone():
             return None
-        row = conn.execute("SELECT stocks_json,source,fetched_at FROM seal_times WHERE date=?", (day,)).fetchone()
-    return {"stocks": json.loads(row[0]), "source": row[1], "fetched_at": row[2]} if row else None
+        row = conn.execute("SELECT stocks_json,source,fetched_at,raw_path FROM seal_times WHERE date=?", (day,)).fetchone()
+    return {"stocks": json.loads(row[0]), "source": row[1], "fetched_at": row[2], "raw_path": row[3]} if row else None
 
 
-def collect_seal_times(archive_path, day, *, force=False):
+def collect_seal_times(archive_path, day, *, force=False, details=False):
     """Supplement source clocks for confirmed and provisional pools."""
     intraday.validate_day(day)
     now = datetime.now(db.TZ)
@@ -35,11 +37,17 @@ def collect_seal_times(archive_path, day, *, force=False):
         if not conn.execute("SELECT 1 FROM days WHERE date=? AND status='ok'", (day,)).fetchone() and not live_pool.snapshot(conn, day):
             raise ValueError("该日尚无已确认或盘中暂定的涨停池")
     cached = cached_seal_times(archive_path, day)
-    if cached and not force and (not today or now - datetime.fromisoformat(cached["fetched_at"]) < timedelta(seconds=55)):
+    fresh = cached and not force and (not today or now - datetime.fromisoformat(cached["fetched_at"]) < timedelta(seconds=55))
+    needs_details = details and cached and any("total_market_cap" not in row for row in cached["stocks"].values())
+    if fresh and not needs_details:
         return {"date": day, "count": len(cached["stocks"]), "cached": True}
     import provider
     raw_dir = intraday.store_path(archive_path).parent / "raw"
-    if today:
+    raw_path = raw_dir / Path(cached["raw_path"]).name if cached and cached["raw_path"] else None
+    if fresh and needs_details and raw_path and raw_path.is_file():
+        records, note = provider.normalize_pool(json.loads(raw_path.read_text(encoding="utf-8")), day)
+        result = provider.DayResult(day, records, "ok" if records else "empty", note, str(raw_path), cached["source"])
+    elif today:
         response = provider._get(provider.POOL_URL, {"pool_name": "limit_up"}, attempts=1)
         raw_path = provider._save_raw(f"xgb_clocks_{day}", response, raw_dir)
         records, note = provider.normalize_pool(response.json(), day)
@@ -51,7 +59,7 @@ def collect_seal_times(archive_path, day, *, force=False):
     stocks = dict(cached["stocks"]) if cached else {}
     for row in result.records:
         previous = stocks.get(row["code"])
-        clocks = {key: row.get(key) for key in ("close", "first_time", "last_time")}
+        clocks = {key: row.get(key) for key in ("close", "first_time", "last_time", "open_times", "total_market_cap")}
         if previous and previous["close"] == clocks["close"]:
             for field in ("first_time", "last_time"):
                 clocks[field] = clocks[field] or previous.get(field)
@@ -60,6 +68,56 @@ def collect_seal_times(archive_path, day, *, force=False):
         conn.execute("INSERT INTO seal_times VALUES (?,?,?,?,?) ON CONFLICT(date) DO UPDATE SET stocks_json=excluded.stocks_json,source=excluded.source,fetched_at=excluded.fetched_at,raw_path=excluded.raw_path",
                      (day, json.dumps(stocks), result.source, db.now_iso(), result.raw_path))
     return {"date": day, "count": len(stocks), "cached": False}
+
+
+def date_leaders(archive_path, day, pool, *, previous=None):
+    """Rank first boards and consecutive boards using the same dated sources."""
+    cached = cached_seal_times(archive_path, day)
+    free_float = market_values.cached_free_float_shares(archive_path, day, previous) if pool else {"stocks": {}, "exact_date": True}
+    first = rank_date_leaders([stock for stock in pool if stock["boards"] == 1], cached, free_float)
+    consecutive = rank_date_leaders([stock for stock in pool if stock["boards"] >= 2], cached, free_float)
+    return {**first, "consecutive": consecutive, "needs_collection": first["needs_collection"] or consecutive["needs_collection"]}
+
+
+def rank_date_leaders(pool, cached, free_float):
+    morning, afternoon, micro = [], [], []
+    missing_times = missing_caps = 0
+    retry_free_float = free_float.get("retry_due", not free_float["exact_date"])
+    needs_collection = bool(pool) and cached is None
+    for stock in pool:
+        row = dict(stock)
+        supplement = cached["stocks"].get(row["code"]) if cached else None
+        if supplement and row.get("close") and supplement.get("close") and cents(row["close"]) == cents(supplement["close"]):
+            for field in ("first_time", "last_time", "open_times", "total_market_cap"):
+                if row.get(field) is None:
+                    row[field] = supplement.get(field)
+        else:
+            needs_collection = True
+        second = clock_seconds(row.get("first_time"))
+        item = dict(row)
+        shares = free_float["stocks"].get(row["code"])
+        value = row["close"] * shares["shares_10k"] * 10000 if row.get("close") and shares else None
+        if market_values.positive_number(value) and (row.get("total_market_cap") is None or value <= row["total_market_cap"] * 1.0001):
+            micro.append({**item, "free_float_market_cap": value, "free_float_date": shares["date"],
+                          "free_float_basis": shares.get("basis", "snapshot"), "free_float_announced_date": shares.get("announced_date")})
+        else:
+            missing_caps += 1
+        if second is None or not (33900 <= second <= 41400 or 46800 <= second <= 54000):
+            missing_times += 1
+            continue
+        if 34200 <= second <= 41400:
+            morning.append(item)
+        if second >= 46800:
+            afternoon.append(item)
+    for rows in (morning, afternoon):
+        rows.sort(key=lambda row: (clock_seconds(row["first_time"]), row["code"]))
+    micro.sort(key=lambda row: (row["free_float_market_cap"], clock_seconds(row["first_time"]) if clock_seconds(row["first_time"]) is not None else 86400, row["code"]))
+    return {"morning": {"rows": morning[:3], "missing": missing_times},
+            "afternoon": {"rows": afternoon[:3], "missing": missing_times},
+            "micro": {"rows": micro[:3], "missing": missing_caps, "needs_collection": bool(missing_caps and retry_free_float),
+                      "retry_at": free_float.get("retry_at") if missing_caps else None,
+                      "note": free_float.get("note", "") if missing_caps else ""},
+            "needs_collection": bool(pool) and (needs_collection or bool(missing_caps and retry_free_float))}
 
 
 def enrich_seal_times(archive_path, day, pool):
@@ -273,7 +331,6 @@ def timeline(archive_path, day, window=2, multiple=10, *, exclude_gem=True, incl
     if not isinstance(exclude_gem, bool):
         raise ValueError("创业板屏蔽选项无效")
     multiple = float(multiple)
-    excluded = {r["code"] for r in intraday.catalog(archive_path) if db.is_st_name(r["name"])}
     with closing(db.connect(archive_path)) as conn:
         if day not in intraday.trading_dates(conn, include_live=include_live):
             raise ValueError("该日期不在项目已知交易日历中")
@@ -281,7 +338,7 @@ def timeline(archive_path, day, window=2, multiple=10, *, exclude_gem=True, incl
         records = snapshot["records"] if snapshot else conn.execute("SELECT date,code,name,boards,close,first_time,last_time,open_times FROM events WHERE date=? ORDER BY boards DESC,code", (day,))
         pool = [dict(r) for r in records
                 if (intraday.is_mainboard(r["code"]) or not exclude_gem and db.market_for(r["code"]) == "创业板")
-                and not db.is_st_name(r["name"]) and r["code"] not in excluded]
+                and not db.is_st_name(r["name"])]
         db.enrich_industries(conn, pool)
     time_coverage = enrich_seal_times(archive_path, day, pool)
     if snapshot:

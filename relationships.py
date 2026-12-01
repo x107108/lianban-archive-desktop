@@ -155,21 +155,20 @@ def stock_pair_comparison(conn, code, peer_code, start, end, settings, exclude_s
 def stock_relationships(conn, code, start, end, settings):
     # Both endpoints must be within the requested period. Later observations,
     # including today's stock names, must never affect historical results.
-    rows = [dict(row) for row in conn.execute(
+    target_days = [dict(row) for row in conn.execute(
         "SELECT e.date,e.code,e.name,e.market,e.boards FROM events e "
         "JOIN days d ON d.date=e.date AND d.status='ok' "
-        "WHERE e.date BETWEEN ? AND ? ORDER BY e.date,e.code", (start, end))]
-    by_date = defaultdict(dict)
-    target_days = []
-    for row in rows:
-        by_date[row["date"]][row["code"]] = row
-        if row["code"] == code:
-            target_days.append(row)
+        "WHERE e.code=? AND e.date BETWEEN ? AND ? ORDER BY e.date", (code, start, end))]
 
     coverage = {row["date"]: row["status"] for row in conn.execute(
         "SELECT date,status FROM days WHERE date BETWEEN ? AND ?", (start, end))}
     calendar = sorted(set(settings.get("calendar_dates", [])) | set(coverage))
     next_dates = {day: calendar[i + 1] for i, day in enumerate(calendar[:-1])}
+    needed = {row["date"] for row in target_days}
+    needed.update(next_dates[day] for day in tuple(needed) if coverage.get(next_dates.get(day)) == "ok")
+    by_date = {day: {row["code"]: row for row in conn.execute(
+        "SELECT code,name,market,boards FROM events WHERE date=? ORDER BY code", (day,))}
+        for day in needed}
     opponents, cooccurrences, rounds = {}, {}, []
 
     for target in target_days:

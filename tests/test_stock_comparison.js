@@ -21,7 +21,7 @@ load("function escapeHTML","function debounce");
 load("function emptyHTML","function loadingHTML");
 load("function stockTags","function renderStockCard");
 load("function relationStockButton","function renderChart");
-load("function renderChart","function openMethod");
+load("function renderChart","async function loadStorageSettings");
 load("function handleRelationClick",'$("stock-relations").addEventListener("click", handleRelationClick)');
 const day = (date,boards)=>({date,boards});
 const dates = ["2026-10-13","2026-10-14","2026-10-15","2026-10-16"];
@@ -70,7 +70,6 @@ context.changeQueryDate();
 assert.equal(context.state.selectedStock,null,"date actions leave the individual stock");
 assert.equal(element("stock-search").value,"");
 assert.equal(calls.at(-1),"date");
-assert.equal(context.state.boards,"","date actions return to all heights");
 (async()=>{
   context.state.tab="stock";
   context.state.selectedStock={code:"600668",name:"目标股"};

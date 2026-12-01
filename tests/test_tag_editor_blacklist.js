@@ -18,15 +18,15 @@ const element = id => {
 const context = vm.createContext({
   URLSearchParams, clearTimeout, $: element, state: {tab: "date", requests: {}, meta: {capabilities: {edit_tags: true, edit_blacklist: true}},
     dateData: {rows: [{code:"600668",blacklisted:false},{code:"600802",blacklisted:false}],
-      suspended_rows: [{code:"600668",blacklisted:false}]},
+      suspended_rows: [{code:"600668",blacklisted:false}], daily_leaders: {morning: {rows: [{code:"600668",blacklisted:false}]}, tail: {rows: [{code:"600668",blacklisted:false}]}}},
     stockData: {stock: {code:"600668",blacklisted:false}}, selectedStock: {code:"600668",blacklisted:false}},
   renderDate: () => { dateRenders++; board.scrollLeft = 0; }, updateIndustryNavigation() {},
   request: async (url, channel, options) => {
-    calls.push({url, body: options ? JSON.parse(options.body) : null});
+    calls.push({url, body: options?.method === "POST" ? JSON.parse(options.body) : null});
     if (pending) await pending;
     if (fail) throw new Error("测试保存失败");
     if (url === "/api/tags") return {tags:[{name:"水泥",count:10}],revision:"catalog"};
-    if (!options) return {code:"600668", name:"尖峰集团", tags:["水泥"],revision:2,blacklisted:stored};
+    if (options?.method !== "POST") return {code:"600668", name:"尖峰集团", tags:["水泥"],revision:2,blacklisted:stored};
     stored = JSON.parse(options.body).action === "add";
     return {rows:stored ? [{code:"600668"}] : [],total:stored ? 1 : 0};
   }, loadStock() {}, loadDate() {}
@@ -60,6 +60,8 @@ context.loadEditorNotes = async () => {};
   assert.equal(context.state.dateData.rows[0].blacklisted, true);
   assert.equal(context.state.dateData.rows[1].blacklisted, false);
   assert.equal(context.state.dateData.suspended_rows[0].blacklisted, true);
+  assert.equal(context.state.dateData.daily_leaders.morning.rows[0].blacklisted, true);
+  assert.equal(context.state.dateData.daily_leaders.tail.rows[0].blacklisted, true);
   assert.equal(context.state.stockData.stock.blacklisted, true);
   assert.equal(dateRenders, 1);
   assert.equal(board.scrollLeft, 340, "matrix scroll stays in place");

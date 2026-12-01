@@ -1,0 +1,230 @@
+.abnormal-view {
+  --abnormal-gutter: 20px;
+  overflow: hidden;
+}
+
+.abnormal-header, .abnormal-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+  padding: 16px var(--abnormal-gutter);
+}
+
+.abnormal-header {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+}
+
+.abnormal-toolbar {
+  column-gap: 10px;
+}
+
+.abnormal-tabs, .abnormal-date-controls, .abnormal-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.abnormal-tabs {
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+
+.abnormal-tabs button {
+  padding: 7px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.abnormal-tabs button[aria-selected="true"] {
+  background: var(--red-soft);
+  color: var(--red-dark);
+  font-weight: 650;
+}
+
+.abnormal-date-controls input, .abnormal-search input {
+  min-width: 0;
+  min-height: 35px;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+}
+
+.abnormal-search input {
+  width: min(205px, 47vw);
+}
+
+.abnormal-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.abnormal-note {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.abnormal-note, .abnormal-error {
+  margin: 0;
+  padding: 11px var(--abnormal-gutter);
+}
+
+.abnormal-view [role="tabpanel"] > .abnormal-note:first-child {
+  padding-block-start: 0;
+}
+
+.abnormal-error:not([hidden]) ~ [role="tabpanel"] > .abnormal-note:first-child {
+  padding-block-start: 11px;
+}
+
+.abnormal-error {
+  color: var(--red-dark);
+  background: var(--red-soft);
+}
+
+.abnormal-table-scroll {
+  container-type: inline-size;
+  overflow: auto;
+}
+
+.abnormal-table {
+  --abnormal-table-min: 670px;
+  width: 100%;
+  min-width: var(--abnormal-table-min);
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.abnormal-metrics-table {
+  --abnormal-table-min: 760px;
+}
+
+#abnormal-watch .abnormal-table {
+  --abnormal-table-min: 360px;
+}
+
+.abnormal-table th, .abnormal-table td {
+  padding: 11px var(--abnormal-cell-gutter, 14px);
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.abnormal-table :is(th, td):first-child {
+  padding-inline-start: var(--abnormal-gutter);
+}
+
+.abnormal-table :is(th, td):last-child {
+  padding-inline-end: var(--abnormal-gutter);
+}
+
+.abnormal-table th {
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.abnormal-table strong {
+  font-weight: 650;
+}
+
+.abnormal-table small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.abnormal-table .abnormal-security {
+  min-width: 135px;
+}
+
+.abnormal-table .abnormal-positive {
+  color: var(--red-dark);
+}
+
+.abnormal-table .abnormal-negative {
+  color: #237653;
+}
+
+.abnormal-table .abnormal-flag {
+  display: inline-block;
+  margin-inline-start: 6px;
+  padding: 0 5px;
+  border: 1px solid #dce5f2;
+  border-radius: 4px;
+  background: #eef3fa;
+  color: var(--blue);
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1.5;
+  vertical-align: 1px;
+  white-space: nowrap;
+}
+
+.abnormal-table a {
+  color: var(--blue);
+  text-underline-offset: 3px;
+}
+
+.abnormal-table td.abnormal-empty {
+  padding-block: 30px;
+  padding-inline-start: var(--abnormal-gutter);
+  /* Keep the message in the visible width of the scrolling table. */
+  padding-inline-end: max(var(--abnormal-gutter), calc(var(--abnormal-table-min) - 100cqi + var(--abnormal-gutter)));
+  color: var(--muted);
+  white-space: normal;
+}
+
+.abnormal-more:has(button:not([hidden])) {
+  display: flex;
+  justify-content: center;
+  padding: 12px var(--abnormal-gutter) 0;
+}
+
+@media (max-width: 600px) {
+  .abnormal-view {
+    --abnormal-gutter: 12px;
+  }
+
+  .abnormal-tabs {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+
+  .abnormal-tabs button {
+    padding-inline: 6px;
+    font-size: 12px;
+  }
+
+  #abnormal-watch .abnormal-table {
+    --abnormal-cell-gutter: 8px;
+  }
+
+  #abnormal-watch .abnormal-security {
+    min-width: 90px;
+  }
+}
+
+@media (max-width: 359px) {
+  .abnormal-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .abnormal-tabs button {
+    text-align: start;
+  }
+}

@@ -22,7 +22,7 @@ assert.ok(["唯一甲", "唯一乙", "独有丙"].every(label => !columns.some(c
 assert.equal(occurrences(cell(full, 1, "独苗"), "000005"), 1, "untagged stocks retain their existing solitary fallback");
 for (const code of ["000002", "000004"]) assert.equal(occurrences(cell(full, 1, "独苗"), code), 0,
   "a stock with any shared label must not also appear in solitary because of its private labels");
-assert.equal(occurrences(cell(full, 6, "独苗"), "000006"), 0, "independent consecutive-board stocks never enter solitary");
+assert.equal(occurrences(cell(full, 6, "独苗"), "000006"), 0, "tagged consecutive-board stocks keep their own concept");
 assert.equal(occurrences(cell(full, 6, "唯高甲"), "000006"), 1, "an independent leader keeps its own concept column");
 assert.equal(columns[0], "唯高甲", "the independent highest leader uses normal height-first ordering");
 assert.equal(occurrences(full, "000001"), 1, "existing cross-height prioritization still suppresses a leader's unused private tags");
@@ -56,13 +56,15 @@ for (const boards of [2, 3, 5]) {
   assert.deepEqual(headers(consecutive), ["照明"], `${boards}-board singleton keeps its own concept even without any leaders or followers`);
   assert.equal(occurrences(consecutive, "600261"), 1);
 }
-const untagged = context.renderIndustryColumns([stock("000030", 2, []), stock("000031", 3, [])]);
-assert.ok(!headers(untagged).includes("独苗"), "untagged consecutive-board stocks also cannot enter solitary");
-for (const code of ["000030", "000031"]) {
+const untaggedRows = [stock("000030", 2, []), stock("000031", 3, []), stock("000032", 2, [])];
+context.state.meta.capabilities = {manage_tags: true};
+const untagged = context.renderIndustryColumns(untaggedRows);
+assert.deepEqual(headers(untagged), ["独苗", "独苗"], "each board height uses a single solitary module");
+for (const {code, boards} of untaggedRows) {
   assert.equal(occurrences(untagged, code), 1);
-  assert.ok(headers(untagged).includes(`暂无标签 · 样本${code}`), "untagged leaders have separate stock-named columns");
+  assert.equal(occurrences(cell(untagged, boards, "独苗"), code), 1, "untagged stocks stay at their own board height");
 }
-assert.ok(!untagged.includes('data-add-sector-tag='), "stock-named fallback columns are not real concepts");
+assert.ok(!untagged.includes('data-add-sector-tag='), "solitary remains an automatic grouping");
 assert.deepEqual(headers(context.renderIndustryColumns([stock("000012", 1, [])])), ["独苗"], "the old unclassified category is renamed");
 const newlyShared = [stock("600980", 1, ["3D打印", "稀土永磁"]), stock("600981", 1, ["3D打印"])];
 const regrouped = headers(context.renderIndustryColumns(newlyShared));

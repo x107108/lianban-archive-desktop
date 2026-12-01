@@ -16,14 +16,20 @@ const element = id => {
 };
 const context = vm.createContext({
   URLSearchParams, $: element, icons: {search: "", calendar: ""},
-  state: {tab: "stock", selectedStock: {code: "002642", name: "荣联科技"}, boards: "3", excludeST: true,
+  state: {tab: "stock", selectedStock: {code: "002642", name: "荣联科技"}, excludeST: true, excludeGEM: false,
     relationExcludeST: true, meta: {latest_date: "2026-11-23", query_dates: ["2026-07-27", "2026-07-28", "2026-07-29"],
       tag_hierarchy: [{name: "光伏", parent: "新能源"}]}, requests: {}},
   renderCompetitionRounds: () => "",
-  request: (url, channel) => new Promise((resolve, reject) => requests.push({url, channel, resolve, reject})),
+  request: (url, channel) => new Promise((resolve, reject) => {
+    context.state.requests[channel]?.abort();
+    const controller = {aborts: 0, abort() { this.aborts++; }};
+    context.state.requests[channel] = controller;
+    requests.push({url, channel, controller, resolve, reject});
+  }),
 });
 const load = (from, to) => vm.runInContext(source.slice(source.indexOf(from), source.indexOf(to)), context);
 load("function escapeHTML", "function debounce");
+load("function updateURL", "function setView");
 load("function emptyHTML", "async function request");
 load("function stockTags", "function renderTagEditor");
 load("function renderStockCycles", "function containRelationWheel");
@@ -48,9 +54,10 @@ const result = element("cycle-day-results"), date = element("cycle-day-date");
   assert.equal(element("cycle-day-dialog").open, true);
   assert.equal(date.value, "2026-07-28", "defaults to the first-board day, not the parent query day or cycle end");
   assert.ok(element("cycle-day-context").textContent.includes("默认首板日：2026.07.28"));
+  assert.equal(element("cycle-day-filters").hidden, true, "the stock cycle keeps its existing dialog controls");
   assert.equal(result.attributes["aria-busy"], "true");
   assert.ok(result.innerHTML.includes("正在加载"));
-  assert.equal(requests[0].url, "/api/date?date=2026-07-28", "the full ladder does not inherit ST, height or relationship filters");
+  assert.equal(requests[0].url, "/api/date?date=2026-07-28&sector=0", "the full ladder only needs the day's stocks");
   assert.equal(requests[0].channel, "cycle-day");
   requests[0].resolve({rows, data_status: "ok", suspended_rows: [row("999999", 8, "09:25:00")]});
   await pending;
@@ -63,7 +70,7 @@ const result = element("cycle-day-results"), date = element("cycle-day-date");
   assert.ok(cards[0].includes("latest-limit-up blacklisted-stock") && cards[3].includes("latest-limit-up"), "today's limit-ups are distinguished, including blacklisted stocks");
   assert.ok(cards[0].includes('title="最新交易日 2026.11.23 涨停 · 2 板"') && cards[0].includes(">11.23 涨停</span>"), "the badge identifies today's date and board count rather than the historical day's height");
   assert.ok(!cards[1].includes("latest-limit-up") && !cards[1].includes("latest-limit-badge"), "ordinary historical stocks do not receive today's marker");
-  assert.ok(result.innerHTML.includes('href="?date=2026-07-28&amp;code=000001" target="_blank" rel="noopener noreferrer"'));
+  assert.match(result.innerHTML, /data-stock-detail-link href="\?date=2026-07-28&amp;code=000001" target="_blank" rel="noopener noreferrer"/);
   assert.ok(!result.innerHTML.includes("data-stock-code=") && !result.innerHTML.includes("data-edit-stock-"), "modal links bypass in-page navigation and cards are read-only");
   for (const text of ["测试&lt;&amp;股", "新能源 / 光伏", "黑名单", "stock-bond-badge", "江苏", ">YB</span>", rows[2].note]) {
     assert.ok(result.innerHTML.includes(text), `complete card metadata: ${text.slice(0, 25)}`);
@@ -71,7 +78,6 @@ const result = element("cycle-day-results"), date = element("cycle-day-date");
   assert.equal(JSON.stringify(rows), before, "sorting does not mutate stored records");
   assert.equal(context.state.tab, "stock");
   assert.deepEqual({...context.state.selectedStock}, target);
-  assert.equal(context.state.boards, "3");
   assert.equal(context.state.relationExcludeST, true, "opening the day does not change parent state");
 
   const old = context.loadCycleDay();
@@ -96,12 +102,10 @@ const result = element("cycle-day-results"), date = element("cycle-day-date");
   assert.equal(date.value, "2026-07-28");
   requests[6].resolve({rows}); await new Promise(resolve => setImmediate(resolve));
   assert.equal(result.scrollTop, 0, "date changes begin at the top of the ladder");
-  let aborted = 0;
-  context.state.requests["cycle-day"] = {abort() { aborted++; }};
   const closing = context.loadCycleDay();
   element("close-cycle-day").listeners.click();
   requests[7].resolve({rows: []}); await closing;
-  assert.equal(aborted, 1, "closing cancels pending work");
+  assert.equal(requests[7].controller.aborts, 1, "closing cancels pending work");
   assert.ok(!result.innerHTML.includes("当日暂无涨停记录"), "closed modal ignores a late response");
 
   context.state.relationships = null;
@@ -111,5 +115,47 @@ const result = element("cycle-day-results"), date = element("cycle-day-date");
   assert.ok(element("cycle-day-context").textContent.includes("首板日期未完整收录"));
   assert.equal(element("cycle-day-prev").disabled, true);
   requests[8].resolve({rows: []}); await new Promise(resolve => setImmediate(resolve));
-  console.log("Historical cycle day modal: full ladder, ordering, complete cards, new-tab links, date navigation and loading states passed.");
+
+  element("close-cycle-day").listeners.click();
+  const st = element("cycle-day-exclude-st"), gem = element("cycle-day-exclude-gem");
+  const defaultLoad = context.openCycleDayDialog("2026-07-28", true, "个股最相似日");
+  const defaultRequest = requests.at(-1);
+  assert.equal(element("cycle-day-filters").hidden, false);
+  assert.equal(st.checked, true);
+  assert.equal(gem.checked, true);
+  assert.equal(defaultRequest.url, "/api/date?date=2026-07-28&sector=0&exclude_st=1&exclude_gem=1");
+
+  st.checked = false;
+  st.listeners.change();
+  const stRequest = requests.at(-1);
+  assert.equal(stRequest.url, "/api/date?date=2026-07-28&sector=0&exclude_st=0&exclude_gem=1");
+  assert.equal(defaultRequest.controller.aborts, 1);
+  defaultRequest.resolve({rows, data_status: "ok"}); await defaultLoad;
+  assert.equal(result.attributes["aria-busy"], "true", "an earlier request for the same date cannot finish the current load");
+  assert.ok(result.innerHTML.includes("正在加载"));
+  const stRow = row("000010", 1, "09:40:00", {name: "ST样本"});
+  stRequest.resolve({rows: [stRow], data_status: "ok"}); await new Promise(resolve => setImmediate(resolve));
+  assert.ok(result.innerHTML.includes("ST样本"));
+
+  gem.checked = false;
+  gem.listeners.change();
+  const gemRequest = requests.at(-1);
+  assert.equal(gemRequest.url, "/api/date?date=2026-07-28&sector=0&exclude_st=0&exclude_gem=0");
+  const gemRow = row("300001", 1, "09:40:00");
+  gemRequest.resolve({rows: [stRow, gemRow], data_status: "ok"}); await new Promise(resolve => setImmediate(resolve));
+  assert.ok(result.innerHTML.includes('data-card-code="300001"'));
+  assert.equal(context.state.excludeST, true, "the modal ST filter does not modify the overview preference");
+  assert.equal(context.state.excludeGEM, false, "the modal ChiNext filter does not modify the overview preference");
+
+  element("cycle-day-next").listeners.click();
+  const nextRequest = requests.at(-1);
+  assert.equal(nextRequest.url, "/api/date?date=2026-07-29&sector=0&exclude_st=0&exclude_gem=0", "changing date retains modal filters");
+  nextRequest.resolve({rows: [], data_status: "ok"}); await new Promise(resolve => setImmediate(resolve));
+  element("close-cycle-day").listeners.click();
+  const reopened = context.openCycleDayDialog("2026-07-28", true, "板块最相似日");
+  const reopenRequest = requests.at(-1);
+  assert.equal(reopenRequest.url, defaultRequest.url, "reopening a similarity dialog restores both defaults");
+  reopenRequest.resolve({rows: [], data_status: "ok"}); await reopened;
+  assert.ok(result.innerHTML.includes("当前筛选下暂无涨停股票"));
+  console.log("Historical cycle day modal: full ladder, navigation, independent filters, and stale response handling passed.");
 })().catch(error => { console.error(error); process.exitCode = 1; });
