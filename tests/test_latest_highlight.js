@@ -181,6 +181,11 @@ const filterFixtures = [
 ];
 filterFixtures.forEach(peer => Object.assign(peer,{commonDates:[],wins:[],losses:[]}));
 const filterBefore = JSON.stringify(filterFixtures);
+context.state.relationExcludeBSE = true;
+context.state.relationPeers = ["920871", "836871", "430047", "900901"].map(code => ({code, name:"样本", lastDate:"2026-11-01"}));
+assert.deepEqual(Array.from(context.filteredRelationPeers(), peer => peer.code), ["900901"]);
+context.state.relationExcludeBSE = false;
+assert.equal(context.filteredRelationPeers().length, 4);
 context.state.relationPeers = filterFixtures;
 for (const [st,gem,expected] of [[false,false,6],[true,false,4],[false,true,4],[true,true,2]]) {
   Object.assign(context.state,{relationExcludeST:st,relationExcludeGEM:gem});

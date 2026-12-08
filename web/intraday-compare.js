@@ -65,10 +65,14 @@ const IntradayCompare = (() => {
     const onset = changes.findIndex(change => Math.abs(change) >= .25);
     return {points, changes, moveMinutes, from: points[0].pct, to: points.at(-1).pct, delta: points.at(-1).pct - points[0].pct, volume, volumeRatio: baseline ? volume / points.length / baseline : null, onset: onset < 0 ? start : start + onset + 1};
   }
+  function inCandidatePool(stock, options) {
+    return stock.boards !== null && !(options.excludeST && stock.is_st) && !(options.excludeGEM && stock.is_gem) &&
+      !(options.excludeBSE && stock.is_bse) && (options.range === "non_limit_up" ? stock.boards === 0 : stock.boards >= 1);
+  }
   function findMatches(options, universe = []) {
     const source = universe.find(stock => stock.code === options.source);
     const reference = validWindow(options.start, options.end) ? windowStats(source, options.start, options.end) : null;
-    const candidates = universe.filter(stock => stock.code !== options.source && stock.boards !== null && !(options.excludeST && stock.is_st) && !(options.excludeGEM && stock.is_gem) && (options.range === "non_limit_up" ? stock.boards === 0 : stock.boards >= 1));
+    const candidates = universe.filter(stock => stock.code !== options.source && inCandidatePool(stock, options));
     if (!reference) return {rows: [], total: candidates.length, analyzed: 0, missing: candidates.length, reference};
     const referenceValues = reference.points.map(point => point.pct), referenceMean = referenceValues.reduce((sum, value) => sum + value, 0) / referenceValues.length;
     const centeredReference = referenceValues.map(value => value - referenceMean), referenceSpan = Math.max(...referenceValues) - Math.min(...referenceValues);
@@ -147,8 +151,8 @@ const IntradayCompare = (() => {
   const volumeText = ratio => ratio === null ? "此前量不足" : ratio < 1.3 ? `未明显增量 · ${ratio.toFixed(1)} 倍` : `成交增加 · ${ratio.toFixed(1)} 倍`;
   const escape = value => String(value).replace(/[&<>"']/g, char => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[char]));
 
-  function mount(root, {getContext = () => ({dates: [], date: ""}), onDateChange = () => {}, loadData, collectData, canCollect = () => true, onOpenPair = () => {}, renderProfile = () => "", stockHref = (date, code) => `?${new URLSearchParams({date, code})}`, targetHistory} = {}) {
-    const config = {date: "", source: "", start: 0, end: 30, mode: "sync", range: "limit_up", excludeST: true, excludeGEM: true, scoreBand: null};
+  function mount(root, {getContext = () => ({dates: [], date: ""}), onDateChange = () => {}, onBSEChange, loadData, collectData, canCollect = () => true, onOpenPair = () => {}, renderProfile = () => "", stockHref = (date, code) => `?${new URLSearchParams({date, code})}`, targetHistory} = {}) {
+    const config = {date: "", source: "", start: 0, end: 30, mode: "sync", range: "limit_up", excludeST: true, excludeGEM: true, excludeBSE: true, scoreBand: null};
     let stocks = [], result = findMatches(config), hover = 30, dragStart = null, dragOrigin = null;
     let loadedDate = "", pendingDate = "", pending = null, generation = 0, loading = false, loadError = "", poolKnown = null;
     let collection = null, pageRows = [], page = 0;
@@ -183,6 +187,7 @@ const IntradayCompare = (() => {
           <div class="compare-result-filters">
             <label><input type="checkbox" id="demo-exclude-st" checked>屏蔽ST</label>
             <label><input type="checkbox" id="demo-exclude-gem" checked>屏蔽创业板</label>
+            <label><input type="checkbox" id="demo-exclude-bse" checked>屏蔽北交所</label>
           </div>
         </div>
         <div class="compare-match-fields">
@@ -283,6 +288,12 @@ const IntradayCompare = (() => {
     }
     function syncContext() {
       const context = getContext();
+      if (context.excludeBSE !== undefined && context.excludeBSE !== config.excludeBSE) {
+        config.excludeBSE = context.excludeBSE;
+        config.scoreBand = null;
+        page = 0;
+        result = findMatches(config, stocks);
+      }
       calendar = context.dates;
       config.date = context.date || config.date || calendar.at(-1) || "";
       if (!config.source) config.source = context.code || "";
@@ -293,7 +304,7 @@ const IntradayCompare = (() => {
       render();
       return Promise.resolve();
     }
-    const collectionScope = () => `${config.source}:${config.range}:${config.excludeST}:${config.excludeGEM}`;
+    const collectionScope = () => `${config.source}:${config.range}:${config.excludeST}:${config.excludeGEM}:${config.excludeBSE}`;
     const collecting = () => collection !== null && collection.done < collection.total;
     function renderCollectionProgress() {
       const status = field("demo-collection-progress");
@@ -312,7 +323,7 @@ const IntradayCompare = (() => {
       // candidates cannot be mistaken for a completed search.
       if (collecting() || collection?.key === key) return;
       const jobs = stocks.filter(stock => stock.status !== "ok" && !attempted.has(`${day}:${stock.code}`) &&
-        (stock.code === config.source || (stock.boards !== null && !(config.excludeST && stock.is_st) && !(config.excludeGEM && stock.is_gem) && (config.range === "non_limit_up" ? stock.boards === 0 : stock.boards >= 1))))
+        (stock.code === config.source || inCandidatePool(stock, config)))
         .sort((a, b) => Number(b.code === config.source) - Number(a.code === config.source));
       const task = {key, done: 0, total: jobs.length, failed: 0};
       collection = jobs.length ? task : null;
@@ -357,8 +368,12 @@ const IntradayCompare = (() => {
       const height = reference ? 246 : 210, top = 18, bottom = height - 38;
       const points = stock.points.slice(left, right + 1).filter(Boolean);
       const value = point => point.pct;
-      const low = (stock.limit_down_price / stock.previous_close - 1) * 100;
-      const high = (stock.limit_up_price / stock.previous_close - 1) * 100;
+      const lowerBand = (stock.limit_down_price / stock.previous_close - 1) * 100;
+      const upperBand = (stock.limit_up_price / stock.previous_close - 1) * 100;
+      // A Beijing listing or delisting session can trade outside the ordinary 30% band.
+      const low = stock.is_bse ? Math.min(lowerBand, ...points.map(value)) : lowerBand;
+      const high = stock.is_bse ? Math.max(upperBand, ...points.map(value)) : upperBand;
+      const axisLabel = stock.is_bse ? `纵轴 ${signed(low)}% 至 ${signed(high)}%` : `纵轴跌停 ${signed(low)}% 至涨停 ${signed(high)}%`;
       const y = v => bottom - (v - low) / (high - low) * (bottom - top);
       let axes = "";
       for (const value of [low, low / 2, 0, high / 2, high]) {
@@ -370,7 +385,7 @@ const IntradayCompare = (() => {
       const color = colors[stocks.indexOf(stock) % colors.length];
       const paths = `<path d="${points.map((point, index) => `${index && point.slot === points[index - 1].slot + 1 ? "L" : "M"}${x(point.slot).toFixed(2)},${y(value(point)).toFixed(2)}`).join(" ")}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
       const selection = `<rect data-demo-selection x="${x(selectionStart)}" y="${top}" width="${x(selectionEnd) - x(selectionStart)}" height="${bottom - top}" fill="#367cc4" opacity=".09"/><line data-demo-selection-start x1="${x(selectionStart)}" x2="${x(selectionStart)}" y1="${top}" y2="${bottom}" class="compare-demo-selection-edge"/><line data-demo-selection-end x1="${x(selectionEnd)}" x2="${x(selectionEnd)}" y1="${top}" y2="${bottom}" class="compare-demo-selection-edge"/>`;
-      return `<svg class="compare-demo-svg" viewBox="0 0 980 ${height}" role="img" aria-label="${escape(stock.name)} ${clock(left)}至${clock(right)} 分钟涨跌幅折线，纵轴跌停 ${signed(low)}% 至涨停 ${signed(high)}%" ${reference ? 'data-demo-brush tabindex="0"' : ""} data-demo-left="${left}" data-demo-right="${right}">${axes}${selection}${paths}<g data-demo-cursor hidden><line y1="${top}" y2="${bottom}" class="compare-demo-cursor"/><rect y="${height - 26}" width="62" height="21" rx="3"/><text y="${height - 10}" text-anchor="middle"></text></g></svg>`;
+      return `<svg class="compare-demo-svg" viewBox="0 0 980 ${height}" role="img" aria-label="${escape(stock.name)} ${clock(left)}至${clock(right)} 分钟涨跌幅折线，${axisLabel}" ${reference ? 'data-demo-brush tabindex="0"' : ""} data-demo-left="${left}" data-demo-right="${right}">${axes}${selection}${paths}<g data-demo-cursor hidden><line y1="${top}" y2="${bottom}" class="compare-demo-cursor"/><rect y="${height - 26}" width="62" height="21" rx="3"/><text y="${height - 10}" text-anchor="middle"></text></g></svg>`;
     }
     function volumeChart(stock, {reference = false, selectionStart = config.start, selectionEnd = config.end, stats = null} = {}) {
       const x = slot => 62 + slot / 241 * 858, maxVolume = Math.max(1, ...stock.points.filter(Boolean).map(point => point.volume));
@@ -398,6 +413,7 @@ const IntradayCompare = (() => {
       field("demo-prev-date").disabled = !calendar.some(day => day < config.date); field("demo-next-date").disabled = !calendar.some(day => day > config.date); field("demo-latest-date").disabled = !calendar.length;
       field("demo-refresh").disabled = loading || !dayAvailable; field("demo-source-toggle").disabled = !currentStock;
       field("demo-exclude-st").checked = config.excludeST; field("demo-exclude-gem").checked = config.excludeGEM;
+      field("demo-exclude-bse").checked = config.excludeBSE;
       renderTargetPicker();
       renderRecentTargets();
       field("demo-reference-name").textContent = [config.date.replaceAll("-", "."), currentStock?.name, currentStock?.code].filter(Boolean).join(" · ");
@@ -517,9 +533,10 @@ const IntradayCompare = (() => {
         return;
       }
       const key = {"demo-mode": "mode", "demo-range": "range"}[target.name] ||
-        {"demo-exclude-st": "excludeST", "demo-exclude-gem": "excludeGEM"}[target.id];
+        {"demo-exclude-st": "excludeST", "demo-exclude-gem": "excludeGEM", "demo-exclude-bse": "excludeBSE"}[target.id];
       if (!key || (target.type === "radio" && !target.checked)) return;
       config[key] = target.type === "checkbox" ? target.checked : target.value;
+      if (key === "excludeBSE") onBSEChange?.(config.excludeBSE);
       config.scoreBand = null;
       page = 0;
       result = findMatches(config, stocks);
@@ -613,7 +630,8 @@ const IntradayCompare = (() => {
 var intradayComparisonUI;
 if (typeof module !== "undefined" && module.exports) module.exports = IntradayCompare;
 else intradayComparisonUI = IntradayCompare.mount(document.getElementById("intraday-comparison-demo"), {
-  getContext: () => ({active: state.tab === "intraday" && state.intradayPane === "compare", code: state.minuteCompareCodes?.[0] || "", date: state.intradayDate || document.getElementById("trade-date").value, dates: state.meta?.minute_dates || []}),
+  getContext: () => ({active: state.tab === "intraday" && state.intradayPane === "compare", code: state.minuteCompareCodes?.[0] || "", date: state.intradayDate || document.getElementById("trade-date").value, dates: state.meta?.minute_dates || [], excludeBSE: readStockFilter("compare_bse", null, true)}),
+  onBSEChange: checked => rememberStockFilter("compare_bse", checked),
   loadData: day => request(`/api/intraday/comparison?date=${encodeURIComponent(day)}`, "intraday-comparison"),
   canCollect: () => state.meta?.capabilities?.edit_tags === true,
   renderProfile: stock => `<div class="compare-demo-stock-info">

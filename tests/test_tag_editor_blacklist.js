@@ -22,7 +22,8 @@ const context = vm.createContext({
     stockData: {stock: {code:"600668",blacklisted:false}}, selectedStock: {code:"600668",blacklisted:false}},
   renderDate: () => { dateRenders++; board.scrollLeft = 0; }, updateIndustryNavigation() {},
   request: async (url, channel, options) => {
-    calls.push({url, body: options?.method === "POST" ? JSON.parse(options.body) : null});
+    calls.push({url, body: options?.method === "POST" ? JSON.parse(options.body) : null,
+      ...(channel === "tags" ? {onReadRetry: options?.onReadRetry} : {})});
     if (pending) await pending;
     if (fail) throw new Error("测试保存失败");
     if (url === "/api/tags") return {tags:[{name:"水泥",count:10}],revision:"catalog"};
@@ -40,6 +41,8 @@ load("function renderTagEditor", "function renderTable");
 context.loadEditorNotes = async () => {};
 (async () => {
   await context.openStockEditor("600668");
+  assert.equal(typeof calls.find(call => call.url.startsWith("/api/stock-tags?"))?.onReadRetry, "function",
+    "opening the tags pane enables automatic read retries");
   assert.equal(element("tag-blacklist").checked, false);
   assert.equal(element("tag-blacklist").disabled, false);
   context.state.tagDraft = ["未保存的标签"];

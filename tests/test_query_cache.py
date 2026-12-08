@@ -31,7 +31,7 @@ class LocalQueryCacheTests(unittest.TestCase):
     def tearDown(self):
         self.conn.close()
 
-    def request(self, path, etag=""):
+    def request(self, path, etag="", *, payload=None):
         handler = object.__new__(app.Handler)
         handler.path, handler.server = path, self.server
         handler.headers, handler.wfile = {"If-None-Match": etag}, io.BytesIO()
@@ -39,7 +39,13 @@ class LocalQueryCacheTests(unittest.TestCase):
         handler.send_response = lambda status: response.update(status=status)
         handler.send_header = lambda key, value: response["headers"].update({key: value})
         handler.end_headers = lambda: None
-        handler.do_GET()
+        if payload is None:
+            handler.do_GET()
+        else:
+            body = json.dumps(payload).encode()
+            handler.headers.update({"Content-Type": "application/json", "Content-Length": str(len(body))})
+            handler.rfile = io.BytesIO(body)
+            handler.do_POST()
         response["body"] = handler.wfile.getvalue()
         return response
 
@@ -84,6 +90,99 @@ class LocalQueryCacheTests(unittest.TestCase):
             self.assertEqual(filtered["sector_similarity"], full["sector_similarity"])
             read.assert_called_once()
 
+    def test_old_tier_note_form_migrates_known_dates_and_retains_unknown_height_notes(self):
+        self.server.query_cache = QueryCache(self.path)
+        day = "2026-10-13"
+        route = "/api/date?date=" + day + "&sector=0"
+        first = self.request(route)
+        self.assertEqual(json.loads(first["body"])["tier_notes"], {})
+
+        def save(**changes):
+            payload = {"date": day, "direction": "up", "boards": 1, "content": "今日首板", **changes}
+            return self.request("/api/tier-note", payload=payload)
+
+        self.assertEqual(save()["status"], 200)
+        self.assertEqual(save(boards=2, content="接力\r\n观察封单")["status"], 200)
+        self.assertEqual(save(direction="down", content="跌停观察")["status"], 200)
+        self.assertEqual(save(date="2026-10-14", content="次日记录")["status"], 200)
+        with patch("limit_down.snapshot", return_value={"status": "ok", "records": [], "source": "fixture", "note": ""}):
+            down = self.request("/api/date/limit-down?date=" + day)
+        self.assertEqual(json.loads(down["body"])["tier_notes"], {"1": "跌停观察"})
+        self.server.query_cache = QueryCache(self.path)
+        updated = self.request(route, first["headers"]["ETag"])
+        self.assertEqual(updated["status"], 200)
+        self.assertEqual(json.loads(updated["body"])["tier_notes"], {"2": "接力\n观察封单"})
+        self.assertEqual(json.loads(updated["body"])["first_board_notes"], {day: "今日首板"})
+        for fields in ({"boards": True}, {"direction": "foo"}, {"date": "2026-02-30"}, {"content": None},
+                       {"content": "不允许\x00字符"}, {"content": "长" * 5001}):
+            self.assertEqual(save(**fields)["status"], 400)
+        self.assertEqual(save(content="")["status"], 200)
+        self.assertEqual(json.loads(self.request(route)["body"])["first_board_notes"], {})
+        self.assertEqual(json.loads(self.request(route)["body"])["tier_notes"], {"2": "接力\n观察封单"})
+        self.server.read_only = True
+        self.assertEqual(save()["status"], 403)
+
+    def test_first_board_notes_follow_the_streak_only_where_present(self):
+        first, later = "2026-10-13", "2026-10-14"
+        db.set_settings(self.conn, calendar_dates=[first, later])
+        db.save_day(self.conn, later, [{"code": "001229", "name": "测试股", "boards": 2},
+                                       {"code": "600001", "name": "另一股", "boards": 1}], "synthetic")
+        self.server.query_cache = QueryCache(self.path)
+        route = "/api/date?sector=0&date="
+        cached = self.request(route + later)
+        def save(day, content, direction="up"):
+            return self.request("/api/tier-note", payload={"first_board_date": day, "direction": direction, "content": content})
+        self.assertEqual(save(first, "123")["status"], 200)
+        self.assertEqual(save(later, "另一梯队")["status"], 200)
+        self.assertEqual(save(first, "跌停\r\n备注", "down")["status"], 200)
+        self.assertEqual(json.loads(self.request(route + first)["body"])["first_board_notes"], {first: "123"})
+        updated = self.request(route + later, cached["headers"]["ETag"])
+        self.assertEqual(updated["status"], 200)
+        self.assertEqual(json.loads(updated["body"])["first_board_notes"], {first: "123", later: "另一梯队"})
+        self.assertEqual(json.loads(self.request(route + later + "&boards=2")["body"])["first_board_notes"], {first: "123"})
+        with patch("limit_down.snapshot", return_value={"status": "ok", "source": "fixture", "note": "",
+                                                       "records": [{"code": "001229", "name": "测试股", "boards": 2}]}):
+            down = json.loads(self.request("/api/date/limit-down?date=" + later)["body"])
+        self.assertEqual(down["first_board_notes"], {first: "跌停\n备注"})
+        self.assertEqual(save(first, "")["status"], 200)
+        self.assertEqual(json.loads(self.request(route + later)["body"])["first_board_notes"], {later: "另一梯队"})
+        self.assertEqual(save(None, "无日期")["status"], 400)
+        self.server.read_only = True
+        self.assertEqual(save(first, "禁止写入")["status"], 403)
+        self.assertNotIn("first_board_notes", json.loads(self.request(route + first)["body"]))
+
+    def test_upgrade_preserves_distinct_older_text_and_unresolved_tiers(self):
+        first, later = "2026-10-13", "2026-10-14"
+        db.set_settings(self.conn, calendar_dates=[first, later])
+        db.save_day(self.conn, later, [{"code": "001229", "name": "测试股", "boards": 2}], "synthetic")
+        with self.conn:
+            self.conn.execute("DELETE FROM settings WHERE key='first_board_note_storage'")
+            self.conn.executemany("INSERT INTO tier_notes VALUES (?,?,?,?)",
+                                  [(first, "up", 1, "早期原文"), (later, "up", 2, "后来原文"), (later, "up", 5, "待核实")])
+        with closing(db.connect(self.path)) as migrated:
+            self.assertEqual(migrated.execute("SELECT content FROM first_board_notes").fetchone()[0], "后来原文")
+            self.assertEqual(dict(migrated.execute("SELECT boards,content FROM tier_notes")), {1: "早期原文", 5: "待核实"})
+        self.request("/api/tier-note", payload={"date": first, "direction": "up", "boards": 1, "content": "另一条"})
+        original = json.loads(self.request("/api/date?sector=0&date=" + first)["body"])
+        self.assertEqual(original["tier_notes"], {"1": "另一条"})
+        self.assertEqual(original["first_board_notes"], {first: "后来原文"})
+
+    def test_mixed_first_dates_leave_the_old_note_attached_to_its_original_tier(self):
+        day = "2026-10-15"
+        db.set_settings(self.conn, calendar_dates=["2026-10-13", "2026-10-14", day])
+        with self.conn:
+            self.conn.execute("INSERT INTO verified_suspension_days VALUES ('2026-10-14','001229','fixture','fixture')")
+        snapshot = {"status": "ok", "source": "fixture", "note": "",
+                    "records": [{"code": code, "name": "测试股", "boards": 2} for code in ("001229", "600001")]}
+        with patch("limit_down.snapshot", return_value=snapshot) as fetch:
+            self.request("/api/tier-note", payload={"date": day, "direction": "down", "boards": 2, "content": "旧梯队"})
+            fetch.assert_called_once_with(self.path, day, cache_only=True)
+            for first in ("2026-10-13", "2026-10-14"):
+                self.request("/api/tier-note", payload={"first_board_date": first, "direction": "down", "content": first})
+            data = json.loads(self.request("/api/date/limit-down?date=" + day)["body"])
+        self.assertEqual(data["tier_notes"], {"2": "旧梯队"})
+        self.assertEqual(data["first_board_notes"], {"2026-10-13": "2026-10-13", "2026-10-14": "2026-10-14"})
+
     def test_date_sector_can_be_loaded_after_the_main_board(self):
         self.server.query_cache = QueryCache(self.path)
         query = "date=2026-10-13&exclude_st=1"
@@ -98,12 +197,64 @@ class LocalQueryCacheTests(unittest.TestCase):
         self.assertEqual(brief, full)
         self.assertEqual(self.request("/api/date/sector?" + query, result["headers"]["ETag"])["status"], 304)
 
+    def test_bse_filter_isolates_date_cache_and_historical_sector_counts(self):
+        self.server.query_cache = QueryCache(self.path)
+        def stock(code, sector):
+            return {"code": code, "name": code, "boards": 1, "industry": sector}
+        first = stock("600001", "主板行业")
+        old = stock("836871", "北交行业")
+        bj = stock("920871", "北交行业")
+        db.save_day(self.conn, "2026-10-13", [first, old], "synthetic")
+        db.save_day(self.conn, "2026-10-14", [first, bj, stock("430001", "北交行业")], "synthetic")
+        route = "/api/date?date=2026-10-14"
+        full = json.loads(self.request(route)["body"])
+        filtered = json.loads(self.request(route + "&exclude_bse=1")["body"])
+        self.assertEqual(full["stats"]["total"], 3)
+        self.assertEqual([row["code"] for row in filtered["rows"]], ["600001"])
+        self.assertEqual(filtered["historical_similarity"]["current_total"], 1)
+        self.assertEqual(filtered["sector_similarity"]["match"]["similarity_pct"], 100)
+        self.assertEqual(filtered["sector_similarity"]["match"]["common_count"], 1)
+        self.assertEqual(filtered["sector_similarity"], json.loads(
+            self.request("/api/date/sector?date=2026-10-14&exclude_bse=1")["body"])["sector_similarity"])
+        self.assertEqual(full["stats"], json.loads(self.request(route + "&exclude_bse=0")["body"])["stats"])
+        snapshot = {"status": "ok", "source": "fixture", "note": "", "records": [first, old, bj, stock("900001", "其他")]}
+        with patch("limit_down.snapshot", return_value=snapshot):
+            down = app.read_api(self.server, "/api/date/limit-down?date=2026-10-14&exclude_bse=1")
+        self.assertEqual([r["code"] for r in down["rows"]], ["600001", "900001"])
+        self.assertEqual(down["stats"]["total"], 2)
+
+    def test_star_filter_isolates_date_cache_and_counts(self):
+        self.server.query_cache = QueryCache(self.path)
+        day = "2026-10-14"
+        main = {"code": "600001", "name": "主板样本", "boards": 1, "industry": "主板行业"}
+        star = {"code": "688001", "name": "科创样本", "boards": 1, "industry": "科创行业"}
+        cdr = {**star, "code": "689001"}
+        db.save_day(self.conn, "2026-10-13", [main, star], "synthetic")
+        db.save_day(self.conn, day, [main, star, cdr], "synthetic")
+
+        route = f"/api/date?date={day}"
+        full = json.loads(self.request(route)["body"])
+        filtered = json.loads(self.request(route + "&exclude_star=1")["body"])
+        self.assertEqual(full["stats"]["total"], 3)
+        self.assertEqual([row["code"] for row in filtered["rows"]], ["600001"])
+        self.assertEqual(filtered["historical_similarity"]["current_total"], 1)
+        self.assertEqual(filtered["sector_similarity"]["match"]["similarity_pct"], 100)
+        self.assertEqual(filtered["sector_similarity"], json.loads(
+            self.request(f"/api/date/sector?date={day}&exclude_star=1")["body"])["sector_similarity"])
+        self.assertEqual(full["stats"], json.loads(self.request(route + "&exclude_star=0")["body"])["stats"])
+
+        snapshot = {"status": "ok", "source": "fixture", "note": "", "records": [main, star, cdr]}
+        with patch("limit_down.snapshot", return_value=snapshot):
+            down = app.read_api(self.server, f"/api/date/limit-down?date={day}&exclude_star=1")
+        self.assertEqual([row["code"] for row in down["rows"]], ["600001"])
+        self.assertEqual(down["stats"]["total"], 1)
+
     def test_metadata_reuses_archive_work_but_rechecks_live_state(self):
         self.server.query_cache = QueryCache(self.path)
         with patch.object(db, "meta", wraps=db.meta) as read, \
-             patch.object(intraday, "trading_dates", return_value=[]), \
-             patch.object(live_pool, "metadata", side_effect=[{"polling": True}, {"polling": False}]):
+             patch.object(live_pool, "metadata", return_value={"dates": [], "polling": True}) as live:
             first = self.request("/api/meta")
+            live.return_value = {"dates": [], "polling": False}
             repeated = self.request("/api/meta")
             self.assertNotIn("ETag", repeated["headers"])
             self.assertTrue(json.loads(first["body"])["live"]["polling"])

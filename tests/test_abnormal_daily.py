@@ -137,6 +137,9 @@ class AbnormalDailyTests(unittest.TestCase):
                     monitored = {row["code"] for row in data["candidates"] if row["monitored"]}
                     self.assertEqual(monitored, {WATCH_ROW["code"]} if selected == TODAY else
                                      {past_row["code"]} if selected == past_date else set())
+                    periods = {row["code"]: row["monitor_period"] for row in data["candidates"] if row["monitor_period"]}
+                    self.assertEqual(periods, {row["code"]: {"start": row["start"], "end": row["end"]}
+                                               for row in rows if row["code"] in monitored})
         self.assertEqual(self.fetch_monitor.call_count, 3)
 
     def test_new_session_failure_preserves_last_successful_monitor_snapshot(self):

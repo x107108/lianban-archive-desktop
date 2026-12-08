@@ -64,8 +64,10 @@ def overview(path, selected=None, *, refresh=False):
 
     def add(code, name, source):
         if abnormal_quotes.can_measure(code) and code not in candidates:
+            monitor = active_watch.get(code)
             candidates[code] = {"code": code, "name": name, "source": source,
-                                "monitored": code in active_watch}
+                                "monitored": monitor is not None,
+                                "monitor_period": {"start": monitor["start"], "end": monitor["end"]} if monitor else None}
 
     failed_feeds = []
     for session, feed in zip(candidate_dates, feeds):

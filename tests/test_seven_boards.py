@@ -134,7 +134,8 @@ class SevenBoardTests(unittest.TestCase):
         path = Path(__file__).parent / "test-data" / ("seven-" + uuid4().hex) / "archive.sqlite3"
         stocks = [("600001", "普通一", "09:25:03", 0), ("600002", "普通二", "09:30:00", 1),
                   ("600003", "普通三", "10:00:00", 2), ("600004", "普通四", None, None),
-                  ("600005", "*ST示例", "09:25:00", 0), ("301001", "创业板示例", "09:25:00", 1)]
+                  ("600005", "*ST示例", "09:25:00", 0), ("301001", "创业板示例", "09:25:00", 1),
+                  ("920871", "北交所示例", "09:25:00", 0), ("836871", "历史代码示例", "09:30:00", 1)]
         with closing(db.connect(path)) as archive:
             db.save_day(archive, "2026-10-21",
                         [{"code": code, "name": name, "boards": 7, "first_time": first_time, "open_times": opens}
@@ -149,6 +150,12 @@ class SevenBoardTests(unittest.TestCase):
         all_rows = app.read_api(server, "/api/seven-boards?exclude_st=0&exclude_gem=0")
         self.assertEqual(len(all_rows["rows"]), 6)
         self.assertTrue(all(sum(counts.values()) - counts["opened"] == 6 for counts in all_rows["board_types"]))
+        with_bse = app.read_api(server, "/api/seven-boards?exclude_bse=0")
+        self.assertEqual({row["code"] for row in with_bse["rows"]} - {row["code"] for row in data["rows"]}, {"920871", "836871"})
+        self.assertEqual(with_bse["yearly_sealed"], {"2026": 6})
+        self.assertEqual(with_bse["board_types"][6]["one_price"], 2)
+        self.assertEqual(with_bse["board_types"][6]["t_shape"], 2)
+        self.assertNotEqual(app.seven_query_key("exclude_bse=0"), app.seven_query_key(""))
 
     def test_sealed_cycle_continues_past_verified_suspension_and_ends_on_attempt(self):
         path = Path(__file__).parent / "test-data" / ("seven-" + uuid4().hex) / "archive.sqlite3"

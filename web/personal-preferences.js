@@ -3,8 +3,8 @@
 // The old browser key names remain necessary for migration and for read-only sites.
 globalThis.PersonalPreferences = (() => {
   const filterKeys = [
-    "exclude_st", "exclude_gem", "relation_exclude_st", "relation_exclude_gem", "relation_exclude_latest",
-    "seven_st", "seven_gem", "timeline_gem", "abnormal_st", "abnormal_gem", "abnormal_star", "abnormal_fund",
+    "exclude_st", "exclude_gem", "exclude_star", "exclude_bse", "relation_exclude_st", "relation_exclude_gem", "relation_exclude_bse", "relation_exclude_latest",
+    "seven_st", "seven_gem", "seven_bse", "timeline_gem", "compare_bse", "abnormal_st", "abnormal_gem", "abnormal_bse", "abnormal_star", "abnormal_fund",
   ];
   const browserKeys = {
     recent_stocks: "limit-up-archive.recent-stocks.v1",

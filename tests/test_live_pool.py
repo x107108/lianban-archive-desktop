@@ -1,6 +1,7 @@
 """Provisional/closing isolation, minute scheduling, failures and cache progression."""
 from contextlib import closing
 from datetime import datetime
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -11,6 +12,9 @@ import app
 import database as db
 import intraday
 import intraday_sources
+import intraday_timeline
+import leader_auctions
+import leader_refresh
 import live_pool
 import provider
 
@@ -50,6 +54,64 @@ class LivePoolTests(unittest.TestCase):
         with closing(db.connect(self.path)) as conn:
             return live_pool.save_snapshot(conn, self.result(rows), now=self.now)
 
+    def test_morning_worker_fills_live_clocks_then_matches_and_recovers_closing_changes(self):
+        self.save([{**self.row, "first_time": None, "last_time": None}])
+
+        def fetch_match(day, symbols):
+            tick = SimpleNamespace(is_opening_match=True, trade_datetime=datetime.fromisoformat(day + "T09:25:00"),
+                                   price=10.50, volume=8)
+            return {symbol: (tick, leader_auctions.SOURCE) for symbol in symbols}
+
+        def supplement(path, day, *, force):
+            self.assertEqual((path, day, force), (self.path, self.day, True))
+            with closing(intraday.connect(intraday.store_path(path))) as conn, conn:
+                conn.execute("INSERT INTO seal_times VALUES (?,?,?,?,?)",
+                             (day, json.dumps({"600001": self.row}), "分秒测试", db.now_iso(), ""))
+
+        first_scan = leader_refresh.Refresher(self.path)
+        with patch.object(leader_refresh, "datetime", Clock), \
+                patch.object(intraday_timeline, "collect_seal_times", side_effect=supplement) as clocks, \
+                patch.object(leader_auctions, "_fetch", side_effect=fetch_match) as fetch:
+            # Run the actual worker for one pass, including the previous close.
+            with patch.object(first_scan._stopping, "wait", side_effect=lambda timeout: first_scan.stop()):
+                first_scan.start()
+                first_scan.join(timeout=5)
+                self.assertFalse(first_scan.is_alive())
+            self.assertEqual(leader_auctions.cached_prices(self.path, self.day), {"600001": 10.50})
+            self.assertEqual(leader_auctions.cached_prices(self.path, self.previous), {"600001": 10.50})
+            self.assertEqual(clocks.call_count, 1)
+            self.assertEqual(fetch.call_count, 2)
+
+            # A second instance must resume using cached evidence. A later confirmed
+            # pool may include a new stock even if its session date is unchanged.
+            restarted = leader_refresh.Refresher(self.path)
+            restarted.refresh()
+            self.assertEqual(fetch.call_count, 2)
+            with closing(db.connect(self.path)) as conn:
+                db.save_day(conn, self.day, [self.row, {**self.row, "code": "600002", "first_time": "09:30:09"}],
+                            self.row["source"])
+            restarted.refresh()
+            restarted.refresh()
+            self.assertEqual(fetch.call_count, 3)
+            self.assertEqual(list(fetch.call_args.args[1]), ["sh600002"])
+            self.assertEqual(clocks.call_count, 1)
+
+    def test_background_auction_failure_retries_without_refetching_known_clocks(self):
+        worker = leader_refresh.Refresher(self.path)
+        with patch.object(leader_refresh, "datetime", Clock), \
+                patch.object(intraday_timeline, "collect_seal_times") as clocks, \
+                patch.object(leader_auctions, "_fetch", return_value={}) as fetch, \
+                patch.object(leader_auctions, "monotonic", return_value=0) as auction_time, \
+                patch.object(leader_refresh, "monotonic", return_value=0) as worker_time:
+            worker.refresh()
+            worker_time.return_value = auction_time.return_value = 60
+            worker.refresh()
+            self.assertEqual(fetch.call_count, 1)
+            worker_time.return_value = auction_time.return_value = 301
+            worker.refresh()
+            self.assertEqual(fetch.call_count, 2)
+            clocks.assert_not_called()
+
     def test_snapshot_replaces_opened_stocks_without_entering_history_or_changing_edits(self):
         with closing(db.connect(self.path)) as conn:
             before = db.meta(conn)
@@ -78,6 +140,8 @@ class LivePoolTests(unittest.TestCase):
             date = app.read_api(local, "/api/date?date=" + self.day)
             self.assertEqual(meta["latest_date"], self.previous)
             self.assertEqual(meta["live"]["date"], self.day)
+            self.assertEqual(meta["live"]["limit_ups"], [{"code": "600001", "boards": 2}])
+            self.assertEqual(meta["latest_limit_ups"], [{"code": "600001", "boards": 1}])
             self.assertEqual(date["data_status"], "provisional")
             self.assertEqual(date["stats"]["total"], 1)
             self.assertEqual(date["rows"][0]["boards"], 2)
@@ -116,6 +180,10 @@ class LivePoolTests(unittest.TestCase):
         self.assertFalse(view["provisional"])
         self.assertNotIn("live", view, "a confirmed close no longer reports a provisional pool waiting for updates")
         self.assertEqual(view["rows"][0]["boards"], 3)
+        meta = app.read_api(SimpleNamespace(db_path=self.path), "/api/meta")
+        self.assertEqual(meta["latest_date"], self.day)
+        self.assertEqual(meta["latest_limit_ups"], [{"code": "600001", "boards": 3}])
+        self.assertEqual(meta["live"]["limit_ups"], [])
 
     def run_refresh(self, result=None, *, dates=None, error=None):
         with patch.object(provider, "trading_dates", return_value=(dates or [self.previous, self.day], "calendar.json")) as calendar, \

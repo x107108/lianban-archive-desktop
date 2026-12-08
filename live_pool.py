@@ -70,7 +70,7 @@ def save_snapshot(conn, result, *, now=None):
     return True
 
 
-def metadata(conn, *, now=None):
+def metadata(conn, *, now=None, include_limit_ups=False):
     current = (now or datetime.now(db.TZ)).astimezone(db.TZ)
     settings = db.get_settings(conn)
     today = current.date().isoformat()
@@ -80,13 +80,16 @@ def metadata(conn, *, now=None):
         dates = sorted(set([*dates, today]))
     latest = dates[-1] if dates else None
     pool = snapshot(conn, latest) if latest else None
-    return {"enabled": True, "interval": INTERVAL, "today": today, "dates": dates, "date": latest,
-            "status": settings.get("live_update_status", "starting"),
-            "polling": polling_time(current) and settings.get("live_calendar_date") == today and bool(settings.get("live_is_trading_day")),
-            "fetched_at": pool["fetched_at"] if pool else None, "source": pool["source"] if pool else None,
-            "checked_at": settings.get("live_update_checked_at"), "count": len(pool["records"]) if pool else None,
-            "note": NOTE, "error": settings.get("live_update_error"),
-            "stale": bool(pool and current - datetime.fromisoformat(pool["fetched_at"]) > timedelta(minutes=3))}
+    result = {"enabled": True, "interval": INTERVAL, "today": today, "dates": dates, "date": latest,
+              "status": settings.get("live_update_status", "starting"),
+              "polling": polling_time(current) and settings.get("live_calendar_date") == today and bool(settings.get("live_is_trading_day")),
+              "fetched_at": pool["fetched_at"] if pool else None, "source": pool["source"] if pool else None,
+              "checked_at": settings.get("live_update_checked_at"), "count": len(pool["records"]) if pool else None,
+              "note": NOTE, "error": settings.get("live_update_error"),
+              "stale": bool(pool and current - datetime.fromisoformat(pool["fetched_at"]) > timedelta(minutes=3))}
+    if include_limit_ups:
+        result["limit_ups"] = [{"code": row["code"], "boards": row["boards"]} for row in pool["records"] if row.get("boards")] if pool else []
+    return result
 
 
 def refresh(path=db.DEFAULT_DB, *, now=None):

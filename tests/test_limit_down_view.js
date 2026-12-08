@@ -17,6 +17,7 @@ const state = {tab: "date", grouping: "industry", excludeST: false};
 const pending = [];
 const context = vm.createContext({
   state, $: element, URLSearchParams,
+  window: {scrollY: 321, scrollTo({top}) { this.scrollY = top; }},
   document: {querySelectorAll: () => []},
   request: path => new Promise((resolve, reject) => pending.push({path, resolve, reject})),
   loadingHTML: () => "正在加载",
@@ -27,6 +28,7 @@ function load(start, end) {
   vm.runInContext(source.slice(source.indexOf(start), source.indexOf(end)), context);
 }
 load("function escapeHTML", "function debounce");
+load("function applySavedTierNote", "function renderHistoricalSimilarity");
 load("function getDateQuery()", "async function loadDate(");
 load("function currentDateDown()", "function updateIndustryNavigation()");
 load("function stockTags(", "function renderTagEditor(");
@@ -85,8 +87,13 @@ element("trade-date").value = first;
   const newFilters = context.loadDateDown(query());
   const newResponse = pending.shift();
   assert.match(newResponse.path, /exclude_st=1/);
+  assert.equal(area["aria-busy"], "true");
+  assert.match(area.innerHTML, /二号/, "筛选时保留原有跌停列表的高度");
+  context.renderDateDetails();
+  assert.match(area.innerHTML, /二号/, "较快返回的涨停数据不能折叠正在更新的跌停页签");
   newResponse.resolve({data_status: "ok", stats: {total: 0}, rows: []});
   await newFilters;
+  assert.equal(context.window.scrollY, 321);
   oldResponse.resolve(groups);
   await oldFilters;
   assert.equal(count.textContent, "0");
@@ -110,6 +117,15 @@ element("trade-date").value = first;
   assert.equal(count.textContent, "2");
   assert.equal(element("date-result-count-down").textContent, "0", "the tab counts its covered detail rows, independently of the market total");
   assert.equal(element("date-limit-down-caption").textContent, "当前筛选结果");
+
+  state.excludeSTAR = true;
+  const withoutStar = context.loadDateDown(query());
+  const filteredResponse = pending.shift();
+  assert.match(filteredResponse.path, /exclude_star=1/);
+  filteredResponse.resolve({data_status: "provisional", market_count: 2, stats: {total: 0}, rows: []});
+  await withoutStar;
+  assert.equal(count.textContent, "0", "a board filter uses the filtered count instead of the whole-market total");
+  state.excludeSTAR = false;
 
   state.dateDetail = "up";
   context.renderDateDetails({rows: [{boards: 1, code: "600004", name: "涨停样本"}]});

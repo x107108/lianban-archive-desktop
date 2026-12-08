@@ -39,6 +39,9 @@ const day = [...rows, stock('000020', ['乳业'], '11:00:00', 2), stock('000021'
   stock('000022', ['乳业'], '10:30:00', 2), stock('000023', ['乳业'], '10:00:00', 2)];
 const rendered = context.renderIndustryColumns(day, context.industryTagBoardCounts(day));
 const firstRow = rendered.split('data-board-height="1"')[1];
+const header = firstRow.match(/<header class="matrix-cell-header">([\s\S]*?)<\/header>/)[1];
+const controls = [...header.matchAll(/class="(matrix-add-stock|matrix-ebk-export|stock-session-summary|matrix-sort-toggle)"/g)].map(match => match[1]);
+assert.deepEqual(controls, ['matrix-add-stock', 'stock-session-summary', 'matrix-sort-toggle']);
 assert.equal(sections(firstRow)[0], '合并甲 / 合并乙', 'another height cannot move a subgroup forward with an earlier first seal');
 assert.deepEqual(cards(group(firstRow, '白酒')), ['000003', '000002', '000001']);
 assert.match(firstRow, /class="matrix-sort-toggle"[^>]*aria-label="按细分排序"[^>]*title="按细分排序"[^>]*aria-pressed="false"/, 'parent headers start in grouped mode with an icon and tooltip');

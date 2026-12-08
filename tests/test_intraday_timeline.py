@@ -122,13 +122,17 @@ class TimelineTests(unittest.TestCase):
                 collect.assert_called_once_with(server.db_path, "2026-10-23", force=False)
             server.read_only = False
             with patch.object(timeline, "collect_seal_times", side_effect=ValueError("source unavailable")), \
+                    patch.object(timeline, "collect_leader_auctions", return_value=2) as auctions, \
                     patch.object(app.market_values, "collect_free_float_shares", return_value={"count": 3}) as shares:
                 client = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
                 try:
                     client.request("POST", "/api/intraday/timeline/times", json.dumps({"date": "2026-10-23", "details": True}), {"Content-Type": "application/json"})
                     response = client.getresponse()
                     self.assertEqual(response.status, 200)
-                    self.assertEqual(json.loads(response.read())["free_float"]["count"], 3)
+                    body = json.loads(response.read())
+                    self.assertEqual(body["free_float"]["count"], 3)
+                    self.assertEqual(body["auction_matches_added"], 2)
+                    auctions.assert_called_once_with(server.db_path, "2026-10-23")
                     shares.assert_called_once()
                 finally:
                     client.close()
@@ -145,8 +149,8 @@ class TimelineTests(unittest.TestCase):
         with closing(db.connect(path)) as conn:
             db.save_day(conn, day, originals, "财联社公开涨停池")
             before = [dict(r) for r in conn.execute("SELECT * FROM events ORDER BY code")]
-        result = provider.DayResult(day, [stock(first_time="09:30:33", last_time="09:31:30"),
-                                         stock("600001", close=12, first_time="09:31:01"),
+        result = provider.DayResult(day, [stock(first_time="09:30:33", last_time="09:31:30", total_market_cap=2e9),
+                                         stock("600001", close=12, first_time="09:31:01", total_market_cap=3e9),
                                          stock("600002", first_time="09:39:59")], "ok", "", "synthetic.json")
         with patch.object(provider, "_historical_day", return_value=result) as fetch:
             self.assertFalse(timeline.collect_seal_times(path, day)["cached"])
@@ -169,7 +173,9 @@ class TimelineTests(unittest.TestCase):
             daily_pool = {row["code"]: row for row in daily["rows"]}
             self.assertEqual(daily_pool["000001"]["first_time"], "09:30:33")
             self.assertEqual(daily_pool["000001"]["boards"], 4)
+            self.assertEqual(daily_pool["000001"]["total_market_cap"], 2e9)
             self.assertIsNone(daily_pool["600001"]["first_time"])
+            self.assertNotIn("total_market_cap", daily_pool["600001"])
             self.assertEqual(daily_pool["600002"]["first_time"], "09:40:01")
             self.assertEqual(daily["time_coverage"], {"cached": True, "missing": 1})
         with closing(db.connect(path)) as conn:

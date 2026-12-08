@@ -105,6 +105,18 @@ vm.runInContext(source.slice(source.indexOf('async function loadDate'), source.i
   clock++;
   await loader.loadDate();
   assert.equal(requests.filter(r => r.channel === 'date-times').length, 2, 'the next share retry is not held by the former one-hour client limit');
+  for (const live of [null, {today: daily.date}]) {
+    loader.state.meta.live = live;
+    daily.daily_leaders = {needs_collection: true, consecutive: {morning: {auction_missing: 1}}};
+    loader.state.dateTimesRequested.clear(); requests = []; fail = true;
+    await loader.loadDate();
+    clock += 299999;
+    await loader.loadDate({quiet: true});
+    assert.equal(requests.filter(r => r.channel === 'date-times').length, 1, 'auction retries respect the five-minute source cooldown');
+    clock++;
+    await loader.loadDate({quiet: true});
+    assert.equal(requests.filter(r => r.channel === 'date-times').length, 2, 'a missing auction retries after cooldown even with complete clocks');
+  }
   delete daily.daily_leaders; daily.time_coverage.missing = 1;
   loader.state.meta.live = {today: daily.date};
   loader.state.dateTimesRequested.clear(); requests = []; fail = true;

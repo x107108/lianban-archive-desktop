@@ -25,7 +25,8 @@ class HistoricalFreeFloatTests(unittest.TestCase):
         self.archive = self.root / "archive.sqlite3"
 
     def test_partial_day_snapshot_triggers_backfill_and_persists_retry_state(self):
-        stocks = [{"code": code, "name": "样本", "boards": 1, "close": 10, "first_time": "09:31:00"}
+        # Afternoon seals isolate the share-count retry from morning auction collection.
+        stocks = [{"code": code, "name": "样本", "boards": 1, "close": 10, "first_time": "13:01:00"}
                   for code in ("000001", "000002")]
         stocks.append({**stocks[0], "code": "000003", "boards": 2})
         with closing(db.connect(self.archive)) as conn:

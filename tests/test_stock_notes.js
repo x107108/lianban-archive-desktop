@@ -65,6 +65,7 @@ context.state.selectedStock = {...profileStock};
   const key = (target=element("stock-note-content"),extras={}) => ({key:"Enter",target,preventDefault(){this.prevented=true;},...extras});
   const first = context.openStockEditor("601811");
   assert.equal(element("save-stock-note").disabled, true);
+  assert.equal(typeof requests[0].options?.onReadRetry, "function", "opening the notes pane enables automatic read retries");
   requests[0].resolve(note()); await first;
   assert.equal(element("stock-note-time").value, "");
   assert.equal(element("stock-note-date-tag").hidden, true, "new notes default to no date tag");

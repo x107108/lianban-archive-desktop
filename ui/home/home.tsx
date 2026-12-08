@@ -8,7 +8,7 @@ import { ScrollFade, SCROLL_FADE_DISTANCE } from "@/components/foundations/scrol
 import { cx } from "@/utils/cx";
 import { DirectionProvider } from "@/components/foundations/direction/direction";
 import {
-  RiArrowRightLine, RiBarChartBoxLine, RiStackLine, RiFireLine, RiFlagLine,
+  RiArrowRightLine, RiBarChartBoxLine, RiStackLine, RiFireLine, RiFlagLine, RiFileCopyLine, RiDownload2Line,
   RiSearchLine, RiLineChartLine, RiForbid2Line, RiPriceTag3Line, RiSettings3Line, RiStickyNoteLine, RiCloseLine, RiFolderOpenLine, RiArrowRightSLine, RiArrowLeftSLine, RiAddLine, RiMegaphoneLine,
 } from "@remixicon/react";
 
@@ -77,6 +77,15 @@ export function renderHomeParts() {
       { id: "minute-sector-clear", html: renderToStaticMarkup(<Button id="minute-sector-clear" className="button secondary query-control-button" variant="secondary" aria-label="清空板块选择" disabled>清空</Button>) },
       { id: "announcement-button", html: renderToStaticMarkup(<Button id="announcement-button" variant="ghost" size="small" trailingIcon={RiMegaphoneLine} aria-haspopup="dialog" aria-controls="announcement-dialog">公告</Button>) },
       { id: "confirm-announcement", html: renderToStaticMarkup(<Button id="confirm-announcement" className="button primary">知道了</Button>) },
+      { id: "close-industry-ebk", html: renderToStaticMarkup(<IconButton id="close-industry-ebk" className="icon-button" type="submit" icon={RiCloseLine} aria-label="关闭导出弹窗" />) },
+      { id: "industry-ebk-copy", html: renderToStaticMarkup(<Button id="industry-ebk-copy" variant="secondary" size="small" leadingIcon={RiFileCopyLine}>复制地址</Button>) },
+      { id: "industry-ebk-all", html: renderToStaticMarkup(
+          <Button id="industry-ebk-all" variant="secondary" className="industry-ebk-option" leadingIcon={RiFolderOpenLine} trailingIcon={RiDownload2Line}
+            aria-labelledby="industry-ebk-all-label" aria-describedby="industry-ebk-all-detail">
+            <span id="industry-ebk-all-label" className="industry-ebk-label">导出所有板块</span>
+            <span id="industry-ebk-all-detail" className="industry-ebk-detail" />
+          </Button>
+        ) },
       { id: "blacklist-add-button", html: renderToStaticMarkup(<Button id="blacklist-add-button" type="submit" className="button primary" leadingIcon={RiAddLine}>加入黑名单</Button>) },
       { id: "blacklist-refresh", html: renderToStaticMarkup(<Button id="blacklist-refresh" className="button secondary small" variant="secondary" size="small">刷新列表</Button>) },
       { id: "tag-manager-create", html: renderToStaticMarkup(<Button id="tag-manager-create" className="button primary small" size="small" leadingIcon={RiAddLine}>新建父级</Button>) },
@@ -87,7 +96,9 @@ export function renderHomeParts() {
       { id: "save-stock-note", html: renderToStaticMarkup(<Button id="save-stock-note" type="submit" className="button secondary stock-editor-add" variant="secondary" disabled>添加</Button>) },
       { id: "cancel-tags", html: renderToStaticMarkup(<Button id="cancel-tags" className="button secondary" variant="secondary">关闭</Button>) },
       { id: "save-tags", html: renderToStaticMarkup(<Button id="save-tags" type="submit" form="tag-editor-form" className="button primary">保存</Button>) },
-      { id: "storage-directory", html: renderToStaticMarkup(<Button id="storage-directory" variant="secondary" className="button secondary storage-directory" leadingIcon={RiFolderOpenLine} trailingIcon={RiArrowRightSLine} aria-label="选择本地数据文件夹" aria-describedby="storage-path storage-help" disabled><span className="storage-directory-content"><span className="storage-directory-details"><span className="storage-directory-caption">当前文件夹</span><bdi id="storage-path" /></span><span className="storage-directory-action">选择文件夹</span></span></Button>) },
+      ...[["storage", "选择本地数据文件夹"], ["ebk", "选择 EBK 导出文件夹"]].map(([key, label]) => ({
+        id: key + "-directory", html: renderToStaticMarkup(<Button id={key + "-directory"} variant="secondary" className="button secondary storage-directory" leadingIcon={RiFolderOpenLine} trailingIcon={RiArrowRightSLine} aria-label={label} aria-describedby={key + "-path " + key + "-help"} disabled><span className="storage-directory-content"><span className="storage-directory-details"><span className="storage-directory-caption">当前文件夹</span><bdi id={key + "-path"} /></span><span className="storage-directory-action">选择文件夹</span></span></Button>),
+      })),
       ...dateArrows.flatMap(({ prefix, labels }) => ["prev", "next"].map((direction, index) => {
         const id = `${prefix}${direction}-date`;
         return { id, html: renderToStaticMarkup(<IconButton id={id} className="icon-button" icon={index === 0 ? RiArrowLeftSLine : RiArrowRightSLine} aria-label={labels[index]} disabled />) };

@@ -50,8 +50,10 @@ def observed_runs(rows, calendar, coverage, suspensions):
     return runs
 
 
-def _add_period_leaders(conn, segments, code, peer_code, end, indices, exclude_st=False, exclude_gem=False):
+def _add_period_leaders(conn, segments, code, peer_code, end, indices, exclude_st=False, exclude_gem=False, exclude_bse=False):
     """Pick another stock by the full observed run that intersects each period."""
+    from database import market_for
+
     eligible = defaultdict(list)
     for index, segment in enumerate(segments):
         segment["leader"] = None
@@ -60,7 +62,8 @@ def _add_period_leaders(conn, segments, code, peer_code, end, indices, exclude_s
                 "WHERE e.date BETWEEN ? AND ? AND e.code NOT IN (?,?)",
                 (segment["start"], segment["end"], code, peer_code)):
             if (exclude_st and re.match(r"^\*?ST", re.sub(r"\s+", "", row["name"]).upper())
-                    or exclude_gem and row["code"].startswith(("300", "301"))):
+                    or exclude_gem and market_for(row["code"]) == "创业板"
+                    or exclude_bse and market_for(row["code"]) == "北交所"):
                 continue
             if index not in eligible[row["code"]]:
                 eligible[row["code"]].append(index)
@@ -97,7 +100,7 @@ def _add_period_leaders(conn, segments, code, peer_code, end, indices, exclude_s
             consider(run)
 
 
-def stock_pair_comparison(conn, code, peer_code, start, end, settings, exclude_st=False, exclude_gem=False):
+def stock_pair_comparison(conn, code, peer_code, start, end, settings, exclude_st=False, exclude_gem=False, exclude_bse=False):
     """Full observed runs for two stocks, grouped by shared limit-up days.
 
     Confirmed full suspensions preserve runs, including source counter resets.
@@ -147,7 +150,7 @@ def stock_pair_comparison(conn, code, peer_code, start, end, settings, exclude_s
         days = [row["date"] for key in ("target_dates", "peer_dates") for row in segment[key]]
         segments.append({**segment, "start": min(days), "end": max(days)})
     segments.sort(key=lambda segment: (segment["end"], segment["start"]), reverse=True)
-    _add_period_leaders(conn, segments, code, peer_code, end, indices, exclude_st, exclude_gem)
+    _add_period_leaders(conn, segments, code, peer_code, end, indices, exclude_st, exclude_gem, exclude_bse)
     return {"code": code, "peer_code": peer_code, "range_start": start, "range_end": end,
             "segments": segments}
 

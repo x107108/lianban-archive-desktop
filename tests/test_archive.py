@@ -122,6 +122,36 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(result["stats"], {"total": 1, "consecutive": 1, "max_boards": 4, "first_boards": 0})
         self.assertEqual(result["groups"], [{"boards": 4, "count": 1}])
 
+    def test_tier_first_board_dates_include_the_actual_run_for_suspended_and_live_rows(self):
+        days = ["2025-10-16", "2025-10-17", "2025-10-20"]
+        db.set_settings(self.conn, calendar_dates=days)
+        self.save(days[0], [event("600001")])
+        self.save(days[1], [event("600001", boards=2), event("600002")])
+        db.save_suspensions(self.conn, days[2], [{"code": "600001", "name": "停牌股", "start": days[2],
+            "end": None, "resume": None, "reason": "测试", "full_day": True}], "synthetic", [])
+        records = db.validated_records(days[2], [
+            event("600002", boards=2), event("600003", boards=2), event("600004")], "live")
+        view = db.date_view(self.conn, days[2], snapshot={"records": records, "source": "live",
+            "note": "", "fetched_at": days[2] + "T11:00:00+08:00"})
+        starts = {r["code"]: r["first_board_date"] for r in [*view["rows"], *view["suspended_rows"]]}
+        self.assertEqual(starts, {"600001": days[0], "600002": days[1], "600003": None, "600004": days[2]})
+
+    def test_limit_down_first_board_dates_follow_the_trading_calendar_and_confirmed_suspension(self):
+        days = ["2025-10-16", "2025-10-17", "2025-10-20"]
+        db.set_settings(self.conn, calendar_dates=days)
+        db.save_suspensions(self.conn, days[1], [{"code": "600002", "name": "停牌股", "start": days[1],
+            "end": None, "resume": days[2], "reason": "测试", "full_day": True}], "synthetic", [])
+        records = [event("600001", boards=2), event("600002", boards=2), event("600003", boards=None),
+                   event("600004"), event("600005", boards=4)]
+        snapshot = {"records": records, "status": "ok", "source": "test", "note": ""}
+        result = db.limit_down_view(self.conn, days[2], snapshot)
+        self.assertEqual({r["code"]: r["first_board_date"] for r in result["rows"]}, {
+            "600001": days[1], "600002": days[0], "600003": None, "600004": days[2], "600005": None})
+        db.set_settings(self.conn, calendar_dates=days[:-1])
+        self.assertEqual(db.limit_down_view(self.conn, days[2], snapshot)["rows"], result["rows"])
+        stale = db.limit_down_view(self.conn, "2025-10-23", snapshot)
+        self.assertTrue(all(r["first_board_date"] is None for r in stale["rows"] if r["boards"] != 1))
+
     def test_st_filter_uses_historical_event_name_after_name_changes(self):
         self.save("2025-10-14", [event("000001", "ST旧名称", boards=2),
                                  event("600001", "历史普通股", boards=3),
@@ -354,9 +384,12 @@ class ArchiveTests(unittest.TestCase):
             "/api/date?exclude_gem=yes",
             "/api/date?exclude_gem=-1",
             "/api/date?exclude_gem=2",
+            "/api/date?exclude_star=yes",
+            "/api/date/sector?exclude_star=2",
             "/api/date/limit-down?date=2025-02-30",
             "/api/date/limit-down?date=2025-10-14&exclude_st=2",
             "/api/date/limit-down?date=2025-10-14&exclude_gem=2",
+            "/api/date/limit-down?date=2025-10-14&exclude_star=2",
             "/api/stock?code=123",
         ):
             with self.subTest(path=path):

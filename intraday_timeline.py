@@ -3,6 +3,7 @@ from contextlib import closing
 from datetime import datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 import json
+import logging
 import math
 from pathlib import Path
 import re
@@ -11,6 +12,7 @@ from statistics import median
 
 import database as db
 import intraday
+import leader_auctions
 import live_pool
 import market_values
 
@@ -70,18 +72,47 @@ def collect_seal_times(archive_path, day, *, force=False, details=False):
     return {"date": day, "count": len(stocks), "cached": False}
 
 
-def date_leaders(archive_path, day, pool, *, previous=None):
+def leader_auction_candidates(archive_path, day, *, supplement_times=False):
+    with closing(db.connect(archive_path)) as conn:
+        snapshot = live_pool.snapshot(conn, day)
+        rows = snapshot["records"] if snapshot else [dict(row) for row in conn.execute(
+            "SELECT code,close,first_time,last_time FROM events WHERE date=?", (day,))]
+    coverage = enrich_seal_times(archive_path, day, rows)
+    if supplement_times and coverage["missing"]:
+        from provider import ProviderError
+        try:
+            collect_seal_times(archive_path, day, force=True)
+        except (ValueError, ProviderError) as exc:
+            logging.warning("%s 早盘换手板自动采集 %s 封板时间暂未补齐：%s", db.now_iso(), day, exc)
+        else:
+            coverage = enrich_seal_times(archive_path, day, rows)
+    candidates = []
+    for row in rows:
+        second = clock_seconds(row.get("first_time"))
+        if second is not None and 34200 <= second <= 41400 and row.get("close"):
+            candidates.append((second, row["code"]))
+    return [code for _, code in sorted(candidates)], coverage["missing"]
+
+
+def collect_leader_auctions(archive_path, day):
+    codes, _ = leader_auction_candidates(archive_path, day)
+    return leader_auctions.collect(archive_path, day, codes)
+
+
+def date_leaders(archive_path, day, pool, *, previous=None, free_float=None):
     """Rank first boards and consecutive boards using the same dated sources."""
     cached = cached_seal_times(archive_path, day)
-    free_float = market_values.cached_free_float_shares(archive_path, day, previous) if pool else {"stocks": {}, "exact_date": True}
-    first = rank_date_leaders([stock for stock in pool if stock["boards"] == 1], cached, free_float)
-    consecutive = rank_date_leaders([stock for stock in pool if stock["boards"] >= 2], cached, free_float)
+    auction_prices = leader_auctions.cached_prices(archive_path, day) if pool else {}
+    if free_float is None:
+        free_float = market_values.cached_free_float_shares(archive_path, day, previous) if pool else {"stocks": {}, "exact_date": True}
+    first = rank_date_leaders([stock for stock in pool if stock["boards"] == 1], cached, free_float, auction_prices)
+    consecutive = rank_date_leaders([stock for stock in pool if stock["boards"] >= 2], cached, free_float, auction_prices)
     return {**first, "consecutive": consecutive, "needs_collection": first["needs_collection"] or consecutive["needs_collection"]}
 
 
-def rank_date_leaders(pool, cached, free_float):
+def rank_date_leaders(pool, cached, free_float, auction_prices):
     morning, afternoon, micro = [], [], []
-    missing_times = missing_caps = 0
+    missing_times = missing_caps = missing_auctions = 0
     retry_free_float = free_float.get("retry_due", not free_float["exact_date"])
     needs_collection = bool(pool) and cached is None
     for stock in pool:
@@ -94,30 +125,34 @@ def rank_date_leaders(pool, cached, free_float):
         else:
             needs_collection = True
         second = clock_seconds(row.get("first_time"))
-        item = dict(row)
-        shares = free_float["stocks"].get(row["code"])
-        value = row["close"] * shares["shares_10k"] * 10000 if row.get("close") and shares else None
-        if market_values.positive_number(value) and (row.get("total_market_cap") is None or value <= row["total_market_cap"] * 1.0001):
-            micro.append({**item, "free_float_market_cap": value, "free_float_date": shares["date"],
-                          "free_float_basis": shares.get("basis", "snapshot"), "free_float_announced_date": shares.get("announced_date")})
+        cap = market_values.free_float_cap_fields(row, free_float["stocks"].get(row["code"]))
+        row.update(cap)
+        if cap:
+            micro.append(row)
         else:
             missing_caps += 1
         if second is None or not (33900 <= second <= 41400 or 46800 <= second <= 54000):
             missing_times += 1
             continue
         if 34200 <= second <= 41400:
-            morning.append(item)
+            match = auction_prices.get(row["code"])
+            # Stocks in this pool sealed at the limit; an A-share price tick is one cent.
+            if match is None or not row.get("close"):
+                missing_auctions += 1
+            elif cents(row["close"]) - cents(match) > 2:
+                morning.append(row)
         if second >= 46800:
-            afternoon.append(item)
+            afternoon.append(row)
     for rows in (morning, afternoon):
         rows.sort(key=lambda row: (clock_seconds(row["first_time"]), row["code"]))
     micro.sort(key=lambda row: (row["free_float_market_cap"], clock_seconds(row["first_time"]) if clock_seconds(row["first_time"]) is not None else 86400, row["code"]))
-    return {"morning": {"rows": morning[:3], "missing": missing_times},
+    return {"morning": {"rows": morning[:3], "missing": missing_times + missing_auctions, "auction_missing": missing_auctions,
+                        "note": "早盘换手板需核实 09:25 竞价成交价后才能入榜" if missing_auctions else ""},
             "afternoon": {"rows": afternoon[:3], "missing": missing_times},
             "micro": {"rows": micro[:3], "missing": missing_caps, "needs_collection": bool(missing_caps and retry_free_float),
                       "retry_at": free_float.get("retry_at") if missing_caps else None,
                       "note": free_float.get("note", "") if missing_caps else ""},
-            "needs_collection": bool(pool) and (needs_collection or bool(missing_caps and retry_free_float))}
+            "needs_collection": bool(pool) and (needs_collection or bool(missing_auctions) or bool(missing_caps and retry_free_float))}
 
 
 def enrich_seal_times(archive_path, day, pool):
@@ -126,6 +161,8 @@ def enrich_seal_times(archive_path, day, pool):
         supplement = cached["stocks"].get(stock["code"]) if cached else None
         if not supplement or not stock.get("close") or not supplement.get("close") or cents(stock["close"]) != cents(supplement["close"]):
             continue
+        if stock.get("total_market_cap") is None and (total_cap := supplement.get("total_market_cap")) is not None:
+            stock["total_market_cap"] = total_cap
         for field in ("first_time", "last_time"):
             if not stock.get(field) and clock_seconds(supplement.get(field)) is not None:
                 stock[field] = supplement[field]

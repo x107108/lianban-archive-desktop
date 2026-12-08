@@ -31,6 +31,7 @@ class LocalStorageTests(unittest.TestCase):
         self.patch(app.suspension.Refresher, "maybe_refresh_cycles")
         self.patch(app.live_update, "refresh")
         self.patch(app.live_pool, "refresh")
+        self.patch(app.leader_refresh.Refresher, "run")
         self.patch(app.closing_speed, "collect")
         self.patch(app.seal_monitor.Refresher, "_run")
         self.patch(app.seven_boards, "collect")
@@ -64,12 +65,37 @@ class LocalStorageTests(unittest.TestCase):
         self.assertEqual(status, 202, result)
         return self.wait_for_storage(result)
 
-    def wait_for_storage(self, result):
+    def wait_for_storage(self, result, route="/api/settings/storage"):
         deadline = monotonic() + 10
         while result["status"] in ("choosing", "switching") and monotonic() < deadline:
             sleep(.02)
-            _, result = self.request()
+            _, result = self.request(route)
         return result
+
+    def test_ebk_location_defaults_to_desktop_and_persists_independently(self):
+        route = "/api/settings/industry-ebk"
+        self.assertEqual(self.request(route)[1]["directory"], str(local_storage.desktop_directory()))
+        self.target.mkdir()
+        with patch.object(local_storage, "pick_directory", return_value=str(self.target)) as picker:
+            status, pending = self.request(route, {"choose": True})
+            self.assertEqual((status, pending["status"]), (202, "choosing"))
+            saved = self.wait_for_storage(pending, route)
+        self.assertEqual(picker.call_args.args[1], "选择 EBK 导出文件夹")
+        self.assertEqual((saved["status"], saved["directory"]), ("saved", str(self.target)))
+        self.assertFalse(self.config.exists())
+        self.assertEqual(self.server.db_path, self.source)
+        with app.LocalServer(0, self.source, self.config) as restarted:
+            self.assertEqual(restarted.ebk_directory, self.target)
+        with patch.object(local_storage, "pick_directory", return_value=""):
+            _, pending = self.request(route, {"choose": True})
+            self.assertEqual(self.wait_for_storage(pending, route)["directory"], str(self.target))
+
+    def test_ebk_location_rejects_non_folder_and_external_changes(self):
+        route = "/api/settings/industry-ebk"
+        self.assertEqual(self.request(route, {"directory": "relative"})[0], 400)
+        self.assertEqual(self.request(route, {"directory": str(self.source)})[0], 400)
+        self.assertEqual(self.request(route, {"directory": str(self.source.parent)}, Origin="https://other.example")[0], 403)
+        self.assertFalse(self.server.ebk_config.exists())
 
     def test_picking_a_folder_switches_without_a_second_post(self):
         with patch.object(local_storage, "pick_directory", return_value=str(self.target)) as picker:
@@ -118,6 +144,7 @@ class LocalStorageTests(unittest.TestCase):
             self.assertEqual(self.server.closing_speed_collector.archive_path, active)
             self.assertEqual(self.server.seal_refresher.archive_path, active)
             self.assertEqual(self.server.archive_refresher.path, active)
+            self.assertEqual(self.server.leader_refresher.path, active)
             self.assertEqual(intraday_timeline.cached_seal_times(active, "2026-11-27")["source"], "synthetic")
             self.assertEqual((self.target / "raw" / raw.name).read_text(encoding="utf-8"), "{}")
             self.assertEqual(self.request("/api/stock-note?code=000001")[1]["content"], "原备注")

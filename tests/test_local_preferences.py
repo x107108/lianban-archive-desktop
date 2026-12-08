@@ -50,6 +50,13 @@ class LocalPreferenceTests(unittest.TestCase):
         self.assertIsNone(app.read_api(public, "/api/settings/preferences"))
         self.assertNotIn("personal_preferences", app.read_api(public, "/api/meta")["capabilities"])
 
+    def test_market_filters_round_trip_independently(self):
+        _, first = self.request()
+        filters = {"exclude_bse": False, "relation_exclude_bse": True, "seven_bse": False,
+                   "abnormal_bse": True, "compare_bse": False, "exclude_star": False, "abnormal_star": True}
+        self.assertEqual(self.request({"storage_id": first["storage_id"], "values": filters})[0], 200)
+        self.assertEqual(self.request()[1]["values"], filters)
+
     def test_validates_before_saving_and_refuses_stale_or_external_writes(self):
         _, state = self.request()
         body = {"storage_id": state["storage_id"], "values": {"relation_height": 800}}

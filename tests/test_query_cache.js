@@ -14,8 +14,8 @@ const json = (value, tag = 'W/"first"') => new Response(JSON.stringify(value), {
   headers: {"Content-Type": "application/json", ...(tag ? {ETag: tag} : {})},
 });
 let next;
-function reload(storage = {open: async () => store}) {
-  const context = vm.createContext({state: {requests: {}, meta: {capabilities: {}}}, AbortController, setTimeout, clearTimeout,
+function reload(storage = {open: async () => store}, timer = setTimeout) {
+  const context = vm.createContext({state: {requests: {}, meta: {capabilities: {}}}, TypeError, AbortController, setTimeout: timer, clearTimeout,
     caches: storage, fetch: async (path, options) => {calls.push({path, options}); return next(path, options);}});
   vm.runInContext(source.slice(source.indexOf("async function request("), source.indexOf("function showError(")), context);
   return context;
@@ -103,5 +103,66 @@ function reload(storage = {open: async () => store}) {
     const error = new Error("canceled"); error.name = "AbortError"; throw error;
   };
   assert.equal(await page.request(path, "stock"), null, "existing cancellation behavior is preserved");
-  console.log("Persistent query cache: refresh reuse, 304 validation, fresh edits, bounded storage and error fallbacks passed.");
+
+  const waits = [], retries = [];
+  const editor = reload(null, (callback, delay) => {
+    if (delay === 30000) return setTimeout(callback, delay);
+    waits.push(delay);
+    return setTimeout(callback, 1);
+  });
+  editor.state.meta.capabilities.personal_preferences = true;
+  const options = {reuse: true, onReadRetry: attempt => retries.push(attempt)};
+  const tagPath = "/api/stock-tags?code=605198", notePath = "/api/stock-note?code=605198";
+  let attempts = 0;
+  next = async url => {
+    if (url === notePath) return json({entries: []});
+    if (++attempts === 1) throw new TypeError("Failed to fetch");
+    if (attempts === 2) return new Response("Temporarily unavailable", {status: 503});
+    return json({tags: ["饮料"]});
+  };
+  const start = calls.length;
+  const [tags, notes] = await Promise.all([editor.request(tagPath, "tags", options), editor.request(notePath, "stock-note", options)]);
+  assert.deepEqual(tags.tags, ["饮料"]);
+  assert.deepEqual(notes.entries, []);
+  assert.equal(calls.slice(start).filter(call => call.path === notePath).length, 1, "a successful pane is not reread");
+  assert.deepEqual(waits, [1000, 3000]);
+  assert.deepEqual(retries, [1, 2]);
+  retries.length = 0;
+  next = async () => {
+    const response = json({entries: []});
+    if (!retries.length) response.json = async () => {throw new TypeError("connection interrupted while reading");};
+    return response;
+  };
+  assert.deepEqual((await editor.request(notePath, "stock-note", options)).entries, []);
+  assert.deepEqual(retries, [1], "a connection lost while reading the response body retries the affected pane");
+  next = async () => {throw new TypeError("Failed to fetch");};
+  retries.length = 0;
+  const beforeOutage = calls.length;
+  await assert.rejects(editor.request(tagPath, "tags", options));
+  assert.equal(calls.length - beforeOutage, 3);
+  assert.deepEqual(retries, [1, 2], "a persistent outage stops after two automatic retries");
+
+  retries.length = 0;
+  const beforeWrite = calls.length;
+  await assert.rejects(editor.request("/api/stock-note", "save-note", {method: "POST", onReadRetry: options.onReadRetry}));
+  await assert.rejects(editor.request("/api/meta", "meta"));
+  next = async () => new Response('{"error":"股票代码无效"}', {status: 400});
+  await assert.rejects(editor.request(tagPath, "tags", options), /股票代码无效/);
+  assert.equal(calls.length - beforeWrite, 3);
+  assert.deepEqual(retries, [], "writes, permanent errors and unrelated reads must never be replayed");
+
+  const newerPath = "/api/stock-tags?code=000001";
+  next = async url => {
+    if (url === newerPath) return json({code: "000001"});
+    throw new TypeError("Failed to fetch");
+  };
+  let newer;
+  const beforeSwitch = calls.length;
+  const stale = editor.request(tagPath, "tags", {onReadRetry: () => {
+    queueMicrotask(() => {newer = editor.request(newerPath, "tags", options);});
+  }});
+  assert.equal(await stale, null);
+  assert.equal((await newer).code, "000001");
+  assert.deepEqual(calls.slice(beforeSwitch).map(call => call.path), [tagPath, newerPath], "switching stocks cancels a waiting retry");
+  console.log("Query cache and editor reads: cache validation, bounded retries, independent panes and cancellation passed.");
 })().catch(error => {console.error(error); process.exitCode = 1;});

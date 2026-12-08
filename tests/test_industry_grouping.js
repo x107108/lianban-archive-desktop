@@ -113,8 +113,8 @@ const codeRows = [stock("001234",1,["甲","乙"]),stock("001235",2,["甲"]),
 const codeBefore = JSON.stringify(codeRows);
 const codeHTML = context.renderIndustryColumns(codeRows);
 const codeGroups = [...new Set([...codeHTML.matchAll(/data-group-label="([^"]+)"/g)].map(match=>match[1]))];
-assert.deepEqual(codeGroups,["0001","1234","000","001","123","124","134","135","234","345","未匹配"],"three/four-digit multiset matches within the final four digits form columns");
-assert.ok(codeHTML.includes("按代码分组分列") && codeHTML.includes("代码后四位 · 4 → 3 位数字异位匹配"));
+assert.deepEqual(codeGroups,["0001","1234","123X","345X","000","001","123","124","134","135","234","345","未匹配"],"four-digit groups precede same-position matches and ordinary three-digit groups");
+assert.ok(codeHTML.includes("按代码分组分列") && codeHTML.includes("代码后四位 · X 表示可不同的一位"));
 assert.ok(codeHTML.includes('<strong>8</strong> 只股票'),"cross-group duplicates do not inflate the stock total");
 for (const token of ["1234","123","234"]) {
   assert.equal(occurrences(cellHTML(codeHTML,token),"001234"),1);
@@ -142,6 +142,25 @@ assert.equal(context.codeDigits({code:"000001"}),"0001");
 assert.equal(context.codeDigits({code:"１２３４５６"}),"");
 assert.deepEqual(Array.from(context.orderCodeGroups(new Map(),"#")),[]);
 
+const similarRows = [stock("600839",1,[]),stock("603038",1,[]),stock("603838",1,[])];
+const similarHTML = context.renderIndustryColumns(similarRows);
+for (const code of ["603038", "603838"]) {
+  assert.equal(occurrences(cellHTML(similarHTML,"3X38"),code),1);
+  assert.equal(occurrences(cellHTML(similarHTML,"338"),code),1,"same-position groups coexist with shared-digit groups");
+}
+assert.equal(occurrences(cellHTML(similarHTML,"3X38"),"600839"),0,"different positions cannot qualify for the same-position group");
+assert.equal(occurrences(cellHTML(similarHTML,"038"),"600839"),1);
+assert.ok(similarHTML.indexOf('data-group-label="3X38"') < similarHTML.indexOf('data-group-label="038"'));
+
+const changes = [["009234","X234"],["001934","1X34"],["001294","12X4"],["001239","123X"]];
+const positionHTML = context.renderIndustryColumns([stock("001234",1,[]), ...changes.map(([code])=>stock(code,2,[]))]);
+for (const [code, token] of changes) {
+  assert.equal(occurrences(cellHTML(positionHTML,token),"001234"),1);
+  assert.equal(occurrences(cellHTML(positionHTML,token,2),code),1,"any of the four positions may vary across board heights");
+}
+const identicalHTML = context.renderIndustryColumns([stock("001234",1,[]),stock("601234",1,[])]);
+assert.doesNotMatch(identicalHTML,/data-group-label="[0-9]*X[0-9]*"/,"identical suffixes do not create a group for a differing position");
+
 const anagramRows = [stock("001234",1,[]),stock("004321",2,[])];
 const anagramHTML = context.renderIndustryColumns(anagramRows);
 for (const token of ["1234","123","124","134","234"]) {
@@ -168,11 +187,17 @@ for (const token of ["0001","000","001"]) for (const code of ["000001","600100"]
 }
 
 context.state.grouping="industry";
-const metadataCard = context.renderStockCard({...pinyinRows[0],blacklisted:true,registered_address:"福建<&地址"});
-assert.ok(metadataCard.includes('<div class="industry-stock-meta"><span class="row-stock-code">600802</span><span class="stock-initials" title="股票名称首字母：FJSN">FJSN</span><span class="stock-location"'),"code, full initials and province are separate, ordered sibling fields in every layout");
-assert.ok(!metadataCard.includes("地址") && !metadataCard.includes('class="stock-location" tabindex'), "province is plain metadata without a detailed address tooltip");
+const metadataCard = context.renderStockCard({...pinyinRows[0],blacklisted:true,registered_province:"福建省",registered_address:"福建<&地址",total_market_cap:10_441_864_363.41});
 const metadata = metadataCard.split('<div class="industry-stock-meta">')[1].split('</div>')[0];
-assert.ok(!metadata.includes("stock-blacklist-badge"),"blacklist status cannot interrupt the three metadata fields");
+assert.equal(metadata, '<span class="row-stock-code">600802</span><span class="stock-initials" title="股票名称首字母：FJSN">FJSN</span><span class="stock-market-cap" title="总市值">104.42 亿</span>');
+assert.match(metadataCard, /<div class="stock-tags"><span class="stock-tag stock-region-tag"><svg[^>]*aria-hidden="true"[^>]*>.*<\/svg>福建<\/span><span class="stock-tag">水泥<\/span>/);
+assert.ok(!metadataCard.includes("地址"), "the region tag only displays the province");
+const pairedCard = context.renderStockCard({...pinyinRows[0],total_market_cap:10_441_864_363.41,
+  free_float_market_cap:4_939_772_607,free_float_date:"2026-12-03"});
+assert.match(pairedCard, />FJSN<\/span><span class="stock-market-cap"><span title="总市值（亿元）">104\.42<\/span> \/ <span title="自由流通市值 · 股本日期 2026-12-03">49\.40 亿<\/span><\/span>/);
+assert.doesNotMatch(context.renderStockCard({...pinyinRows[0],registered_province:null}), /stock-region-tag/);
+assert.ok(!context.renderStockCard(pinyinRows[0]).includes("stock-market-cap"),"unavailable market caps leave the existing line intact");
+assert.ok(!metadata.includes("stock-blacklist-badge"),"blacklist status stays out of the metadata line");
 assert.ok(metadataCard.includes('class="stock-blacklist-badge">黑名单'),"blacklist status remains visible on the card");
 assert.ok(context.renderStockCard(stock("000000",1,[])).includes('title="股票名称首字母：暂未获取">—</span>'),"missing initials keep their metadata position without inventing a name");
 console.log("Cross-height tags, pinyin overlaps, final-four-digit code multiset groups with multiplicity and three/four-digit overlaps, deduplication and card metadata: passed.");

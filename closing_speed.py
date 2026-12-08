@@ -49,7 +49,7 @@ def cached_minute_prices(archive_path, day):
     return cached_points
 
 
-def view(conn, archive_path, day, *, exclude_st=False, exclude_gem=False):
+def view(conn, archive_path, day, *, exclude_st=False, exclude_gem=False, exclude_star=False, exclude_bse=False):
     now = datetime.now(db.TZ)
     waiting = day == now.date().isoformat() and now.hour * 60 + now.minute < 900
     snapshot = {} if waiting else cached(archive_path, day) or {}
@@ -60,7 +60,9 @@ def view(conn, archive_path, day, *, exclude_st=False, exclude_gem=False):
     members = [row for row in snapshot.get("stocks", {}).values()
                if (symbol := a_share_symbol(row["code"])) and row.get("symbol", symbol) == symbol
                and (not exclude_st or not db.is_st_name(row["name"]))
-               and (not exclude_gem or db.market_for(row["code"]) != "创业板")]
+               and (not exclude_gem or db.market_for(row["code"]) != "创业板")
+               and (not exclude_star or db.market_for(row["code"]) != "科创板")
+               and (not exclude_bse or not symbol.startswith("bj"))]
     ready = [row for row in members if "start_price" in row]
     ranked = []
     for row in ready:

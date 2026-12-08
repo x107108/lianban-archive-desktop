@@ -26,12 +26,15 @@ def stock(code, first="09:31:00", cap=2_000_000_000, **extra):
 
 
 class DateLeaderTests(unittest.TestCase):
-    def rank(self, rows, supplements=None, archive="unused"):
+    def rank(self, rows, supplements=None, archive="unused", auction_prices=None):
         cached = {"stocks": {r["code"]: dict(r) for r in rows}} if supplements is None else supplements
+        if auction_prices is None:
+            auction_prices = {r["code"]: r["close"] - 0.1 for r in rows}
         shares = {r["code"]: {"date": DAY, "shares_10k": r.get("free_float", 1_000_000_000) / r["close"] / 10000}
                   for r in rows if r.get("free_float", 1_000_000_000) is not None}
         before = deepcopy(rows)
         with patch.object(timeline, "cached_seal_times", return_value=cached), \
+                patch.object(timeline.leader_auctions, "cached_prices", return_value=auction_prices), \
                 patch.object(mv, "cached_free_float_shares", return_value={"stocks": shares, "exact_date": True}):
             result = timeline.date_leaders(archive, DAY, rows)
         self.assertEqual(rows, before)
@@ -83,6 +86,39 @@ class DateLeaderTests(unittest.TestCase):
         self.assertTrue(all(consecutive[key]["missing"] == 1 for key in ("morning", "afternoon", "micro")))
         empty = self.rank(rows[:3], supplements=None)
         self.assertTrue(all(not empty[key]["rows"] for key in ("morning", "afternoon", "micro")))
+
+    def test_morning_requires_an_auction_price_at_least_three_ticks_below_limit(self):
+        for boards in (1, 2):
+            with self.subTest(boards=boards):
+                rows = [stock("000721", "09:30:00", close=6.07, boards=boards),
+                        stock("002527", "09:30:00", close=11.12, boards=boards),
+                        stock("000003", "10:10:00", boards=boards),
+                        stock("000004", "09:31:00", close=10.12, boards=boards),
+                        stock("000005", "09:32:00", close=10.12, boards=boards),
+                        stock("000006", "09:30:00", close=11.12, boards=boards)]
+                result = self.rank(rows, auction_prices={"000721": 6.07, "002527": 11.11,
+                                   "000004": 10.10, "000005": 10.09, "000006": 11.09})
+                ranked = result if boards == 1 else result["consecutive"]
+                self.assertEqual([row["code"] for row in ranked["morning"]["rows"]], ["000006", "000005"])
+                self.assertEqual(ranked["morning"]["missing"], 1)
+                self.assertEqual(ranked["morning"]["auction_missing"], 1)
+                self.assertTrue(result["needs_collection"])
+                self.assertEqual(ranked["afternoon"]["missing"], 0)
+                self.assertEqual(ranked["micro"]["missing"], 0)
+
+    def test_collects_only_that_days_morning_candidates_including_later_seals(self):
+        root = Path(__file__).parent / "test-data" / ("leader-auctions-" + uuid4().hex)
+        root.mkdir(parents=True)
+        archive = root / "archive.sqlite3"
+        with closing(db.connect(archive)) as conn:
+            db.save_day(conn, DAY, [stock("000001", "13:00:00"), stock("000002", "09:25:00"),
+                        stock("000003", "11:30:00"), stock("000004", None), stock("000005", "09:30:00")], "fixture")
+            db.save_day(conn, "2026-11-26", [stock("000006", "09:31:00")], "fixture")
+        supplements = {"stocks": {"000004": stock("000004", "09:30:09")}, "source": "fixture"}
+        with patch.object(timeline, "cached_seal_times", return_value=supplements), \
+                patch.object(timeline.leader_auctions, "collect", return_value=3) as collect:
+            self.assertEqual(timeline.collect_leader_auctions(archive, DAY), 3)
+            collect.assert_called_once_with(archive, DAY, ["000005", "000004", "000003"])
 
     def test_micro_ranks_by_free_float_value_without_a_total_value_threshold(self):
         rows = [stock("000009", "13:01:00", 10_000_000_000, free_float=600_000_000),

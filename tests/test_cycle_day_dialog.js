@@ -1,11 +1,15 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
-const source = fs.readFileSync(require("node:path").join(__dirname, "../web/app.js"), "utf8");
+const path = require("node:path");
+const source = fs.readFileSync(path.join(__dirname, "../web/app.js"), "utf8");
+const html = fs.readFileSync(path.join(__dirname, "../web/index.html"), "utf8");
+const filterGroup = html.match(/<div\b[^>]*\bid="cycle-day-filters"[^>]*>/);
+assert.ok(filterGroup && !/\bhidden\b/.test(filterGroup[0]), "the shared ladder filter group is visible in the template");
 const elements = new Map(), requests = [];
 const element = id => {
   if (!elements.has(id)) elements.set(id, {
-    value: "", innerHTML: "", textContent: "", open: false, scrollTop: 300, attributes: {}, listeners: {},
+    value: "", innerHTML: "", textContent: "", open: false, hidden: false, scrollTop: 300, attributes: {}, listeners: {},
     reportValidity() { return true; },
     setAttribute(name, value) { this.attributes[name] = value; },
     addEventListener(name, fn) { this.listeners[name] = fn; },
@@ -49,15 +53,27 @@ const rows = [row("000003", 1, "09:40:00"), row("000002", 3, "09:35:00"),
 const before = JSON.stringify(rows);
 context.state.latestLimitUps = new Map([["000001", 2], ["000003", 1]]);
 const result = element("cycle-day-results"), date = element("cycle-day-date");
+const stockCards = rows.map(row => {
+  const card = {dataset: {cardCode: row.code}, marker: "", classes: new Set(row.blacklisted ? ["blacklisted-stock"] : [])};
+  card.classList = {toggle(name, active) { active ? card.classes.add(name) : card.classes.delete(name); }};
+  card.querySelector = () => card.marker ? {outerHTML: card.marker, remove() { card.marker = ""; }} : null;
+  card.firstElementChild = {insertAdjacentHTML(position, markup) { assert.equal(position, "afterend"); card.marker = markup; }};
+  return card;
+});
+result.querySelectorAll = () => stockCards.filter(card => result.innerHTML.includes(`data-card-code="${card.dataset.cardCode}" data-highlight-latest`));
+result.querySelector = () => null;
 (async () => {
   const pending = context.openCycleDayDialog("2026-07-28");
   assert.equal(element("cycle-day-dialog").open, true);
   assert.equal(date.value, "2026-07-28", "defaults to the first-board day, not the parent query day or cycle end");
   assert.ok(element("cycle-day-context").textContent.includes("默认首板日：2026.07.28"));
-  assert.equal(element("cycle-day-filters").hidden, true, "the stock cycle keeps its existing dialog controls");
+  assert.equal(element("cycle-day-filters").hidden, false, "the stock cycle shows both filters");
+  const st = element("cycle-day-exclude-st"), gem = element("cycle-day-exclude-gem");
+  assert.equal(st.checked, true);
+  assert.equal(gem.checked, true);
   assert.equal(result.attributes["aria-busy"], "true");
   assert.ok(result.innerHTML.includes("正在加载"));
-  assert.equal(requests[0].url, "/api/date?date=2026-07-28&sector=0", "the full ladder only needs the day's stocks");
+  assert.equal(requests[0].url, "/api/date?date=2026-07-28&sector=0&exclude_st=1&exclude_gem=1&exclude_bse=1");
   assert.equal(requests[0].channel, "cycle-day");
   requests[0].resolve({rows, data_status: "ok", suspended_rows: [row("999999", 8, "09:25:00")]});
   await pending;
@@ -66,10 +82,35 @@ const result = element("cycle-day-results"), date = element("cycle-day-date");
     ["000001", "000002", "000004", "000003"], "height descending, then first seal ascending; unknown times last");
   assert.ok(result.innerHTML.indexOf('aria-label="3板股票"') < result.innerHTML.indexOf('aria-label="首板股票"'));
   assert.ok(!result.innerHTML.includes("999999"), "suspended leaders are not today's limit-up stocks");
-  const cards = [...result.innerHTML.matchAll(/<li class="industry-stock [\s\S]*?<\/li>/g)].map(match => match[0]);
-  assert.ok(cards[0].includes("latest-limit-up blacklisted-stock") && cards[3].includes("latest-limit-up"), "today's limit-ups are distinguished, including blacklisted stocks");
-  assert.ok(cards[0].includes('title="最新交易日 2026.11.23 涨停 · 2 板"') && cards[0].includes(">11.23 涨停</span>"), "the badge identifies today's date and board count rather than the historical day's height");
-  assert.ok(!cards[1].includes("latest-limit-up") && !cards[1].includes("latest-limit-badge"), "ordinary historical stocks do not receive today's marker");
+  const [firstBoard, ordinary, blacklisted] = stockCards;
+  assert.match(result.innerHTML, /title="最新交易日 2026.11.23 涨停 · 2 板">11.23 涨停<\/span>/);
+  const updateHighlights = () => context.updateStockCardHighlights(result, date.value);
+  updateHighlights();
+  assert.ok(blacklisted.classes.has("latest-limit-up") && blacklisted.classes.has("blacklisted-stock") && firstBoard.classes.has("latest-limit-up"));
+  assert.match(blacklisted.marker, /title="最新交易日 2026.11.23 涨停 · 2 板">11.23 涨停<\/span>/);
+  assert.equal(ordinary.marker, "", "only current limit-ups get a badge");
+
+  context.state.meta.live = {date: "2026-11-24"};
+  context.state.liveLimitUps = new Map();
+  result.scrollTop = 240;
+  updateHighlights();
+  assert.equal(blacklisted.marker, "", "a newer session waiting for a snapshot never falls back to yesterday");
+  assert.equal(firstBoard.classes.has("latest-limit-up"), false);
+  context.state.liveLimitUps.set("000002", 4);
+  updateHighlights();
+  assert.match(ordinary.marker, /title="最新交易日 2026.11.24 涨停（暂定） · 4 板">11.24 涨停（暂定）<\/span>/);
+  assert.ok(ordinary.classes.has("latest-limit-up"));
+  assert.equal(blacklisted.marker, "");
+  assert.equal(result.scrollTop, 240, "refreshing badges leaves the ladder scroll alone");
+  date.value = "2026-11-24";
+  updateHighlights();
+  assert.equal(ordinary.marker, "", "the latest ladder itself needs no duplicate badge");
+  date.value = "2026-07-28";
+  context.state.meta.latest_date = "2026-11-24";
+  context.state.latestLimitUps = new Map([["000003", 2]]);
+  updateHighlights();
+  assert.equal(ordinary.marker, "", "the confirmed close replaces provisional membership");
+  assert.match(firstBoard.marker, /title="最新交易日 2026.11.24 涨停 · 2 板">11.24 涨停<\/span>/);
   assert.match(result.innerHTML, /data-stock-detail-link href="\?date=2026-07-28&amp;code=000001" target="_blank" rel="noopener noreferrer"/);
   assert.ok(!result.innerHTML.includes("data-stock-code=") && !result.innerHTML.includes("data-edit-stock-"), "modal links bypass in-page navigation and cards are read-only");
   for (const text of ["测试&lt;&amp;股", "新能源 / 光伏", "黑名单", "stock-bond-badge", "江苏", ">YB</span>", rows[2].note]) {
@@ -87,7 +128,7 @@ const result = element("cycle-day-results"), date = element("cycle-day-date");
   const currentHTML = result.innerHTML;
   requests[1].resolve({rows}); await old;
   assert.equal(result.innerHTML, currentHTML, "a previous date cannot replace the current date");
-  assert.ok(currentHTML.includes("当日暂无涨停记录"));
+  assert.ok(currentHTML.includes("当前筛选下暂无涨停股票"));
   assert.equal(element("cycle-day-next").disabled, true);
   const missing = context.loadCycleDay();
   requests[3].resolve({rows: [], data_status: "missing", coverage_note: "资料缺失"}); await missing;
@@ -106,7 +147,7 @@ const result = element("cycle-day-results"), date = element("cycle-day-date");
   element("close-cycle-day").listeners.click();
   requests[7].resolve({rows: []}); await closing;
   assert.equal(requests[7].controller.aborts, 1, "closing cancels pending work");
-  assert.ok(!result.innerHTML.includes("当日暂无涨停记录"), "closed modal ignores a late response");
+  assert.ok(result.innerHTML.includes("正在加载"), "closed modal ignores a late response");
 
   context.state.relationships = null;
   context.handleRelationClick({target: {closest: selector => selector === "[data-cycle-day]"
@@ -117,18 +158,17 @@ const result = element("cycle-day-results"), date = element("cycle-day-date");
   requests[8].resolve({rows: []}); await new Promise(resolve => setImmediate(resolve));
 
   element("close-cycle-day").listeners.click();
-  const st = element("cycle-day-exclude-st"), gem = element("cycle-day-exclude-gem");
-  const defaultLoad = context.openCycleDayDialog("2026-07-28", true, "个股最相似日");
+  const defaultLoad = context.openCycleDayDialog("2026-07-28");
   const defaultRequest = requests.at(-1);
   assert.equal(element("cycle-day-filters").hidden, false);
   assert.equal(st.checked, true);
   assert.equal(gem.checked, true);
-  assert.equal(defaultRequest.url, "/api/date?date=2026-07-28&sector=0&exclude_st=1&exclude_gem=1");
+  assert.equal(defaultRequest.url, "/api/date?date=2026-07-28&sector=0&exclude_st=1&exclude_gem=1&exclude_bse=1");
 
   st.checked = false;
   st.listeners.change();
   const stRequest = requests.at(-1);
-  assert.equal(stRequest.url, "/api/date?date=2026-07-28&sector=0&exclude_st=0&exclude_gem=1");
+  assert.equal(stRequest.url, "/api/date?date=2026-07-28&sector=0&exclude_st=0&exclude_gem=1&exclude_bse=1");
   assert.equal(defaultRequest.controller.aborts, 1);
   defaultRequest.resolve({rows, data_status: "ok"}); await defaultLoad;
   assert.equal(result.attributes["aria-busy"], "true", "an earlier request for the same date cannot finish the current load");
@@ -140,22 +180,32 @@ const result = element("cycle-day-results"), date = element("cycle-day-date");
   gem.checked = false;
   gem.listeners.change();
   const gemRequest = requests.at(-1);
-  assert.equal(gemRequest.url, "/api/date?date=2026-07-28&sector=0&exclude_st=0&exclude_gem=0");
+  assert.equal(gemRequest.url, "/api/date?date=2026-07-28&sector=0&exclude_st=0&exclude_gem=0&exclude_bse=1");
   const gemRow = row("300001", 1, "09:40:00");
   gemRequest.resolve({rows: [stRow, gemRow], data_status: "ok"}); await new Promise(resolve => setImmediate(resolve));
   assert.ok(result.innerHTML.includes('data-card-code="300001"'));
   assert.equal(context.state.excludeST, true, "the modal ST filter does not modify the overview preference");
   assert.equal(context.state.excludeGEM, false, "the modal ChiNext filter does not modify the overview preference");
 
+  const bse = element("cycle-day-exclude-bse");
+  assert.equal(bse.checked, true);
+  bse.checked = false;
+  bse.listeners.change();
+  const bseRequest = requests.at(-1);
+  assert.match(bseRequest.url, /exclude_bse=0$/);
+  bseRequest.resolve({rows: [row("920871", 1, "09:45:00")], data_status: "ok"});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(result.innerHTML.includes('data-card-code="920871"'));
   element("cycle-day-next").listeners.click();
   const nextRequest = requests.at(-1);
-  assert.equal(nextRequest.url, "/api/date?date=2026-07-29&sector=0&exclude_st=0&exclude_gem=0", "changing date retains modal filters");
+  assert.equal(nextRequest.url, "/api/date?date=2026-07-29&sector=0&exclude_st=0&exclude_gem=0&exclude_bse=0", "changing date retains modal filters");
   nextRequest.resolve({rows: [], data_status: "ok"}); await new Promise(resolve => setImmediate(resolve));
+  assert.ok(result.innerHTML.includes("当日暂无涨停记录"), "no filters leaves the unfiltered empty state");
   element("close-cycle-day").listeners.click();
   const reopened = context.openCycleDayDialog("2026-07-28", true, "板块最相似日");
   const reopenRequest = requests.at(-1);
   assert.equal(reopenRequest.url, defaultRequest.url, "reopening a similarity dialog restores both defaults");
   reopenRequest.resolve({rows: [], data_status: "ok"}); await reopened;
   assert.ok(result.innerHTML.includes("当前筛选下暂无涨停股票"));
-  console.log("Historical cycle day modal: full ladder, navigation, independent filters, and stale response handling passed.");
+  console.log("Historical cycle day modal: screened ladder, navigation, independent filters, and stale response handling passed.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

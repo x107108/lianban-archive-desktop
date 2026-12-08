@@ -205,7 +205,7 @@ test("abnormal metrics always render upward estimates even for legacy downward l
   assert.equal(calls.length, 2);
 });
 
-test("abnormal metrics hide only unmonitored stocks over 50 points away until viewing more", async () => {
+test("abnormal metrics rank by today's remaining points and hide only unmonitored stocks over 50", async () => {
   const cases = [
     {code: "600001", today: {price: 20, space: 50.01}},
     {code: "600003", today: {price: 20, space: 50}},
@@ -213,20 +213,25 @@ test("abnormal metrics hide only unmonitored stocks over 50 points away until vi
     {code: "600005", today: {price: null, space: 80}},
     {code: "600006", today: {price: 20, space: null}},
     {code: "600007", today: {price: 20, space: 80, reached: true}},
-    {code: "600008", today: {price: 20, space: 10}, next: {price: 40, space: 90}},
+    {code: "600008", today: {price: 20, pct: 55, space: 10}, next: {price: 40, space: 90}},
     {code: "600009", error: "行情暂缺"},
   ];
-  const candidates = cases.map(({code, monitored}) => ({code, name: "样本" + code, monitored}));
+  const candidates = cases.map(({code, monitored}) => ({code, name: "样本" + code, monitored,
+    monitor_period: monitored ? {start: "2026-11-30", end: "2026-12-14"} : null}));
   const {page, element, listeners, calls} = makePage(candidates, codes =>
     cases.filter(row => codes.includes(row.code)));
-  const visible = () => candidates.filter(row => element("abnormal-metrics-rows").innerHTML.includes(row.code))
-    .map(row => row.code);
+  const visible = () => [...element("abnormal-metrics-rows").innerHTML.matchAll(/data-stock-detail-link href="[^"<>]*code=(\d{6})"/g)]
+    .map(match => match[1]);
   const more = element("abnormal-more");
 
   page.restore(new URLSearchParams({date: day}));
   await page.load();
-  assert.deepEqual(visible(), candidates.slice(1).map(row => row.code));
-  assert.match(element("abnormal-metrics-rows").innerHTML, /样本600004.*重点监控/);
+  assert.deepEqual(visible(), ["600007", "600008", "600003", "600004", "600005", "600006", "600009"]);
+  assert.match(element("abnormal-metrics-rows").innerHTML,
+    /样本600004<\/a><\/strong><span class="abnormal-flag">重点监控<span class="abnormal-flag-period">2026-11-30 至 2026-12-14<\/span><\/span>/);
+  const cells = element("abnormal-metrics-rows").innerHTML.split("样本600008")[1].split("</tr>")[0];
+  assert.match(cells, /<strong>¥20\.00<\/strong><small>[^<]*\+55\.00% · 距 <strong class="abnormal-positive">10\.00<\/strong> 个百分点<\/small>/);
+  assert.match(cells, /<strong>¥40\.00<\/strong><small>.*距 <strong class="abnormal-positive">90\.00<\/strong> 个百分点<\/small>/);
   assert.match(element("abnormal-metrics-status").textContent, /已收起 1 只/);
   assert.match(html, /id="abnormal-more"[^>]*>查看更多<\/button>/);
   assert.equal(more.hidden, false);
@@ -235,17 +240,18 @@ test("abnormal metrics hide only unmonitored stocks over 50 points away until vi
 
   listeners.get("abnormal-more:click")();
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(visible(), candidates.map(row => row.code));
+  assert.deepEqual(visible(), ["600007", "600008", "600003", "600001", "600004", "600005", "600006", "600009"]);
   assert.equal(more.hidden, true);
   assert.equal(calls.length, 2);
 });
 
-test("abnormal distance filtering preserves batched quotes and explicit lookups", async () => {
+test("the initial view includes nearby and monitored candidates beyond the first quote batch", async () => {
   const candidates = Array.from({length: 15}, (_, index) => ({
-    code: String(600100 + index), name: "样本" + index,
+    code: String(600100 + index), name: "样本" + index, monitored: index === 14,
   }));
   const {page, element, listeners, calls} = makePage(candidates, codes => codes.map(code => ({
-    code, name: "查询结果", today: {price: 20, space: code.endsWith("00") || code === "600999" ? 80 : 30},
+    code, name: "查询结果", today: {price: 20,
+      space: code === "600112" ? 8.36 : ["600100", "600114", "600999"].includes(code) ? 80 : 30},
   })));
   const measured = () => calls.filter(url => url.startsWith("/api/abnormal/metrics?")).map(url =>
     new URL(url, "http://localhost").searchParams.get("codes").split(","));
@@ -258,30 +264,33 @@ test("abnormal distance filtering preserves batched quotes and explicit lookups"
 
   page.restore(new URLSearchParams({date: day}));
   await page.load();
-  assert.deepEqual(measured(), [candidates.slice(0, 12).map(row => row.code)]);
-  assert.doesNotMatch(rows(), /600100|600112/);
+  assert.deepEqual(measured(), [candidates.slice(0, 12).map(row => row.code), candidates.slice(12).map(row => row.code)]);
+  assert.doesNotMatch(rows(), /600100/);
+  assert.match(rows(), /600112.*600101.*600114.*重点监控/);
 
   await search("600100");
   assert.match(rows(), /600100/);
-  assert.equal(measured().length, 1);
+  assert.equal(measured().length, 2);
   await search("样本0");
   assert.match(rows(), /600100/);
-  assert.equal(measured().length, 1);
+  assert.equal(measured().length, 2);
   await search("600999");
   assert.match(rows(), /600999/);
   assert.deepEqual(measured().at(-1), ["600999"]);
 
   await search("");
-  assert.doesNotMatch(rows(), /600100|600112|600999/);
+  assert.doesNotMatch(rows(), /600100|600999/);
+  assert.match(rows(), /600112.*600114/);
   listeners.get("abnormal-more:click")();
   await new Promise(resolve => setImmediate(resolve));
   assert.match(rows(), /600100/);
   assert.match(rows(), /600114/);
-  assert.deepEqual(measured().at(-1), candidates.slice(12).map(row => row.code));
+  assert.equal(measured().length, 3, "showing more uses the already measured candidates");
 
   await search("600100");
   await search("");
-  assert.doesNotMatch(rows(), /600100|600112|600999/);
+  assert.doesNotMatch(rows(), /600100|600999/);
+  assert.match(rows(), /600112.*600114/);
   assert.equal(measured().length, 3);
 });
 
@@ -380,6 +389,8 @@ test("abnormal tabs share filters without requesting quotes outside the metrics 
     {code: "600365", name: "*ST通葡", market: "SH"},
     {code: "301313", name: "凡拓数创", market: "SZ"},
     {code: "689009", name: "九号公司-WD", market: "SH"},
+    {code: "920871", name: "派特尔", market: "BJ"},
+    {code: "836871", name: "北交所历史代码"},
   ];
   const confirmed = candidates.map(row => ({...row, date: day, reason: "10 日偏离", deviation_pct: 100}));
   const monitor = {
@@ -429,14 +440,17 @@ test("abnormal tabs share filters without requesting quotes outside the metrics 
   assertCount("watch", 3);
   show("star");
   const all = candidates.map(row => row.code);
+  assert.deepEqual(visible("watch"), all.slice(0, 4));
+  assert.equal(element("abnormal-exclude-bse").checked, true);
+  show("bse");
   assert.deepEqual(visible("watch"), all);
-  assertCount("watch", 4);
+  assertCount("watch", 6);
   assert.equal(urlParams(), watchURL);
   assert.equal(calls.length, 1);
 
   select("confirmed");
   assert.deepEqual(visible("confirmed"), all);
-  assertCount("confirmed", 4);
+  assertCount("confirmed", 6);
   select("metrics");
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(search.hidden, false);
@@ -573,6 +587,7 @@ test("direct suspension links fetch only suspensions and reuse the shared filter
     {code: "300663", name: "科蓝软件", market: "SZ", reason: "刊登重要公告", resume: "2026-12-02"},
     {code: "688059", name: "华锐精密", market: "SH", reason: "拟筹划重大资产重组"},
     {code: "159660", name: "纳指100", market: "SZ", reason: "样本基金停牌"},
+    {code: "920871", name: "派特尔", market: "BJ", reason: "公告"},
   ].map(row => ({start: day + "T09:30:00", end: null, resume: null, ...row}));
   const {page, element, listeners, calls, urlParams} = makePage([], () => [], {
     confirmed: [{code: "002771", name: "真视通", date: day, reason: "样本披露"}],
@@ -599,7 +614,7 @@ test("direct suspension links fetch only suspensions and reuse the shared filter
   assert.deepEqual(visibleCodes(), ["603030"]);
   assert.match(rendered(), /全筑股份.*2026-12-01.*交易异常波动/);
 
-  for (const suffix of ["st", "gem", "star", "fund"]) {
+  for (const suffix of ["st", "gem", "star", "fund", "bse"]) {
     const id = "abnormal-exclude-" + suffix;
     const input = element(id);
     input.checked = false;

@@ -106,7 +106,9 @@ const context = vm.createContext({
     if (channel === "intraday") return {date: day, dates: availableDates, rows, total: rows.length, ready: 1, partial: 1, missing: 0};
     if (channel === "minute-sector-catalog") return sectorCatalogResponse(day, params.get("codes")?.split(",") || []);
     if (channel.startsWith("minute-sector-")) return sectorDetailResponse(day, params.get("code"));
-    if (channel === "minute-tag-groups") return {date: day, data_status: "ok", rows: rows.filter(row => row.boards > 0)};
+    if (channel === "minute-tag-groups") return {date: day, data_status: "ok", rows: rows.filter(row => row.boards > 0).map(row => ({
+      ...row, total_market_cap: 4e9, free_float_market_cap: row.code === "600001" ? 2e9 : 3e9, free_float_date: day,
+    }))};
     if (channel === "minute-timeline" || channel === "minute-compare-pool") {
       const excludeGem = new URL(url, "http://localhost").searchParams.get("exclude_gem") !== "0";
       return {date: day, events: [], jobs: [], pool: excludeGem ? [] : timelineExtraRows, scope: {start_time: "09:30", exclude_st: true, exclude_gem: excludeGem}, coverage: {total: 0, analyzed: 0, partial: 0, missing: 0}};
@@ -123,6 +125,7 @@ context.PersonalPreferences.initialize(false);
 load("function escapeHTML", "const RECENT_STOCKS_KEY");
 load("function dateLabel", "function debounce");
 load("function stockTags", "function codeDigits");
+load("function shareholderHasAlert", "function renderStockCard");
 load("function industryTagBoardCounts", "function renderIndustryColumns");
 load("function updateURL", "function canEditBlacklist");
 load("function minutePinnedCodes", "async function loadStorageSettings");
@@ -169,32 +172,12 @@ const hasLine = code => $("minute-chart").innerHTML.includes(`data-minute-price-
   for (const [label] of minuteRowsMarkup.matchAll(/<label\b[^>]*>[\s\S]*?<\/label>/g)) {
     assert.doesNotMatch(label, /<a\b/, "opening a stock link must not activate its checkbox label");
   }
-  load('$("minute-show-stock-tags").checked = false;', '$("minute-stock-list").addEventListener("scroll"');
-  const option = $("minute-show-stock-tags"), originalRequests = requestLog.length;
-  assert.equal(option.checked, false);
+  assert.doesNotMatch(markup, /id="minute-show-stock-tags"/);
   assert.doesNotMatch(minuteRowsMarkup, /minute-stock-details|注册省份|&lt;行业&gt;/);
-  const detailedList = $("minute-stock-list");
-  option.checked = true;
-  detailedList.setAttribute("aria-busy", "true");
-  option.listeners.get("change")();
-  assert.equal(detailedList.innerHTML, minuteRowsMarkup, "toggling during a date load leaves the current request in control");
-  detailedList.setAttribute("aria-busy", "false");
-  option.listeners.get("change")();
-  assert.equal(detailedList.classList["show-stock-tags"], true);
-  assert.match(detailedList.innerHTML, /class="stock-tag">&lt;行业&gt;<\/span>/);
-  assert.match(detailedList.innerHTML, /注册省份 · 浙江省/);
-  assert.match(detailedList.innerHTML, /&lt;script&gt;备注&lt;\/script&gt;/);
-  assert.match(detailedList.innerHTML, /data-edit-stock-note="600001"/);
-  assert.match(detailedList.innerHTML, /href="\?date=2026-10-21&amp;code=600001"/);
-  option.checked = false;
-  option.listeners.get("change")();
-  assert.equal(detailedList.classList["show-stock-tags"], false);
-  assert.doesNotMatch(detailedList.innerHTML, /minute-stock-details/);
-  assert.deepEqual(selected(), ["600001"], "expanding the list leaves the selection in place");
-  assert.equal(requestLog.length, originalRequests, "expanding uses the list payload without per-stock requests");
   assert.match($("minute-stock-list").innerHTML, /部分数据/);
   assert.equal($("minute-stock-initials").textContent, "JCS");
-  assert.equal($("minute-stock-region").textContent, "浙江");
+  assert.match($("minute-stock-tags").innerHTML, /^<span class="stock-tag stock-region-tag"[^>]*>.*<\/svg>浙江<\/span>/);
+  assert.match($("minute-stock-market-cap").innerHTML, />40\.00<\/span> \/ <span[^>]*>20\.00 亿<\/span>/);
   assert.match($("minute-stock-tags").innerHTML, /&lt;行业&gt;/);
   assert.match($("minute-stock-note").innerHTML, /&lt;script&gt;备注&lt;\/script&gt;/);
   assert.equal($("minute-stock-list")["aria-busy"], "false");
@@ -235,9 +218,39 @@ const hasLine = code => $("minute-chart").innerHTML.includes(`data-minute-price-
   assert.equal(htmlWrites.get("minute-stock-list"), listWrites);
   assert.equal(compareNodes[0], originalNodes[0]);
   assert.equal($("minute-stock-list").scrollTop, 175);
+  assert.equal($("minute-stock-title").textContent, "分时走势");
+  const beforeFocusRequests = requestLog.length;
+  context.state.minuteChartFocusCode = "600002";
+  context.renderMinuteChartHeading();
+  assert.equal($("minute-stock-title").textContent, "乙测试");
+  assert.match($("minute-stock-shareholder-icon").innerHTML, /data-shareholder-code="600002" data-shareholder-date="2026-10-21"/);
+  assert.match($("minute-stock-tags").innerHTML, /^<span class="stock-tag stock-region-tag"[^>]*>.*<\/svg>广东<\/span>/);
+  assert.match($("minute-stock-market-cap").innerHTML, />40\.00<\/span> \/ <span[^>]*>30\.00 亿<\/span>/);
+  assert.match($("minute-stock-tags").innerHTML, /标签乙/);
+  assert.match($("minute-stock-note").innerHTML, /data-edit-stock-note="600002".*第二只备注/);
+  assert.equal($("minute-stock-note")["data-note-code"], "600002");
+  assert.equal($("minute-stock-history").hidden, false);
+  assert.equal($("minute-quote").hidden, true, "focusing a line keeps the multi-stock quote layout");
+  context.setMinuteChartHover("600001");
+  assert.equal($("minute-stock-title").textContent, "甲<测试>");
+  assert.equal($("minute-stock-note")["data-note-code"], "600001");
+  assert.equal(context.state.minuteChartFocusCode, "600002");
+  context.setMinuteChartHover("sector:TDX880001");
+  assert.equal($("minute-stock-title").textContent, "乙测试", "a sector line leaves the focused stock profile visible");
+  context.setMinuteChartHover("600001");
+  context.setMinuteChartHover();
+  assert.equal($("minute-stock-title").textContent, "乙测试", "leaving the stock line restores the focused profile");
+  context.state.minuteChartFocusCode = "";
+  context.renderMinuteChartHeading();
+  assert.equal($("minute-stock-title").textContent, "分时走势");
+  assert.equal($("minute-stock-shareholder-icon").innerHTML, "");
+  assert.equal($("minute-stock-tags").innerHTML, "");
+  assert.equal($("minute-stock-market-cap").innerHTML, "");
+  assert.equal($("minute-stock-note")["data-note-code"], undefined);
+  assert.equal(requestLog.length, beforeFocusRequests, "the focus profile uses the loaded chart detail");
   await context.selectMinuteStock("600001", false);
   assert.equal($("minute-stock-title").textContent, "乙测试");
-  assert.equal($("minute-stock-region").textContent, "广东");
+  assert.match($("minute-stock-tags").innerHTML, /<\/svg>广东<\/span>/);
   assert.match($("minute-stock-note").innerHTML, /第二只备注/);
 
   const chart = draw(detail("600001"));
@@ -358,7 +371,8 @@ const hasLine = code => $("minute-chart").innerHTML.includes(`data-minute-price-
   assert.equal(new URLSearchParams(location.search).get("minute_compare"), "600002,600003");
   await context.openMinuteTimelineNode("600003", "09:32", "600001");
   assert.deepEqual(selected(), ["600003", "600001"]);
-  assert.match($("minute-cursor-time-text").textContent, /09:32 · 丙测试/);
+  assert.equal($("minute-cursor-time-text").textContent, "09:32");
+  assert.match($("minute-hover").textContent, /丙测试.*09:32/);
 
   context.clearMinuteStocks();
   assert.equal($("minute-compare-legend").hidden, true);
@@ -509,6 +523,7 @@ const hasLine = code => $("minute-chart").innerHTML.includes(`data-minute-price-
     assert.match(compared, new RegExp(`data-volume-code="${code}" style="fill:${color}"`));
   }
   assert.equal(lines.length, 2);
+  assert.match(compared, /<g class="minute-price-lines"><g data-minute-series-code="600001">.*<g data-minute-series-code="600002">/);
   assert.doesNotMatch(compared, /<circle\b/, "opening and crosshair values are shown without point markers");
   assert.equal((compared.match(/data-minute-volume-row=/g) || []).length, 2);
   assert.match(compared, /data-minute-volume-row="600001" data-volume-max="500"/);
@@ -526,6 +541,10 @@ const hasLine = code => $("minute-chart").innerHTML.includes(`data-minute-price-
   const primaryY = priceSeries[0].vertices[1].y, otherY = priceSeries[1].vertices[1].y;
   assert.equal(context.minutePriceHit(x(0.5), otherY, 1, 1).code, "600002");
   assert.equal(context.minutePriceHit(x(10.5), primaryY, 1, 1).code, "600002", "exact overlaps follow drawing order");
+  context.state.minuteChartFocusCode = "600001";
+  assert.equal(context.minutePriceHit(x(10.5), primaryY, 1, 1).code, "600001", "the focused line stays on top at exact overlaps");
+  assert.deepEqual(Array.from(context.minuteRows("乙"), row => row.code).sort(), ["600001", "600002"], "the focused stock remains reachable under a different search");
+  context.state.minuteChartFocusCode = "";
   assert.equal(context.minutePriceHit(x(5), primaryY, 1, 1), null, "missing prices remain a gap");
   assert.equal(context.minutePriceHit(x(10.5), primaryY + 20, 1, 1), null);
 
@@ -543,14 +562,14 @@ const hasLine = code => $("minute-chart").innerHTML.includes(`data-minute-price-
   const hit = context.minutePriceHit(x(0), auctionVertex.y, 1, 1);
   assert.equal(hit.point.time, "09:25");
   context.showMinuteSlot(0, hit);
-  assert.equal($("minute-cursor-time-text").textContent, "09:25 · 甲<测试> · -5.00%");
+  assert.equal($("minute-cursor-time-text").textContent, "09:25");
   assert.match(volumeNodes[1].reading.textContent, /09:25 · 2 手/);
   context.showMinuteSlot(0, {code: "600001", point: points[0]});
-  assert.equal($("minute-cursor-time-text").textContent, "09:30 · 甲<测试> · 0.00%");
+  assert.equal($("minute-cursor-time-text").textContent, "09:30");
   assert.ok(volumeNodes.every(row => row.cursor.x1 === x(0)), "auction and open use the same guide in every volume row");
   assert.match(volumeNodes[0].reading.textContent, /09:30 · 0 手/);
   context.showMinuteSlot(2, {code: "600002", point: other.points[1]});
-  assert.equal($("minute-cursor-time-text").textContent, "09:32 · 乙测试 · +10.00%");
+  assert.equal($("minute-cursor-time-text").textContent, "09:32");
   context.showMinuteSlot(2);
   assert.equal($("minute-cursor-time-text").textContent, "09:32", "blank plot shows only time");
   assert.match(volumeNodes[0].reading.textContent, /09:32 · 2 手/);
@@ -571,7 +590,6 @@ const hasLine = code => $("minute-chart").innerHTML.includes(`data-minute-price-
   context.state.minuteCompareCodes = ["600001"];
   context.state.minuteSectorCodes = ["TDX880001", "TDX880002", "TDX880003"];
   context.state.minuteSectorComparisons = new Map([["TDX880001", {data: priceOnly}], ["TDX880002", {data: withVolume}], ["TDX880003", unavailable]]);
-  $("minute-show-average").checked = true;
   context.refreshMinuteComparisonChart();
   const mixed = $("minute-chart").innerHTML;
   assert.equal($("minute-chart")["aria-busy"], "true");
@@ -581,7 +599,8 @@ const hasLine = code => $("minute-chart").innerHTML.includes(`data-minute-price-
   assert.match(mixed, /data-minute-price-code="sector:TDX880002"/);
   assert.doesNotMatch(mixed, /data-minute-volume-row="sector:TDX880001"|NaN|Infinity/);
   assert.equal((mixed.match(/data-volume-code="sector:TDX880002"/g) || []).length, 1, "draw only verified sector volume bars");
-  assert.equal((mixed.match(/class="minute-average-line"/g) || []).length, 1, "average lines apply only to stocks");
+  assert.doesNotMatch(markup, /minute-chart-legend|id="minute-show-average"/);
+  assert.doesNotMatch(mixed, /minute-average-line/);
   assert.match($("minute-compare-legend").innerHTML, /行业&lt;甲&gt; · 通达信 · 行业指数（部分数据）/);
   assert.match($("minute-compare-legend").innerHTML, /行业丙 · 通达信 · 行业指数<\/span><span>读取中/);
   const [stockPlot, industryPlot] = context.state.minuteChartScale.priceSeries;
@@ -602,17 +621,22 @@ const hasLine = code => $("minute-chart").innerHTML.includes(`data-minute-price-
   assert.equal($("minute-chart")["aria-busy"], "false");
   assert.match($("minute-compare-legend").innerHTML, /行业丙 · 通达信 · 行业指数<\/span><span>读取失败/);
   assert.match($("minute-chart").innerHTML, /data-minute-price-code="600001"/);
+  assert.equal($("minute-quote").hidden, false);
+  context.state.minuteChartFocusCode = priceOnly.stock.code;
+  context.renderMinuteChartHeading();
+  assert.equal($("minute-quote").hidden, false, "sector focus reserves the stock quote's existing height");
+  assert.equal($("minute-quote").classList["is-sector-focused"], true);
+  context.state.minuteChartFocusCode = "";
 
   context.state.minuteCompareCodes = [];
   context.state.minuteSectorCodes = ["TDX880001"];
   context.refreshMinuteComparisonChart();
   assert.equal($("minute-stock-title").textContent, "行业<甲>");
+  assert.equal($("minute-stock-shareholder-icon").innerHTML, "");
   assert.equal($("minute-stock-code").textContent, "TDX880001 · 通达信 · 行业指数");
   assert.equal($("minute-stock-history").hidden, true);
   assert.equal($("minute-stock-tags").innerHTML, "");
   assert.equal($("minute-stock-note").innerHTML, "");
-  assert.equal($("minute-average-control").hidden, true);
-  assert.equal($("minute-volume-key").hidden, true);
   assert.match($("minute-quote").innerHTML, /105\.00 点/);
   assert.doesNotMatch($("minute-quote").innerHTML, /成交/);
   assert.doesNotMatch($("minute-chart").innerHTML, /minute-volume|09:25|minute-average-line/);
@@ -622,7 +646,6 @@ const hasLine = code => $("minute-chart").innerHTML.includes(`data-minute-price-
   context.state.minuteSectorCodes = ["TDX880001", "TDX880002"];
   context.refreshMinuteComparisonChart();
   assert.equal($("minute-stock-title").textContent, "板块指数分时");
-  assert.equal($("minute-volume-key").hidden, false);
   assert.match($("minute-chart").innerHTML, /data-minute-volume-row="sector:TDX880002"/);
   assert.doesNotMatch($("minute-chart").innerHTML, /data-minute-volume-scale=/);
   const openingSector = indexDetail("TDX880002", "行业乙", [[0, 101, 1000]]);
@@ -640,7 +663,6 @@ const hasLine = code => $("minute-chart").innerHTML.includes(`data-minute-price-
   context.state.minuteCompareCodes = stockCodesBeforeSectors;
   context.state.minuteSectorCodes = [];
   context.state.minuteSectorComparisons = new Map();
-  $("minute-show-average").checked = false;
   const withoutAuction = {...base, auction: {status: "unavailable", points: []}};
   draw(withoutAuction);
   assert.equal(context.state.minuteChartScale.priceSeries[0].vertices[0].time, "09:30");
@@ -683,12 +705,6 @@ const hasLine = code => $("minute-chart").innerHTML.includes(`data-minute-price-
     target: {closest: () => list.querySelector('[data-minute-compare="600450"]')}});
   arrowDown();
   assert.equal(focusedCode, "600008", "down moves two places in the compact grid");
-  option.checked = true;
-  option.listeners.get("change")();
-  arrowDown();
-  assert.equal(focusedCode, "600500", "down moves one place in the expanded list");
-  option.checked = false;
-  option.listeners.get("change")();
   list.scrollHeight = 7000; list.clientHeight = 600; list.scrollTop = 5000;
   scrollList();
   assert.equal(compareNodes.length, 150, "scrolling within a page does not load the entire directory");

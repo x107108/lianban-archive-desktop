@@ -6,6 +6,7 @@ import io
 import json
 import math
 import zipfile
+from pathlib import Path
 import sqlite3
 from threading import Lock
 import time
@@ -27,6 +28,29 @@ FREE_FLOAT_COLLECTION_LOCK = Lock()
 
 def positive_number(value):
     return value if type(value) in (int, float) and math.isfinite(value) and value > 0 else None
+
+
+def attach_archived_total_caps(conn, archive_path, day, rows):
+    missing = [row for row in rows if row.get("total_market_cap") is None]
+    if not missing:
+        return
+    import provider
+
+    coverage = conn.execute("SELECT raw_path FROM days WHERE date=? AND status='ok' AND source=?",
+                            (day, provider.SOURCE)).fetchone()
+    if not coverage or not coverage["raw_path"]:
+        return
+    # Older archives kept the total cap in the original pool response only.
+    raw_path = Path(archive_path).parent / "raw" / Path(coverage["raw_path"]).name
+    try:
+        records, _ = provider.normalize_pool(json.loads(raw_path.read_bytes()), day)
+    except (OSError, ValueError, provider.ProviderError):
+        return
+    archived = {record["code"]: record for record in records if record["total_market_cap"] is not None}
+    for row in missing:
+        record = archived.get(row["code"])
+        if record and row.get("close") == record["close"]:
+            row["total_market_cap"] = record["total_market_cap"]
 
 
 @lru_cache(maxsize=256)
@@ -125,6 +149,17 @@ def cached_free_float_shares(archive_path, day, previous=None):
                 result["retry_at"] = retry_at.isoformat()
                 result["note"] = row[2]
     return result
+
+
+def free_float_cap_fields(row, shares):
+    if not row.get("close") or not shares:
+        return {}
+    value = row["close"] * shares["shares_10k"] * 10_000
+    total = row.get("total_market_cap")
+    if not positive_number(value) or (total is not None and value > total * 1.0001):
+        return {}
+    return {"free_float_market_cap": value, "free_float_date": shares["date"],
+            "free_float_basis": shares.get("basis", "snapshot"), "free_float_announced_date": shares.get("announced_date")}
 
 
 def collect_free_float_shares(archive_path, day):

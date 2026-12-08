@@ -9,10 +9,12 @@ import sqlite3
 from contextlib import closing, contextmanager
 from datetime import date, timedelta
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from io import BytesIO
+from pathlib import Path, PureWindowsPath
 from threading import Condition, Thread
 from time import monotonic
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import database as db
 import app_version
@@ -27,6 +29,7 @@ import control_owners
 import subsidiaries
 import live_update
 import live_pool
+import leader_refresh
 import suspension
 import intraday
 import seven_boards
@@ -38,6 +41,8 @@ from query_cache import QueryCache
 WEB = Path(__file__).resolve().parent / "web"
 FONT_ASSETS = {"/fonts/NotoSansSC-VF.woff2", "/fonts/OFL.txt", "/fonts/SOURCE.md"}
 IMAGE_ASSETS = {"/images/title-companions.jpg"}
+EBK_EXPORT_ROUTE = "/api/export/industry-ebk"
+EBK_EXPORT_LIMIT = 4 * 1024 * 1024
 
 
 def valid_day(value):
@@ -96,12 +101,79 @@ def data_etag(db_path, key, today, *, minute=False, seal=False):
 def seven_query_key(query):
     args = parse_qs(query)
     return "/api/seven-boards?" + urlencode({
-        name: "0" if args.get(name, ["1"])[0] == "0" else "1" for name in ("exclude_st", "exclude_gem")
+        name: "0" if args.get(name, ["1"])[0] == "0" else "1" for name in ("exclude_st", "exclude_gem", "exclude_bse")
     })
 
 
 def encode_json(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+def valid_ebk_name(name):
+    return (isinstance(name, str) and re.fullmatch(r'[^<>:"/\\|?*\x00-\x1f]{1,255}', name)
+            and not name.endswith((".", " ")) and not PureWindowsPath(name).is_reserved())
+
+
+def validate_ebk_files(files):
+    if not isinstance(files, list) or not files:
+        raise ValueError("请选择要导出的板块。")
+    names = set()
+    for entry in files:
+        if not isinstance(entry, dict):
+            raise ValueError("板块文件格式无效。")
+        name, content = entry.get("name"), entry.get("content")
+        if not valid_ebk_name(name) or not name.lower().endswith(".ebk") or name.casefold() in names:
+            raise ValueError("板块文件名无效或重复。")
+        if not isinstance(content, str) or not re.fullmatch(r"(?:[012][0-9]{6}\r\n)+", content):
+            raise ValueError("板块文件需要包含通达信证券代码。")
+        names.add(name.casefold())
+    return files
+
+
+def industry_ebk_archive(data):
+    folder = data.get("folder")
+    if not valid_ebk_name(folder):
+        raise ValueError("导出文件夹名称无效。")
+    files = validate_ebk_files(data.get("files"))
+    buffer = BytesIO()
+    with ZipFile(buffer, "w", ZIP_DEFLATED) as archive:
+        for entry in files:
+            archive.writestr(f"{folder}/{entry['name']}", entry["content"].encode("ascii"))
+    return buffer.getvalue()
+
+
+def industry_ebk_response(stream, content_type, content_length, *, local_server=None):
+    """Return (status, media type, extra headers, body) for both HTTP front ends."""
+    def error(status, message):
+        return status, "application/json; charset=utf-8", [], encode_json({"error": message})
+
+    if content_type.split(";", 1)[0].strip() != "application/json":
+        return error(415, "请使用 JSON 提交板块导出内容。")
+    try:
+        length = int(content_length or 0)
+        if not 0 < length <= EBK_EXPORT_LIMIT:
+            return error(413, "板块导出内容大小无效。")
+        data = json.loads(stream.read(length))
+        if not isinstance(data, dict):
+            raise ValueError("板块导出内容格式无效。")
+        if local_server is not None:
+            from industry_ebk_files import save_export
+            clear = data.get("clear_history")
+            if not isinstance(clear, bool):
+                raise ValueError("请选择是否清空历史导出。")
+            result = save_export(local_server.ebk_directory, valid_day(data.get("date")),
+                                 validate_ebk_files(data.get("files")), clear,
+                                 state_dir=local_server.ebk_config.parent / ".lianban-ebk-history")
+            return 200, "application/json; charset=utf-8", [], encode_json(result)
+        raw = industry_ebk_archive(data)
+    except ValueError as exc:
+        return error(400, str(exc))
+    except sqlite3.Error:
+        return error(500, "无法读写导出记录，请检查本地数据目录权限后重试。")
+    except (OSError, RuntimeError) as exc:
+        return error(500, f"无法写入导出文件，请检查文件夹权限或文件占用情况。{exc}")
+    filename = quote(data["folder"] + ".zip", safe="")
+    return 200, "application/zip", [("Content-Disposition", f"attachment; filename*=UTF-8''{filename}")], raw
 
 
 def cached_archive_result(server, key, compute):
@@ -170,7 +242,8 @@ def read_api(server, path):
                                    cached_match=arg("cached_match") == "1")
     if parsed.path == "/api/seven-boards":
         return seven_boards.view(server.db_path, exclude_st=arg("exclude_st", "1") != "0",
-                                 exclude_gem=arg("exclude_gem", "1") != "0", include_notes=editable)
+                                 exclude_gem=arg("exclude_gem", "1") != "0",
+                                 exclude_bse=arg("exclude_bse", "1") != "0", include_notes=editable)
     if parsed.path == "/api/intraday/timeline":
         import intraday_timeline
         exclude_gem = arg("exclude_gem", "1")
@@ -214,16 +287,21 @@ def read_api(server, path):
             import limit_down
             day = valid_day(arg("date"))
             exclude_st, exclude_gem = arg("exclude_st", "0"), arg("exclude_gem", "0")
-            if exclude_st not in ("0", "1") or exclude_gem not in ("0", "1"):
+            exclude_star, exclude_bse = arg("exclude_star", "0"), arg("exclude_bse", "0")
+            if any(value not in ("0", "1") for value in (exclude_st, exclude_gem, exclude_star, exclude_bse)):
                 raise ValueError("股票筛选值应为 0 或 1")
-            return db.limit_down_view(conn, day, limit_down.snapshot(server.db_path, day),
-                                      exclude_st=exclude_st == "1", exclude_gem=exclude_gem == "1")
+            result = db.limit_down_view(conn, day, limit_down.snapshot(server.db_path, day),
+                                        exclude_st=exclude_st == "1", exclude_gem=exclude_gem == "1",
+                                        exclude_star=exclude_star == "1", exclude_bse=exclude_bse == "1")
+            result.update(db.date_tier_notes(conn, day, "down", result["rows"]))
+            return result
         if parsed.path == "/api/meta":
             metadata = cached_archive_result(server, "archive-meta", lambda: db.meta(conn))
             metadata["capabilities"] = {"edit_tags": editable, "edit_blacklist": editable, "edit_notes": editable,
                                         "manage_tags": editable, "limit_down": editable, "abnormal": editable}
             if isinstance(server, LocalServer):
                 metadata["capabilities"]["personal_preferences"] = True
+                metadata["capabilities"]["local_ebk_export"] = True
             if getattr(server, "storage_config", None):
                 metadata["capabilities"]["local_storage"] = True
                 metadata["storage_revision"] = server.storage_revision
@@ -231,7 +309,7 @@ def read_api(server, path):
             metadata["app_version"] = {"channel": app_version.CHANNEL, "version": app_version.VERSION}
             metadata["minute_dates"] = intraday.trading_dates(conn, include_live=editable)
             if editable:
-                metadata["live"] = live_pool.metadata(conn)
+                metadata["live"] = live_pool.metadata(conn, include_limit_ups=True)
                 if hasattr(server, "closing_speed_collector"):
                     metadata["closing_speed_update"] = server.closing_speed_collector.last_update
             metadata["tag_order"] = [tag["name"] for tag in catalog["tags"]]
@@ -267,13 +345,14 @@ def read_api(server, path):
                 if not re.fullmatch(r"[0-9]{6}", peer) or peer == code:
                     raise ValueError("请选择另一只六位代码的股票")
                 exclude_st, exclude_gem = arg("exclude_st", "0"), arg("exclude_gem", "0")
-                if exclude_st not in ("0", "1") or exclude_gem not in ("0", "1"):
+                exclude_bse = arg("exclude_bse", "0")
+                if any(value not in ("0", "1") for value in (exclude_st, exclude_gem, exclude_bse)):
                     raise ValueError("股票筛选值应为 0 或 1")
                 if editable and hasattr(server, "suspension_refresher"):
                     server.suspension_refresher.maybe_refresh_cycles(code)
                     server.suspension_refresher.maybe_refresh_cycles(peer)
                 return db.stock_pair_comparison(conn, code, peer, start, end, settings,
-                                                exclude_st=exclude_st == "1", exclude_gem=exclude_gem == "1")
+                                                exclude_st=exclude_st == "1", exclude_gem=exclude_gem == "1", exclude_bse=exclude_bse == "1")
             result = db.stock_view(conn, code, start, end)
             result["range_mode"] = "archive"
             if editable and hasattr(server, "suspension_refresher"):
@@ -298,6 +377,12 @@ def read_api(server, path):
             exclude_gem = arg("exclude_gem", "0")
             if exclude_gem not in ("0", "1"):
                 raise ValueError("创业板筛选值应为 0 或 1")
+            exclude_star = arg("exclude_star", "0")
+            if exclude_star not in ("0", "1"):
+                raise ValueError("科创板筛选值应为 0 或 1")
+            exclude_bse = arg("exclude_bse", "0")
+            if exclude_bse not in ("0", "1"):
+                raise ValueError("北交所筛选值应为 0 或 1")
             selected = arg("boards")
             boards = None
             if selected:
@@ -307,27 +392,36 @@ def read_api(server, path):
             market, query = arg("market", "all"), arg("q")[:100]
             include_sector = sector_only or arg("sector") != "0"
             key = "date-pool?" + urlencode(dict(date=day, market=market, q=query, exclude_st=exclude_st,
-                                               exclude_gem=exclude_gem, sector=int(include_sector)))
+                                               exclude_gem=exclude_gem, exclude_star=exclude_star, exclude_bse=exclude_bse,
+                                               sector=int(include_sector)))
             pool = cached_archive_result(server, key, lambda: db.date_pool(
-                conn, day, market, query, exclude_st == "1", exclude_gem == "1",
+                conn, day, market, query, exclude_st == "1", exclude_gem == "1", exclude_star=exclude_star == "1", exclude_bse=exclude_bse == "1",
                 snapshot=live_pool.snapshot(conn, day) if editable else None, include_sector=include_sector))
             if sector_only:
                 return {field: pool[field] for field in ("date", "data_status", "provisional", "sector_similarity")}
             result = db.filter_date_boards(pool, minimum, boards)
+            if editable:
+                result.update(db.date_tier_notes(conn, day, "up", [*result["rows"], *result["suspended_rows"]]))
             if not include_sector and result["data_status"] in ("ok", "provisional"):
                 result["sector_pending"] = True
             import intraday_timeline
             result["time_coverage"] = intraday_timeline.enrich_seal_times(server.db_path, day, result["rows"])
             previous = conn.execute("SELECT MAX(date) FROM days WHERE date<? AND status='ok'", (day,)).fetchone()[0]
             leader_pool = result.pop("leader_pool")
-            rankings = intraday_timeline.date_leaders(server.db_path, day, leader_pool, previous=previous)
-            rankings["tail"] = closing_speed.view(conn, server.db_path, day,
-                                                  exclude_st=exclude_st == "1", exclude_gem=exclude_gem == "1")
+            tail = closing_speed.view(conn, server.db_path, day,
+                                      exclude_st=exclude_st == "1", exclude_gem=exclude_gem == "1",
+                                      exclude_star=exclude_star == "1", exclude_bse=exclude_bse == "1")
+            intraday_timeline.enrich_seal_times(server.db_path, day, tail["rows"])
+            market_values.attach_archived_total_caps(conn, server.db_path, day, [*leader_pool, *tail["rows"]])
+            free_float = market_values.cached_free_float_shares(server.db_path, day, previous)
+            rankings = intraday_timeline.date_leaders(server.db_path, day, leader_pool, free_float=free_float)
+            for row in [*result["rows"], *tail["rows"]]:
+                row.update(market_values.free_float_cap_fields(row, free_float["stocks"].get(row["code"])))
+            rankings["tail"] = tail
             result["daily_leaders"] = rankings
             leader_rows = [row for group in (rankings, rankings["consecutive"])
                            for key in ("morning", "afternoon", "micro") for row in group[key]["rows"]]
             leader_rows.extend(rankings["tail"]["rows"])
-            intraday_timeline.enrich_seal_times(server.db_path, day, leader_rows)
             if editable and result["data_status"] == "ok" and str(server.db_path) != ":memory:":
                 seal_monitor.attach_results([*result["rows"], *leader_rows], seal_monitor.read_results(server.db_path, day) or {})
             if editable and result["data_status"] != "ok":
@@ -430,18 +524,34 @@ class Handler(SimpleHTTPRequestHandler):
             traceback.print_exc()
             return self.reply({"error": "读取数据失败，请查看本地服务日志。"}, 500)
 
+    def send_ebk_export(self, *, local_server=None):
+        status, content_type, extra, body = industry_ebk_response(
+            self.rfile, self.headers.get("Content-Type", ""), self.headers.get("Content-Length"),
+            local_server=local_server)
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for key, value in extra:
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_POST(self):
         path = urlparse(self.path).path
-        if path not in ("/api/stock-tags", "/api/blacklist", "/api/stock-note", "/api/tag-rename", "/api/tag-stocks", "/api/tag-delete", "/api/tag-node", "/api/intraday/collect", "/api/intraday/comparison/collect", "/api/intraday/timeline/times", "/api/intraday/broken-pool", "/api/intraday/closing-speed"):
+        if path == EBK_EXPORT_ROUTE:
+            return self.send_ebk_export()
+        note_route = path in ("/api/stock-note", "/api/tier-note")
+        if not note_route and path not in ("/api/stock-tags", "/api/blacklist", "/api/tag-rename", "/api/tag-stocks", "/api/tag-delete", "/api/tag-node", "/api/intraday/collect", "/api/intraday/comparison/collect", "/api/intraday/timeline/times", "/api/intraday/broken-pool", "/api/intraday/closing-speed"):
             return self.reply({"error": "接口不存在"}, 404)
         if getattr(self.server, "read_only", False):
             return self.reply({"error": "公开版本仅供查询"}, 403)
-        subject = "分时" if path.startswith("/api/intraday/") else "黑名单" if path == "/api/blacklist" else "备注" if path == "/api/stock-note" else "标签"
+        subject = "分时" if path.startswith("/api/intraday/") else "黑名单" if path == "/api/blacklist" else "备注" if note_route else "标签"
         if self.headers.get("Content-Type", "").split(";", 1)[0].strip() != "application/json":
             return self.reply({"error": f"请使用 JSON 提交{subject}"}, 415)
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if length < 1 or length > (65536 if path == "/api/stock-note" else 16384):
+            if length < 1 or length > (65536 if note_route else 16384):
                 return self.reply({"error": f"{subject}内容大小无效"}, 413)
             data = json.loads(self.rfile.read(length))
             if not isinstance(data, dict):
@@ -470,6 +580,7 @@ class Handler(SimpleHTTPRequestHandler):
                         result = intraday_timeline.collect_seal_times(self.server.db_path, day, **options)
                     except (ValueError, ProviderError):
                         result = {"date": day, "times_error": "封板时间暂未补齐，保留已有资料"}
+                    result["auction_matches_added"] = intraday_timeline.collect_leader_auctions(self.server.db_path, day)
                     result["free_float"] = shares
                 else:
                     result = intraday_timeline.collect_seal_times(self.server.db_path, day, **options)
@@ -477,6 +588,14 @@ class Handler(SimpleHTTPRequestHandler):
             with closing(db.connect(self.server.db_path)) as conn:
                 if path == "/api/blacklist":
                     result = db.save_blacklist(conn, data.get("code"), data.get("action"))
+                elif path == "/api/tier-note":
+                    if "first_board_date" in data:
+                        result = db.save_tier_note(conn, data.get("direction"), data.get("content"),
+                                                   first_board_date=valid_day(data["first_board_date"]))
+                    else:
+                        result = db.save_tier_note(conn, data.get("direction"), data.get("content"),
+                                                   day=valid_day(data.get("date")), boards=data.get("boards"),
+                                                   archive_path=self.server.db_path)
                 elif path == "/api/stock-note":
                     if data.get("action", "save") == "save":
                         result = db.save_stock_note(conn, data.get("code"), data.get("content"), data.get("revision"),
@@ -512,9 +631,15 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 class LocalHandler(Handler):
+    def is_local_request(self):
+        host = self.headers.get("Host", "")
+        port = self.server.server_port
+        origin = self.headers.get("Origin")
+        return host in (f"127.0.0.1:{port}", f"localhost:{port}") and (not origin or origin == f"http://{host}")
+
     def do_GET(self):
         path = urlparse(self.path).path
-        if path == "/api/settings/storage":
+        if path in ("/api/settings/storage", "/api/settings/industry-ebk"):
             return self.local_settings(path)
         if not path.startswith("/api/"):
             return super().do_GET()
@@ -527,7 +652,11 @@ class LocalHandler(Handler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        if path == "/api/settings/storage":
+        if path == EBK_EXPORT_ROUTE + "/directory":
+            if not self.is_local_request():
+                return self.reply({"error": "请从本地网站导出板块。"}, 403)
+            return self.send_ebk_export(local_server=self.server)
+        if path in ("/api/settings/storage", "/api/settings/industry-ebk"):
             return self.local_settings(path)
         with self.server.data_request() as allowed:
             if allowed:
@@ -538,12 +667,10 @@ class LocalHandler(Handler):
 
     def local_settings(self, path):
         personal = path == "/api/settings/preferences"
-        if not personal and not self.server.storage_config:
+        export = path == "/api/settings/industry-ebk"
+        if not personal and not export and not self.server.storage_config:
             return self.reply({"error": "接口不存在"}, 404)
-        host = self.headers.get("Host", "")
-        port = self.server.server_port
-        origin = self.headers.get("Origin")
-        if host not in (f"127.0.0.1:{port}", f"localhost:{port}") or (origin and origin != f"http://{host}"):
+        if not self.is_local_request():
             return self.reply({"error": "请从本地网站打开设置。"}, 403)
         try:
             if personal:
@@ -553,6 +680,8 @@ class LocalHandler(Handler):
             if self.command == "GET":
                 if personal:
                     return self.reply({"storage_id": storage_id, "values": preferences(archive)})
+                if export:
+                    return self.reply(self.server.ebk_settings())
                 return self.reply(self.server.storage_settings())
             if self.headers.get("Content-Type", "").split(";", 1)[0].strip() != "application/json":
                 return self.reply({"error": "请使用 JSON 提交设置。"}, 415)
@@ -569,7 +698,8 @@ class LocalHandler(Handler):
                     raise ValueError("个人设置格式无效。")
                 values = preferences(archive, data["values"], migrate=data.get("migrate", False))
                 return self.reply({"storage_id": storage_id, "values": values})
-            result = self.server.change_storage(data.get("directory"), choose=data.get("choose") is True)
+            change = self.server.change_ebk_directory if export else self.server.change_storage
+            result = change(data.get("directory"), choose=data.get("choose") is True)
             return self.reply(result, 202 if result["status"] in ("choosing", "switching") else 200)
         except (ValueError, OSError, RuntimeError) as exc:
             return self.reply({"error": str(exc)}, 400)
@@ -597,8 +727,13 @@ class LocalServer(ThreadingHTTPServer):
     request_handler = LocalHandler
 
     def __init__(self, port, path, config=None):
+        from local_storage import saved_ebk_directory
+
         self.db_path = path.resolve()
         self.storage_config = config
+        self.ebk_config = (config or self.db_path).with_name(".lianban-ebk.json")
+        self.ebk_directory = saved_ebk_directory(self.ebk_config)
+        self._ebk_status, self._ebk_error = "ready", ""
         self.storage_revision = 0
         self._condition = Condition()
         self._active_requests = 0
@@ -628,6 +763,45 @@ class LocalServer(ThreadingHTTPServer):
         with self._condition:
             return {"directory": str(self.db_path.parent), "default_directory": str(db.DEFAULT_DB.parent),
                     "status": self._storage_status, "error": self._storage_error}
+
+    def ebk_settings(self):
+        with self._condition:
+            return {"directory": str(self.ebk_directory), "status": self._ebk_status, "error": self._ebk_error}
+
+    def change_ebk_directory(self, value, *, choose=False):
+        with self._condition:
+            if self._ebk_status != "choosing":
+                if choose:
+                    self._ebk_status, self._ebk_error = "choosing", ""
+                    Thread(target=self._choose_ebk_directory, name="ebk-picker", daemon=True).start()
+                else:
+                    self._save_ebk_directory(value)
+            return self.ebk_settings()
+
+    def _choose_ebk_directory(self):
+        from local_storage import pick_directory
+
+        try:
+            initial = self.ebk_directory if self.ebk_directory.is_dir() else Path.home()
+            directory = pick_directory(initial, "选择 EBK 导出文件夹")
+            with self._condition:
+                if directory:
+                    self._save_ebk_directory(directory)
+                else:
+                    self._ebk_status = "ready"
+        except (OSError, ValueError, RuntimeError) as exc:
+            with self._condition:
+                self._ebk_status, self._ebk_error = "error", str(exc)
+
+    def _save_ebk_directory(self, value):
+        from local_storage import save_directory
+
+        if not isinstance(value, str) or not Path(value).is_absolute() or not Path(value).is_dir():
+            raise ValueError("请选择一个已有的 EBK 导出文件夹。")
+        directory = Path(value).resolve()
+        save_directory(self.ebk_config, directory)
+        self.ebk_directory = directory
+        self._ebk_status, self._ebk_error = "saved", ""
 
     def change_storage(self, value, *, choose=False):
         with self._condition:
@@ -727,15 +901,17 @@ class LocalServer(ThreadingHTTPServer):
 
         self.archive_refresher = live_update.Refresher(path, on_update=refresh_after_update)
         self.live_refresher = live_pool.Refresher(path, on_tick=self.closing_speed_collector.check_scheduled)
+        self.leader_refresher = leader_refresh.Refresher(path)
         self.seal_refresher = seal_monitor.Refresher(path)
         self.abnormal_refresher = abnormal_daily.Refresher(path)
         self.archive_refresher.start()
         self.live_refresher.start()
+        self.leader_refresher.start()
         self.seal_refresher.start()
         self.abnormal_refresher.start()
 
     def stop_data_services(self, *, wait=False):
-        recurring = (self.archive_refresher, self.live_refresher, self.seal_refresher,
+        recurring = (self.archive_refresher, self.live_refresher, self.leader_refresher, self.seal_refresher,
                      self.suspension_refresher, self.abnormal_refresher)
         for worker in recurring:
             worker.stop()

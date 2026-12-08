@@ -8,6 +8,8 @@ const element = id => {
   return nodes.get(id);
 };
 let status = 'missing', posts = 0, gets = 0, fail = false, nextTimer = 1, startDelay, queryDelay;
+let sectorPending = false;
+const freshSector = {match: {date: '2026-10-12'}};
 const rendered = [];
 const timers = new Map();
 const state = {tab: 'date', requests: {}, meta: {capabilities: {edit_tags: true}}};
@@ -18,6 +20,7 @@ const context = vm.createContext({state, $: element, URLSearchParams,
   loadingHTML: () => 'loading', emptyHTML: () => 'empty', updateDateNavigation() {}, updateURL() {},
   renderHistoricalSimilarity() {}, renderDateLeaders() {}, showError(error) {throw error;},
   async request(url) {
+    if (url.startsWith('/api/date/sector?')) return {sector_similarity: freshSector};
     if (url === '/api/intraday/closing-speed') {
       posts++;
       if (fail) throw new Error('正在采集另一个交易日');
@@ -28,7 +31,7 @@ const context = vm.createContext({state, $: element, URLSearchParams,
     gets++;
     const query = url.split('?')[1], params = new URLSearchParams(query);
     if (queryDelay) await queryDelay;
-    return {date: params.get('date'), query, data_status: 'ok', rows: [], time_coverage: {cached: true, missing: 0},
+    return {date: params.get('date'), query, data_status: 'ok', rows: [], sector_pending: sectorPending, time_coverage: {cached: true, missing: 0},
       daily_leaders: {tail: {status, scope_pending: status === 'partial' && Boolean(startDelay),
         needs_collection: ['missing', 'collecting'].includes(status) || Boolean(startDelay)}}};
   },
@@ -55,7 +58,8 @@ vm.runInContext(source.slice(source.indexOf('function getDateQuery('), source.in
   assert.equal(posts, 1, 'read-only queries never trigger upstream scans');
   state.meta.capabilities.edit_tags = true; fail = true;
   await context.loadDate({quiet: true});
-  assert.equal(element('tail-leaders').title, '正在采集另一个交易日');
+  assert.equal(element('tail-leaders-rule').title, '正在采集另一个交易日');
+  assert.equal(element('tail-leaders').title, undefined);
   await context.loadDate({quiet: true});
   assert.equal(posts, 2, 'a failed start must not create a request loop');
   // Change filters while the daily cache is expanding from main-board-only coverage.
@@ -86,5 +90,16 @@ vm.runInContext(source.slice(source.indexOf('function getDateQuery('), source.in
   await stale;
   assert.equal(rendered.length, current, 'an older scope cannot overwrite the new ranking');
   assert.match(rendered.at(-1), /exclude_st=1&exclude_gem=1/);
+  sectorPending = true;
+  const priorSector = {match: {date: '2026-10-13'}};
+  state.dateData.sector_similarity = priorSector;
+  await context.loadDate({quiet: true});
+  assert.equal(state.dateData.sector_similarity, priorSector, 'keep the visible sector result while reading the same query');
+  await [...timers.values()][0]();
+  assert.equal(state.dateData.sector_similarity, freshSector, 'the new sector calculation replaces the visible result');
+  assert.equal(state.dateData.sector_pending, false);
+  element('trade-date').value = '2026-11-24';
+  await context.loadDate();
+  assert.equal(state.dateData.sector_similarity, undefined, 'another date must not display an old sector result');
   console.log('Closing-minute scan: initial fill, bounded polling, partial-cache reuse, date switches, read-only and start failures passed.');
 })().catch(error => {console.error(error); process.exitCode = 1;});

@@ -142,6 +142,12 @@ class ClosingSpeedTests(unittest.TestCase):
                 self.assertFalse(rank["needs_collection"], "changing a display filter must not schedule another scan")
         default = app.read_api(server, base)["daily_leaders"]["tail"]
         self.assertEqual([row["code"] for row in default["rows"]], ["300002", "000002", "301001"])
+        screened = app.read_api(server, base + "&exclude_st=1&exclude_gem=1&exclude_bse=1")["daily_leaders"]["tail"]
+        self.assertEqual([row["code"] for row in screened["rows"]], ["688001", "000850"])
+        self.assertEqual((screened["covered"], screened["total"], screened["missing"]), (2, 3, 1))
+        screened = app.read_api(server, base + "&exclude_st=1&exclude_gem=1&exclude_star=1")["daily_leaders"]["tail"]
+        self.assertEqual([row["code"] for row in screened["rows"]], ["920001", "000850"])
+        self.assertEqual((screened["covered"], screened["total"], screened["missing"]), (2, 3, 1))
         self.assertEqual(speed.cached(self.archive, DAY), snapshot)
 
     def test_risk_names_and_coverage_use_each_sessions_dated_directory(self):

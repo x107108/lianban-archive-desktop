@@ -150,7 +150,7 @@ def board_type(day, *, broken=False):
     return "t_shape" if day["open_times"] > 0 else "one_price"
 
 
-def view(archive_path, *, exclude_st=True, exclude_gem=True, include_notes=True):
+def view(archive_path, *, exclude_st=True, exclude_gem=True, exclude_bse=True, include_notes=True):
     path = intraday.store_path(archive_path)
     cached = closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) if path.is_file() else nullcontext()
     with closing(db.connect(archive_path)) as archive, cached as cache:
@@ -158,7 +158,8 @@ def view(archive_path, *, exclude_st=True, exclude_gem=True, include_notes=True)
         yearly_sealed = {run["date"][:4]: set() for run in runs}
         runs = [run for run in runs
                 if (not exclude_st or not db.is_st_name(run["name"]))
-                and (not exclude_gem or not run["code"].startswith(("300", "301")))]
+                and (not exclude_gem or not run["code"].startswith(("300", "301")))
+                and (not exclude_bse or db.market_for(run["code"]) != "北交所")]
         db.enrich_industries(archive, runs)
         board_types = [dict.fromkeys(("one_price", "t_shape", "intraday", "broken", "unknown", "opened"), 0) for _ in range(7)]
         tables = {r[0] for r in cache.execute("SELECT name FROM sqlite_master WHERE type='table'")} if cache else set()
@@ -264,7 +265,7 @@ def collect_openings(archive_path, *, recent=False, five_minute=False):
     """Keep the independently dated opening price without altering cached minute samples."""
 
     since = (datetime.now(db.TZ).date() - timedelta(days=14)).isoformat() if recent else ""
-    data = view(archive_path, exclude_st=False, exclude_gem=False, include_notes=False)
+    data = view(archive_path, exclude_st=False, exclude_gem=False, exclude_bse=False, include_notes=False)
     with closing(db.connect(archive_path)) as archive:
         calendar = sorted(set(db.get_settings(archive).get("calendar_dates") or []) |
                           {row[0] for row in archive.execute("SELECT date FROM days WHERE status='ok'")})

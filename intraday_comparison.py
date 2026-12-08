@@ -11,6 +11,9 @@ import intraday
 import live_pool
 
 
+COMPARISON_CODE = re.compile(r"(?:00|60|30|92)[0-9]{4}|[48][0-9]{5}")
+
+
 def view(archive_path, day, *, include_live=False, code=None):
     intraday.validate_day(day)
     with closing(db.connect(archive_path)) as conn:
@@ -52,7 +55,7 @@ def view(archive_path, day, *, include_live=False, code=None):
                 auctions[auction_code] = next((point for point in json.loads(points_json) if point["time"] == "09:25"), None)
     rows = []
     for stock_code, stock in sorted(members.items()):
-        if (code and stock_code != code) or not re.fullmatch(r"(?:00|60|30)\d{4}", stock_code):
+        if (code and stock_code != code) or not COMPARISON_CODE.fullmatch(stock_code):
             continue
         session = sessions.get((day, stock_code))
         name = stock["name"]
@@ -60,12 +63,13 @@ def view(archive_path, day, *, include_live=False, code=None):
                "boards": current_boards.get(stock_code, 0) if pool_known else None,
                "yesterday": previous.get(stock_code, 0) if identity_known else None,
                "is_st": db.is_st_name(name), "is_gem": stock_code.startswith("30"),
+               "is_bse": db.market_for(stock_code) == "北交所",
                "status": session["status"] if session else "missing", "points": []}
         if session and session["previous_close"] > 0:
             row.update(previous_close=session["previous_close"], source=session["source"], fetched_at=session["fetched_at"])
             previous_close = Decimal(str(session["previous_close"]))
             # Main-board ST shares use the ordinary 10% band from 2026-07-06.
-            rate = Decimal(".20" if row["is_gem"] else ".05" if row["is_st"] and day < "2026-07-06" else ".10")
+            rate = Decimal(".30" if row["is_bse"] else ".20" if row["is_gem"] else ".05" if row["is_st"] and day < "2026-07-06" else ".10")
             tick = Decimal(".01")
             row["limit_up_price"] = float(max(previous_close + tick, (previous_close * (1 + rate)).quantize(tick, rounding=ROUND_HALF_UP)))
             row["limit_down_price"] = float(max(tick, min(previous_close - tick, (previous_close * (1 - rate)).quantize(tick, rounding=ROUND_HALF_UP))))
@@ -88,7 +92,7 @@ def view(archive_path, day, *, include_live=False, code=None):
                 row.update(blacklisted=row["code"] in blacklisted, note=profile["note"])
     return {"date": day, "previous_date": previous_day, "identity_known": identity_known, "pool_known": pool_known,
             "rows": rows, "cached": len(chart_rows),
-            "provisional": bool(snapshot), "scope": "沪深主板及创业板已知目录；仅比较所选日期已缓存且选区完整的分钟行情"}
+            "provisional": bool(snapshot), "scope": "沪深主板、创业板及北交所已知目录；仅比较所选日期已缓存且选区完整的分钟行情"}
 
 
 def collect(archive_path, day, code):
@@ -97,8 +101,8 @@ def collect(archive_path, day, code):
     import intraday_sources as sources
     import threading
 
-    if not isinstance(code, str) or not re.fullmatch(r"(?:00|60|30)\d{4}", code):
-        raise ValueError("请输入沪深主板或创业板六位股票代码")
+    if not isinstance(code, str) or not COMPARISON_CODE.fullmatch(code):
+        raise ValueError("请输入沪深主板、创业板或北交所六位股票代码")
     key = (str(Path(archive_path).resolve()), code)
     with sources._lock:
         stock_lock = sources._stock_locks.setdefault(key, threading.Lock())
@@ -109,7 +113,7 @@ def collect(archive_path, day, code):
         stock = detail["rows"][0]
         if stock["status"] == "ok":
             return detail
-        symbol = ("sh" if code.startswith("6") else "sz") + code
+        symbol = ("bj" if stock["is_bse"] else "sh" if code.startswith("6") else "sz") + code
         try:
             payload, raw_path = sources.fetch_json(intraday.TENCENT_URL, {"code": symbol},
                 Path(archive_path).resolve().parent / "intraday_raw", f"comparison_{day}_{code}")

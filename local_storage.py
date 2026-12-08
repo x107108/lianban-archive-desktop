@@ -63,9 +63,29 @@ def save_directory(config, directory):
     temporary.replace(config)
 
 
-def pick_directory(initial_directory):
+def desktop_directory():
+    if sys.platform == "win32":
+        from ctypes import byref, c_ubyte, c_void_p, c_wchar_p, cast, windll
+        from uuid import UUID
+        desktop = (c_ubyte * 16).from_buffer_copy(UUID("B4BFCC3A-DB2C-424C-B029-7FE99A87C641").bytes_le)
+        path = c_wchar_p()
+        if windll.shell32.SHGetKnownFolderPath(byref(desktop), 0x4000, None, byref(path)) == 0:
+            try:
+                return Path(path.value)
+            finally:
+                windll.ole32.CoTaskMemFree(cast(path, c_void_p))
+    return Path.home() / "Desktop"
+
+
+def saved_ebk_directory(config):
+    if config.is_file():
+        return Path(json.loads(config.read_text(encoding="utf-8"))["directory"])
+    return desktop_directory()
+
+
+def pick_directory(initial_directory, title="选择本地数据文件夹"):
     # Keep the desktop dialog on its own main thread, outside the HTTP process.
-    result = subprocess.run([sys.executable, __file__, str(initial_directory)], capture_output=True,
+    result = subprocess.run([sys.executable, __file__, str(initial_directory), title], capture_output=True,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if result.returncode:
         print(result.stderr.decode(errors="replace"), file=sys.stderr)
@@ -73,7 +93,7 @@ def pick_directory(initial_directory):
     return result.stdout.decode("utf-8")
 
 
-def windows_directory_dialog(initial_directory):
+def windows_directory_dialog(initial_directory, title):
     """Open an unowned Windows Common Item Dialog in folder-selection mode."""
     from ctypes import (OleDLL, POINTER, WINFUNCTYPE, byref, c_long, c_uint, c_ubyte,
                         c_void_p, c_wchar_p, cast, wstring_at)
@@ -106,7 +126,7 @@ def windows_directory_dialog(initial_directory):
         options = c_uint()
         check(method(dialog, 10, c_long, POINTER(c_uint))(dialog, byref(options)))  # GetOptions
         check(method(dialog, 9, c_long, c_uint)(dialog, options.value | 0x20 | 0x40))  # PICKFOLDERS, FORCEFILESYSTEM
-        check(method(dialog, 17, c_long, c_wchar_p)(dialog, "选择本地数据文件夹"))  # SetTitle
+        check(method(dialog, 17, c_long, c_wchar_p)(dialog, title))  # SetTitle
         OleDLL("shell32").SHCreateItemFromParsingName(c_wchar_p(initial_directory), None,
                                                      byref(shell_item_interface), byref(initial))
         resources.callback(method(initial, 2, c_uint), initial)
@@ -123,31 +143,31 @@ def windows_directory_dialog(initial_directory):
         return wstring_at(display_name)
 
 
-def tkinter_directory_dialog(initial_directory):
+def tkinter_directory_dialog(initial_directory, title):
     from tkinter import Tk, filedialog
 
     root = Tk()
     root.withdraw()
     root.attributes("-topmost", True)
     try:
-        return filedialog.askdirectory(parent=root, title="选择本地数据文件夹",
+        return filedialog.askdirectory(parent=root, title=title,
                                        initialdir=initial_directory, mustexist=True)
     finally:
         root.destroy()
 
 
-def macos_directory_dialog(initial_directory):
+def macos_directory_dialog(initial_directory, title):
     script = """on run arguments
     set currentFolder to POSIX file (item 1 of arguments) as alias
     try
-      set selection to choose folder with prompt "选择本地数据文件夹" default location currentFolder
+      set selection to choose folder with prompt (item 2 of arguments) default location currentFolder
       return POSIX path of selection
     on error messageText number errorNumber
       if errorNumber is -128 then return ""
       error messageText number errorNumber
     end try
 end run"""
-    result = subprocess.run(["/usr/bin/osascript", "-e", script, initial_directory],
+    result = subprocess.run(["/usr/bin/osascript", "-e", script, initial_directory, title],
                             check=True, capture_output=True)
     return result.stdout.decode("utf-8").rstrip("\n")
 
@@ -155,4 +175,4 @@ end run"""
 if __name__ == "__main__":
     show_dialog = {"win32": windows_directory_dialog, "darwin": macos_directory_dialog}.get(
         sys.platform, tkinter_directory_dialog)
-    sys.stdout.buffer.write(show_dialog(sys.argv[1]).encode("utf-8"))
+    sys.stdout.buffer.write(show_dialog(sys.argv[1], sys.argv[2]).encode("utf-8"))

@@ -146,6 +146,14 @@ def connect(path=DEFAULT_DB):
             code TEXT PRIMARY KEY, content TEXT NOT NULL, revision INTEGER NOT NULL,
             updated_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS tier_notes (
+            date TEXT NOT NULL, direction TEXT NOT NULL, boards INTEGER NOT NULL, content TEXT NOT NULL,
+            PRIMARY KEY(date, direction, boards)
+        );
+        CREATE TABLE IF NOT EXISTS first_board_notes (
+            first_board_date TEXT NOT NULL, direction TEXT NOT NULL, content TEXT NOT NULL,
+            PRIMARY KEY(first_board_date, direction)
+        );
         CREATE TABLE IF NOT EXISTS stock_note_entries (
             id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL,
             occurred_at TEXT NOT NULL, content TEXT NOT NULL, updated_at TEXT NOT NULL
@@ -203,6 +211,8 @@ def connect(path=DEFAULT_DB):
     if conn.execute("SELECT 1 FROM settings WHERE key='tag_deletion_storage'").fetchone() is None:
         from tag_management import migrate_deleted_names
         migrate_deleted_names(conn)
+    if conn.execute("SELECT 1 FROM settings WHERE key='first_board_note_storage'").fetchone() is None:
+        migrate_tier_notes(conn, path)
     return conn
 
 
@@ -607,6 +617,83 @@ class NoteConflictError(ValueError):
     pass
 
 
+def date_tier_notes(conn, day, direction, rows):
+    dates = {row["first_board_date"] for row in rows if row.get("first_board_date")}
+    shared = dict(conn.execute(
+        "SELECT first_board_date,content FROM first_board_notes WHERE direction=? AND first_board_date IN ("
+        + ",".join("?" for _ in dates) + ")", [direction, *dates])) if dates else {}
+    legacy = dict(conn.execute("SELECT boards,content FROM tier_notes WHERE date=? AND direction=?", (day, direction)))
+    return {"first_board_notes": shared, "tier_notes": legacy}
+
+
+def legacy_first_board_date(conn, path, day, direction, boards):
+    # Old notes have no stock/filter list. Every stock at that height must agree, including halted stocks.
+    if direction == "up":
+        from live_pool import snapshot
+        pool = date_pool(conn, day, snapshot=snapshot(conn, day), include_sector=False)
+        rows = [*pool["leader_pool"], *pool["suspended_rows"]]
+    else:
+        import limit_down
+        rows = limit_down_view(conn, day, limit_down.snapshot(path, day, cache_only=True))["rows"]
+    dates = {row.get("first_board_date") for row in rows if (row["boards"] or 0) == boards}
+    return dates.pop() if len(dates) == 1 else None
+
+
+def migrate_tier_notes(conn, path):
+    with conn:
+        if not conn.execute("INSERT OR IGNORE INTO settings VALUES ('first_board_note_storage','1')").rowcount:
+            return
+        for row in conn.execute("SELECT * FROM tier_notes ORDER BY date DESC,boards DESC").fetchall():
+            day, direction, boards, content = row
+            first = legacy_first_board_date(conn, path, day, direction, boards)
+            if not first:
+                continue
+            conn.execute("INSERT OR IGNORE INTO first_board_notes VALUES (?,?,?)", (first, direction, content))
+            saved = conn.execute("SELECT content FROM first_board_notes WHERE first_board_date=? AND direction=?",
+                                 (first, direction)).fetchone()[0]
+            if saved == content:
+                conn.execute("DELETE FROM tier_notes WHERE date=? AND direction=? AND boards=?", (day, direction, boards))
+
+
+def save_tier_note(conn, direction, content, *, first_board_date=None, day=None, boards=None, archive_path=None):
+    if direction not in ("up", "down"):
+        raise ValueError("请选择涨停或跌停梯队")
+    if not isinstance(content, str):
+        raise ValueError("梯队备注必须是文字")
+    content = content.replace("\r\n", "\n").replace("\r", "\n")
+    if len(content) > 5000:
+        raise ValueError("梯队备注最多 5000 个字符")
+    if re.search(r"[\x00-\x09\x0b-\x1f\x7f]", content):
+        raise ValueError("梯队备注包含不支持的控制字符")
+    if not content.strip():
+        content = ""
+    if first_board_date is None:
+        if type(boards) is not int or not 0 <= boards <= 100:
+            raise ValueError("梯队板数应为 0 至 100 的整数")
+        existing = conn.execute("SELECT 1 FROM tier_notes WHERE date=? AND direction=? AND boards=?",
+                                (day, direction, boards)).fetchone()
+        if not existing:
+            first_board_date = legacy_first_board_date(conn, archive_path, day, direction, boards)
+    with conn:
+        if first_board_date is not None:
+            if content:
+                conn.execute("INSERT INTO first_board_notes VALUES (?,?,?) ON CONFLICT(first_board_date,direction) "
+                             "DO UPDATE SET content=excluded.content", (first_board_date, direction, content))
+            else:
+                conn.execute("DELETE FROM first_board_notes WHERE first_board_date=? AND direction=?", (first_board_date, direction))
+        elif content:
+            conn.execute("INSERT INTO tier_notes (date,direction,boards,content) VALUES (?,?,?,?) "
+                         "ON CONFLICT(date,direction,boards) DO UPDATE SET content=excluded.content", (day, direction, boards, content))
+        else:
+            conn.execute("DELETE FROM tier_notes WHERE date=? AND direction=? AND boards=?", (day, direction, boards))
+    result = {"direction": direction, "content": content}
+    if day is not None:
+        result.update(date=day, boards=boards)
+    if first_board_date is not None:
+        result["first_board_date"] = first_board_date
+    return result
+
+
 def get_stock_note(conn, code):
     if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
         raise ValueError("请输入六位股票代码")
@@ -872,14 +959,62 @@ def is_st_name(name):
     return bool(re.match(r"^\*?ST", re.sub(r"\s+", "", name).upper()))
 
 
-def date_view(conn, day, min_boards=1, market="all", query="", exclude_st=False, boards=None, exclude_gem=False, *, snapshot=None):
+def date_view(conn, day, min_boards=1, market="all", query="", exclude_st=False, boards=None, exclude_gem=False, *,
+              exclude_star=False, exclude_bse=False, snapshot=None):
     if boards is not None and (isinstance(boards, bool) or not isinstance(boards, int) or not 1 <= boards <= 100):
         raise ValueError("连板数应为 1 至 100 的整数")
-    result = date_pool(conn, day, market, query, exclude_st, exclude_gem, snapshot=snapshot)
+    result = date_pool(conn, day, market, query, exclude_st, exclude_gem,
+                       exclude_star=exclude_star, exclude_bse=exclude_bse, snapshot=snapshot)
     return filter_date_boards(result, min_boards, boards)
 
 
-def date_pool(conn, day, market="all", query="", exclude_st=False, exclude_gem=False, *, snapshot=None, include_sector=True):
+def attach_first_board_dates(conn, day, rows, calendar, *, limit_down=False):
+    if not rows:
+        return
+    halts = confirmed_suspensions(conn, [row["code"] for row in rows], day)
+    if limit_down:
+        # Infer native down streaks only from the exchange calendar. A live day can precede its calendar update.
+        sessions = sorted(d for d in calendar if d < day)
+        selected = date.fromisoformat(day)
+        prior_weekday = selected - timedelta(days=3 if selected.weekday() == 0 else 1)
+        covered = day in calendar or prior_weekday.isoformat() in sessions
+        for row in rows:
+            height = row["boards"]
+            row["first_board_date"] = day if height == 1 else None
+            if height and height > 1 and covered:
+                tradable = [d for d in sessions if d not in halts[row["code"]]] + [day]
+                if len(tradable) >= height:
+                    row["first_board_date"] = tradable[-height]
+        return
+    coverage = {r["date"]: r["status"] for r in conn.execute("SELECT date,status FROM days WHERE date<=?", (day,))}
+    sessions = sorted({d for d in calendar if d <= day} | {d for d, status in coverage.items() if status == "ok"} | {day})
+    previous = sessions[-2] if len(sessions) >= 2 else None
+    pending = []
+    for row in rows:
+        height, code = row["boards"], row["code"]
+        row["first_board_date"] = day if height == 1 else None
+        if height > 1 or previous in halts[code]:
+            # A source can reset to 1 on reopening. Use the same verified cycle as stock details.
+            pending.append(row)
+    if not pending:
+        return
+    codes = [row["code"] for row in pending]
+    prior = list(conn.execute(
+        "SELECT date,code,name,boards FROM events WHERE code IN (" + ",".join("?" for _ in codes) + ") "
+        "AND date<? ORDER BY code,date", [*codes, day]))
+    # A provisional row participates as today's last observation, while a halted stock ends on board_date.
+    observations = prior + [{**row, "date": day} for row in pending if not row.get("board_date")]
+    latest = {run["code"]: run for run in observed_runs(observations, sessions, coverage, halts)}
+    for row in pending:
+        run = latest.get(row["code"])
+        if run and run["start_known"] and run["dates"][-1]["date"] == row.get("board_date", day):
+            row["first_board_date"] = run["dates"][0]["date"]
+        else:
+            row["first_board_date"] = None
+
+
+def date_pool(conn, day, market="all", query="", exclude_st=False, exclude_gem=False, *,
+              exclude_star=False, exclude_bse=False, snapshot=None, include_sector=True):
     settings = get_settings(conn)
     market = {"sh": "沪市主板", "sz": "深市主板", "gem": "创业板", "star": "科创板", "bj": "北交所"}.get(market, market)
     coverage = conn.execute("SELECT * FROM days WHERE date=?", (day,)).fetchone()
@@ -890,10 +1025,15 @@ def date_pool(conn, day, market="all", query="", exclude_st=False, exclude_gem=F
         coverage = {"status": "provisional", "source": snapshot["source"], "note": snapshot["note"]}
         rows = sorted((dict(r) for r in snapshot["records"]), key=lambda r: (-r["boards"], r["code"]))
     enrich_industries(conn, rows, as_of=day)
-    rows = [r for r in rows if (market == "all" or r["market"] == market)
-            and (not query or query.casefold() in (r["code"] + r["name"]).casefold())
-            and (not exclude_st or not is_st_name(r["name"]))
-            and (not exclude_gem or market_for(r["code"]) != "创业板")]
+    excluded_markets = {name for name, active in (("创业板", exclude_gem), ("科创板", exclude_star), ("北交所", exclude_bse)) if active}
+
+    def matches_filters(row):
+        return ((market == "all" or row["market"] == market)
+                and (not query or query.casefold() in (row["code"] + row["name"]).casefold())
+                and (not exclude_st or not is_st_name(row["name"]))
+                and (not excluded_markets or market_for(row["code"]) not in excluded_markets))
+
+    rows = [r for r in rows if matches_filters(r)]
     board_counts = Counter(r["boards"] for r in rows)
     available_total = len(rows)
     # Similarities use first boards independently of the detail list's board-height filter.
@@ -942,10 +1082,7 @@ def date_pool(conn, day, market="all", query="", exclude_st=False, exclude_gem=F
             "SELECT e.date,e.code,e.name,e.market,e.industry FROM events e JOIN days d ON d.date=e.date "
             "WHERE d.status='ok' AND e.boards=1 AND e.date BETWEEN ? AND ? AND e.date<?",
             (settings["range_start"], settings["range_end"], day))
-            if (market == "all" or r["market"] == market)
-            and (not query or query.casefold() in (r["code"] + r["name"]).casefold())
-            and (not exclude_st or not is_st_name(r["name"]))
-            and (not exclude_gem or market_for(r["code"]) != "创业板")]
+            if matches_filters(r)]
         # Reuse the page's effective tags once per stock profile. Industry-based
         # defaults retain each observation's source industry when no current
         # profile overrides it; concept defaults are independent of industry.
@@ -979,10 +1116,8 @@ def date_pool(conn, day, market="all", query="", exclude_st=False, exclude_gem=F
                 best_rank = rank
                 sector_similarity["match"] = {"date": historical_day,
                     "common_count": len(sector_counts.keys() & counts.keys()), "similarity_pct": round(score * 100, 1)}
-    suspended = [r for r in suspended_leaders(conn, day) if (market == "all" or r["market"] == market)
-                 and (not query or query.casefold() in (r["code"] + r["name"]).casefold())
-                 and (not exclude_st or not is_st_name(r["name"]))
-                 and (not exclude_gem or market_for(r["code"]) != "创业板")]
+    suspended = [r for r in suspended_leaders(conn, day) if matches_filters(r)]
+    attach_first_board_dates(conn, day, [*rows, *suspended], settings.get("calendar_dates", []))
     blacklist_codes = {r[0] for r in conn.execute("SELECT code FROM stock_blacklist")}
     for row in [*rows, *suspended]:
         row["blacklisted"] = row["code"] in blacklist_codes
@@ -1019,17 +1154,20 @@ def filter_date_boards(pool, minimum, boards):
             "groups": [{"boards": k, "count": v} for k, v in sorted(groups.items(), reverse=True)]}
 
 
-def limit_down_view(conn, day, snapshot, *, exclude_st=False, exclude_gem=False):
+def limit_down_view(conn, day, snapshot, *, exclude_st=False, exclude_gem=False, exclude_star=False, exclude_bse=False):
     rows = []
     for record in snapshot["records"]:
-        market = record.get("market") or market_for(record["code"])
-        if (exclude_st and is_st_name(record["name"])) or (exclude_gem and market == "创业板"):
+        code_market = market_for(record["code"])
+        market = record.get("market") or code_market
+        if ((exclude_st and is_st_name(record["name"])) or (exclude_gem and market == "创业板")
+                or (exclude_star and code_market == "科创板") or (exclude_bse and code_market == "北交所")):
             continue
         rows.append({**record, "date": day, "market": market, "limit_down": True,
                      "first_time": record.get("first_time"), "last_time": record.get("last_time"),
                      "initials": stock_initials(record["name"])})
     enrich_industries(conn, rows, as_of=day)
     if rows:
+        attach_first_board_dates(conn, day, rows, get_settings(conn).get("calendar_dates", []), limit_down=True)
         codes = [row["code"] for row in rows]
         known = {r[0] for r in conn.execute("SELECT code FROM stocks WHERE code IN (" + ",".join("?" for _ in codes) + ")", codes)}
         blacklist = {r[0] for r in conn.execute("SELECT code FROM stock_blacklist")}

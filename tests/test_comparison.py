@@ -138,6 +138,11 @@ class ComparisonTests(unittest.TestCase):
         self.assertIsNone(segment["leader"])
         self.assertEqual(len(segment["target_dates"]), 1)
 
+    def test_leader_filter_covers_new_and_old_beijing_codes(self):
+        self.save(self.days[2], 1, 1, [("920871", "北交新号", 10), ("836871", "北交旧号", 9), ("688001", "科创样本", 8)])
+        self.assertEqual(self.comparison()["segments"][0]["leader"]["code"], "920871")
+        self.assertEqual(self.comparison(exclude_bse=True)["segments"][0]["leader"]["code"], "688001")
+
     def test_round_cohort_includes_both_promoters_absent_reset_and_pending(self):
         self.save(self.days[0],1,1,[("600003","未入池股",1),("600004","板数重置股",1)])
         self.save(self.days[1],2,2,[("600004","板数重置股",1)])

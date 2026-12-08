@@ -186,7 +186,7 @@ def _live(day, checked_minute):
     return {**detail, "market_count": total}
 
 
-def snapshot(archive_path, day, *, include_live=True, now=None):
+def snapshot(archive_path, day, *, include_live=True, now=None, cache_only=False):
     """Read the selected day and retain verified history in the active data folder."""
     target = date.fromisoformat(day)
     current = (now or datetime.now(provider.TZ)).astimezone(provider.TZ)
@@ -199,6 +199,8 @@ def snapshot(archive_path, day, *, include_live=True, now=None):
     try:
         if cache and cache.is_file():
             return json.loads(cache.read_text(encoding="utf-8"))
+        if cache_only:
+            return _result("missing")
         if target < today or current.time() >= CLOSE_READY:
             try:
                 result = _history(day, current.isoformat(timespec="seconds"))

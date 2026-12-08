@@ -65,8 +65,10 @@ function normalResponder(url, channel, options) {
   // Metadata advances the daily query, while stock history remains based on closes.
   const base = {latest_date: previous, dates: [previous], available_start: previous, available_end: previous, coverage: {records: 1}, archive_updated_at: "close"};
   let nextMeta, dateLoads = [], stockLoads = 0;
+  const highlightUpdates = [];
   Object.assign(context, {renderMeta(meta) {meta.query_dates = [...new Set([...meta.dates, ...(meta.live?.dates || [])])].sort();},
     loadSiteLinks() {}, updateDateNavigation() {}, renderDateStatus() {}, loadDate: options => dateLoads.push(options), loadStock: () => stockLoads++,
+    updateStockCardHighlights: (view, date) => { assert.equal(view, $("date-view")); highlightUpdates.push(date); },
     loadIntraday() {}, loadBlacklist() {}, clearTimeout() {}, setTimeout() {}});
   load("async function refreshMeta", "function updateDateNavigation");
   context.state.tab = "date"; context.state.meta = {...base, query_dates: [previous]}; $("trade-date").value = previous;
@@ -76,10 +78,12 @@ function normalResponder(url, channel, options) {
   assert.equal($("trade-date").value, day);
   assert.equal(dateLoads.length, 1); assert.equal(dateLoads[0].quiet, true);
   $("trade-date").value = "2026-10-23";
+  context.state.dateData = {date: "2026-10-23"};
   nextMeta = {...nextMeta, live: {...nextMeta.live, fetched_at: "10:01"}};
   await context.refreshMeta();
   assert.equal($("trade-date").value, "2026-10-23");
   assert.equal(dateLoads.length, 1, "a live tick does not rerender a historical query");
+  assert.deepEqual(highlightUpdates, ["2026-10-23"], "a live tick updates the open historical cards in place");
   context.state.tab = "stock";
   nextMeta = {...nextMeta, live: {...nextMeta.live, fetched_at: "10:02"}};
   await context.refreshMeta();
@@ -121,6 +125,29 @@ function normalResponder(url, channel, options) {
   await context.refreshMeta();
   assert.equal(dateLoads.length, 5);
   assert.equal(stockLoads, 0, "background rankings do not reload a stock details tab");
+
+  context.state.tab = "date";
+  nextMeta.capabilities = {edit_tags: true};
+  for (const [selected, rankings, interval] of [
+    [day, {morning: {auction_missing: 1}}, 60000],
+    [previous, {consecutive: {morning: {auction_missing: 1}}}, 300000],
+  ]) {
+    $("trade-date").value = selected;
+    context.state.dateData = {date: selected, time_coverage: {missing: 0}, daily_leaders: rankings};
+    context.state.dateLastReadAt = clock;
+    const count = dateLoads.length;
+    clock += interval - 1;
+    await context.refreshMeta();
+    assert.equal(dateLoads.length, count);
+    clock++;
+    await context.refreshMeta();
+    assert.equal(dateLoads.length, count + 1, "an open date finds auction writes even when pool and clocks are unchanged");
+    assert.equal(dateLoads.at(-1).quiet, true);
+    context.state.dateData.daily_leaders = {morning: {auction_missing: 0}};
+    clock += interval;
+    await context.refreshMeta();
+    assert.equal(dateLoads.length, count + 1, "the extra reads stop once rankings are complete");
+  }
 
   context.Date = Date;
   context.dateLabel = value => value;

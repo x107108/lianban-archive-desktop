@@ -10,9 +10,10 @@ const context=vm.createContext({$:id=>id==="trade-date"?tradeDate:id==="sharehol
   document:{},window:{innerWidth:1200,innerHeight:800},request:(url)=>new Promise((resolve,reject)=>(url.startsWith("/api/stock-market-values?")?marketRequests:pending).push({url,resolve,reject}))});
 vm.runInContext(fs.readFileSync(require.resolve("../web/personal-preferences.js"), "utf8"), context);
 context.PersonalPreferences.initialize(false);
-vm.runInContext(source.slice(source.indexOf("function escapeHTML"),source.indexOf("function textValue")),context);
+vm.runInContext(source.slice(source.indexOf("function escapeHTML"),source.indexOf("function debounce")),context);
 vm.runInContext(source.slice(source.indexOf("function hideShareholderTooltip"),source.indexOf("function hideStockNoteTooltip")),context);
 vm.runInContext(source.slice(source.indexOf("function shareholderHasAlert"),source.indexOf("function renderStockCard")),context);
+vm.runInContext(source.slice(source.indexOf("function stockCardTagsHTML"),source.indexOf("function codeDigits")),context);
 const data={code:"000001",name:"本股<&名称",total:1,profiles:[{scope:"total",report_date:"2026-09-30",fetched_at:"2026-10-29T08:00:00+08:00"},{scope:"float",report_date:"2026-06-30",fetched_at:"2026-10-29T08:00:00+08:00"}],
   own_holders:{total:[
     {name:"本股机构<&",type:"其他",report_date:"2026-09-30",holding_ratio:46.74,holding_shares:180000000},
@@ -83,7 +84,7 @@ function anchor(code){return {dataset:{shareholderCode:code},isConnected:true,at
   assert.ok(empty.includes("暂未获取成功")&&empty.includes("暂不标记同涨停"));
   const absent=context.renderShareholderTooltip({...data,profiles:[{scope:"total",report_date:null},{scope:"float",report_date:null}],rows:[],total:0,status:"current"});
   assert.ok(absent.includes("来源暂无可用股东资料"));
-  Object.assign(context, {regionLabel:()=>"", stockTags:()=>[], latestLimitUp:()=>false, nameInitials:()=>"", textValue:String, canEditTags:()=>false, renderStockNote:()=>""});
+  Object.assign(context, {regionLabel:()=>"", stockTags:()=>[], nameInitials:()=>"", canEditTags:()=>false, renderStockNote:()=>""});
   vm.runInContext(source.slice(source.indexOf("function renderStockCard("),source.indexOf("function renderSuspensionNote(")),context);
   const dailyCard=context.renderStockCard({code:"000001",name:"测试股"});
   assert.ok(dailyCard.includes('</button><button type="button" class="shareholder-icon'),"daily cards have a separate sibling icon");
@@ -235,17 +236,18 @@ function anchor(code){return {dataset:{shareholderCode:code},isConnected:true,at
     {code:"000013",name:"今日个人",same_day_limit_up:true,holders:[holder("个人二","个人")]}
   ]};
   let filtered=context.filteredShareholderRows(categories);
-  assert.equal(filtered.map(p=>p.code).join(","),"000013,000012,000011","filter first, then prioritize today's peers and recompute counts");
-  assert.equal(filtered[2].shared_count,1);
+  assert.equal(filtered.map(p=>p.code).join(","),"000010,000013,000011,000012","filter first, then prioritize today's peers and recompute counts");
+  assert.equal(filtered[2].shared_count,2);
   assert.equal(categories.rows[1].holders.length,2,"filtering does not modify source data");
   const categoryHTML=context.renderShareholderTooltip(categories);
   assert.equal((categoryHTML.match(/data-shareholder-block-group=/g)||[]).length,5,"detailed categories share five filter options");
-  assert.ok(categoryHTML.includes('data-shareholder-block-group="finance" aria-checked="mixed"'),"existing fund/QFII-only defaults remain a partial financial group");
+  assert.ok(categoryHTML.includes('data-shareholder-block-group="finance" aria-checked="mixed"'),"the fund-only default leaves the financial group partially selected");
   assert.ok(categoryHTML.includes('data-shareholder-block-group="person" aria-checked="false"'));
-  assert.ok(categoryHTML.includes("3 只关联股票")&&!categoryHTML.includes('data-shareholder-peer="000010"'));
+  assert.ok(categoryHTML.includes("4 只关联股票")&&categoryHTML.includes('data-shareholder-peer="000010"'));
   const heading=categoryHTML.slice(0,categoryHTML.indexOf('<section class="shareholder-controls"'));
   assert.ok(heading.includes("本股&lt;&amp;名称")&&heading.includes("2026-10-29")&&!heading.includes("十大股东")&&!heading.includes("<br>"));
   context.state.shareholderBlockedTypes.set("个人",true);
+  context.state.shareholderBlockedTypes.set("QFII",true);
   assert.equal(context.filteredShareholderRows(categories).length,0);
   assert.ok(context.renderShareholderTooltip(categories).includes("共同股东已全部屏蔽"));
   context.state.shareholderBlockedTypes.set("QFII",false);
@@ -255,8 +257,8 @@ function anchor(code){return {dataset:{shareholderCode:code},isConnected:true,at
   assert.equal(context.shareholderTypeBlocked("QFII"),false,"remember explicit overrides across reloads");
   assert.equal(context.shareholderTypeBlocked("个人"),true);
   assert.equal(context.shareholderTypeBlocked("基金"),true);
-  assert.equal(context.shareholderTypeBlocked("其他"),true);
-  assert.equal(context.shareholderTypeBlocked("香港中央结算有限公司"),true,"the split inherits this edition's default Other block");
+  assert.equal(context.shareholderTypeBlocked("其他"),false);
+  assert.equal(context.shareholderTypeBlocked("香港中央结算有限公司"),false,"unsaved categories are visible by default");
   delete context.state.shareholderBlockedTypes;
   context.localStorage={getItem:()=>JSON.stringify([["其他",false]])};
   assert.equal(context.shareholderTypeBlocked("香港中央结算有限公司"),false,"an explicit visible Other preference is retained on first split");
@@ -280,7 +282,9 @@ function anchor(code){return {dataset:{shareholderCode:code},isConnected:true,at
   assert.equal(context.shareholderHasAlert("000021"),false);
   delete context.state.shareholderBlockedTypes;
   context.localStorage={getItem:()=>"invalid JSON"};
-  assert.equal(context.shareholderTypeBlocked("QFII"),true,"invalid preferences restore defaults");
+  assert.equal(context.shareholderTypeBlocked("QFII"),false,"invalid preferences restore the fund-only default");
+  assert.equal(context.shareholderTypeBlocked("基金"),true);
+  context.state.shareholderBlockedTypes.set("QFII",true);
   const buttons=[anchor("000010"),anchor("000011"),anchor("000011"),anchor("000012")];
   for(const button of buttons) button.classList={toggle(name,active){this[name]=active;}};
   context.document={querySelectorAll:()=>buttons};

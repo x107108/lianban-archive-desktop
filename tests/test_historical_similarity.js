@@ -26,7 +26,7 @@ const load = (from, to) => {
 };
 load("function escapeHTML", "const RECENT_STOCKS_KEY");
 load("function dateLabel", "function latestLimitUp");
-load("function renderHistoricalSimilarity", "function renderDate(data)");
+load("function updateDateOverviewMarkup", "function renderDate(data)");
 load("function openCycleDayDialog", "async function loadCycleDay");
 load('$("historical-similarity-view").addEventListener', '$("date-table-area").addEventListener');
 const preview = element("historical-similarity-preview"), button = element("historical-similarity-view");

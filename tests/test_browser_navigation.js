@@ -47,7 +47,7 @@ const context = vm.createContext({
   },
   document: {documentElement: {classList: {toggle() {}}}, querySelectorAll: () => [groupingButton]},
   localStorage: {getItem: key => storage.get(key) || null, setItem(key, value) {storage.set(key, value); storageWrites.push(key);}},
-  window: {addEventListener(type, listener) {listeners.set(type, listener);}},
+  window: {addEventListener(type, listener) {listeners.set(type, listener);}, scrollTo() {}},
   hideSuggestions() {}, hideBlacklistSuggestions() {}, clearError() {}, setStats() {}, loadShareholderAlerts() {},
   updateDateNavigation() {}, renderStockProfile() {}, renderDateLeaders() {},
   async loadIntraday() {context.state.intradayRestored = [...(context.state.minuteCompareCodes || [])];},
@@ -71,7 +71,7 @@ const context = vm.createContext({
       if (pendingStock?.code === code) return pendingStock.promise;
       return {stock: {code, name: stocks[code]}, rows: [{date: "2026-10-16"}], stats: {}};
     }
-    if (channel === "date") return pendingDate || {query: url, rows: []};
+    if (channel === "date") return pendingDate || {date: element("trade-date").value, query: url, rows: []};
     if (channel === "blacklist") return {rows: [], total: 0};
     throw Error(`Unexpected request: ${url}`);
   }
@@ -112,7 +112,20 @@ async function openStock(code) {
   await context.restoreFromURL();
   assert.equal(location.search, "?date=2026-10-16");
   assert.equal(element("exclude-st").checked, true);
+  assert.equal(element("exclude-star").checked, true, "STAR Market stocks are hidden before a preference is saved");
+  assert.equal(element("exclude-bse").checked, true, "Beijing stocks are hidden before a preference is saved");
+  assert.equal(element("relation-exclude-bse").checked, true);
+  assert.equal(new URL(renderedDate.query,"http://localhost").searchParams.get("exclude_bse"), "1");
+  assert.equal(new URL(renderedDate.query,"http://localhost").searchParams.get("exclude_star"), "1");
   assert.deepEqual(storageWrites, [storageKey("exclude_st")], "a legacy archive URL can fill a missing local preference");
+  const star = element("exclude-star");
+  star.checked = false;
+  listeners.get("exclude-star:change")({target: star});
+  await context.restoreFromURL();
+  assert.equal(star.checked, false);
+  assert.equal(new URL(renderedDate.query,"http://localhost").searchParams.get("exclude_star"), "0");
+  assert.equal(element("exclude-bse").checked, true);
+  assert.match(storage.get(storageKey("exclude_star")), /^0:\d+$/);
   storageWrites.length = 0;
   for (const filter of ["exclude_st", "exclude_gem", "relation_exclude_st", "relation_exclude_gem", "relation_exclude_latest"]) {
     storage.set(storageKey(filter), "1:100");
@@ -384,17 +397,44 @@ async function openStock(code) {
   const gem = element("exclude-gem");
   gem.checked = false;
   const currentDateVisits = entries.length;
+  const previousRows = context.state.dateData;
+  const area = element("date-table-area");
+  area.innerHTML = "当日明细";
+  let board = {scrollLeft: 210};
+  area.querySelector = () => board;
+  context.window.scrollY = 410;
+  context.window.scrollTo = ({top}) => { context.window.scrollY = top; };
+  context.updateIndustryNavigation = () => {};
+  const render = context.renderDate;
+  context.renderDate = data => { render(data); context.window.scrollY = 0; board = {scrollLeft: 0}; };
+  let finishGem, finishST;
+  pendingDate = new Promise(resolve => { finishGem = resolve; });
   listeners.get("exclude-gem:change")({target: gem});
-  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(area.innerHTML, "当日明细", "changing GEM keeps the current day's full list while fetching");
+  assert.equal(context.state.dateData, previousRows);
+  const gemQuery = requests.at(-1).url;
   assert.deepEqual(storageWrites, [storageKey("exclude_gem")], "changing one checkbox only saves that preference");
   assert.equal(storage.get(storageKey("relation_exclude_gem")), "1:100");
   assert.match(storage.get(storageKey("exclude_gem")), /^0:\d+$/);
   assert.equal(entries.length, currentDateVisits, "changing an archive filter does not navigate");
   assert.equal(location.search, "?date=2026-10-15");
-  assert.equal(new URL(renderedDate.query, "http://localhost").searchParams.get("exclude_gem"), "0");
+  assert.equal(new URL(gemQuery, "http://localhost").searchParams.get("exclude_gem"), "0");
+  pendingDate = new Promise(resolve => { finishST = resolve; });
   sync("exclude_st", "0:202");
+  assert.equal(area.innerHTML, "当日明细", "another filter change does not collapse the page");
+  assert.equal(context.window.scrollY, 410);
+  context.window.scrollY = 475; board.scrollLeft = 280;  // The reader scrolls during the request.
+  finishST({date: "2026-10-15", query: requests.at(-1).url, rows: [{}]});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(context.window.scrollY, 475);
+  assert.equal(board.scrollLeft, 280);
+  finishGem({date: "2026-10-15", query: gemQuery, rows: []});
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(new URL(renderedDate.query, "http://localhost").searchParams.get("exclude_st"), "0", "an open daily page reissues its filtered date request");
+  assert.equal(context.window.scrollY, 475, "a late response cannot move the reader back");
+  pendingDate = null;
+  context.renderDate = render;
+  area.querySelector = () => null;
   assert.equal(location.search, "?date=2026-10-15");
   readLocation("/?date=2026-10-17");
   await context.restoreFromURL();

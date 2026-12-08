@@ -41,15 +41,16 @@ class IntradayComparisonTests(unittest.TestCase):
     def test_matched_stock_outside_mainboard_uses_dated_cached_detail(self):
         self.cache()
         day = "2026-11-11"
-        # A non-limit-up GEM match may have been collected by comparison alone.
-        code = "300002"
+        # Matches on other boards may have been collected by comparison alone.
+        outside = ("300002", "920871")
         with closing(intraday.connect(intraday.store_path(self.path))) as conn:
-            intraday.save_session(conn, {**event(code, "创业对比", 0), "market": db.market_for(code)},
-                                  self.points, "test", "test/raw.json")
+            for code in outside:
+                intraday.save_session(conn, {**event(code, "对比样本", 0), "market": db.market_for(code)},
+                                      self.points, "test", "test/raw.json")
         server = SimpleNamespace(db_path=self.path, read_only=True)
         overview = app.read_api(server, f"/api/intraday?date={day}")
-        self.assertFalse({"600002", "300001", code} & {row["code"] for row in overview["rows"]})
-        for match_code in ("600002", "300001", code):
+        self.assertFalse({"600002", "300001", *outside} & {row["code"] for row in overview["rows"]})
+        for match_code in ("600002", "300001", *outside):
             detail = app.read_api(server, f"/api/intraday/stock?date={day}&code={match_code}&cached_match=1")
             self.assertEqual(detail["date"], day)
             self.assertEqual(detail["stock"]["code"], match_code)
@@ -124,6 +125,8 @@ class IntradayComparisonTests(unittest.TestCase):
         cases = [("2026-11-11", "000533", "顺钠股份", 9.82, 8.84, 10.80),
                  ("2026-11-11", "600004", "半分进位", 10.05, 9.05, 11.06),
                  ("2026-11-11", "300001", "ST创业样本", 10.03, 8.02, 12.04),
+                 ("2026-11-11", "920871", "北交所样本", 10.05, 7.04, 13.07),
+                 ("2026-07-03", "836871", "历史代码样本", 10, 7, 13),
                  ("2026-07-03", "600002", "ST样本", 10.10, 9.60, 10.61),
                  ("2026-07-06", "600002", "ST样本", 10.10, 9.09, 11.11)]
         with closing(db.connect(self.path)) as conn:
@@ -161,19 +164,22 @@ class IntradayComparisonTests(unittest.TestCase):
 
     def test_collects_non_limit_up_st_and_gem_with_the_selected_date_only(self):
         sources.save_catalog(self.path, [{"code": "000001", "name": "普通非涨停"}], 1)
+        with closing(db.connect(self.path)) as conn:
+            db.save_day(conn, "2026-11-04", [event("920871", "派特尔", day="2026-11-04")], "test")
         clocks = [*range(570, 691), *range(780, 901)]
         bars = [f"{minute // 60:02}{minute % 60:02} 10.5 {i + 1} {(i + 1) * 1050}" for i, minute in enumerate(clocks)]
-        for code in ["000001", "600002", "300001"]:
+        for code, symbol in [("000001", "sz000001"), ("600002", "sh600002"), ("300001", "sz300001"), ("920871", "bj920871")]:
             with self.subTest(code=code):
-                symbol = ("sh" if code.startswith("6") else "sz") + code
                 payload = {"code": 0, "data": {symbol: {"data": [
                     {"date": "20261111", "data": bars}, {"date": "20261110", "data": ["1500 10 100 100000"]}]}}}
                 with patch.object(sources, "fetch_json", return_value=(payload, "test/raw.json")) as fetch:
                     result = intraday_comparison.collect(self.path, "2026-11-11", code)
                 row, = result["rows"]
                 self.assertEqual(fetch.call_count, 1, "comparison fills minutes without an extra auction request per candidate")
+                self.assertEqual(fetch.call_args.args[1], {"code": symbol})
                 self.assertEqual((row["code"], row["previous_close"], row["status"], len(row["points"])), (code, 10, "ok", 242))
-                self.assertEqual(row["boards"], 0 if code == "000001" else 2)
+                self.assertEqual(row["boards"], 0 if code in ("000001", "920871") else 2)
+                self.assertEqual(row["is_bse"], code == "920871")
                 with patch.object(sources, "fetch_json", side_effect=AssertionError("completed dates are reused")):
                     self.assertEqual(intraday_comparison.collect(self.path, "2026-11-11", code)["rows"][0]["status"], "ok")
         with closing(intraday.connect(intraday.store_path(self.path))) as conn:

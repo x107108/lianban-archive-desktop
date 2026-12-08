@@ -2,19 +2,21 @@
 
 const abnormalPage = (() => {
   const panes = ["metrics", "confirmed", "watch", "suspended"];
-  const pageSize = 12;
+  const quoteBatchSize = 12;
+  const distanceLimit = 50;
   const refreshInterval = 30 * 60 * 1000;
   const filters = [
     ["abnormal-exclude-st", "abnormal_st"],
     ["abnormal-exclude-gem", "abnormal_gem"],
     ["abnormal-exclude-star", "abnormal_star"],
     ["abnormal-exclude-fund", "abnormal_fund"],
+    ["abnormal-exclude-bse", "abnormal_bse"],
   ];
   const shFundPrefixes = new Set([
     "500", "501", "502", "510", "511", "512", "513", "515", "516", "517", "518", "519",
     "526", "530", "551", "560", "561", "562", "563", "565", "566", "567", "581", "587", "588", "589",
   ]);
-  const model = {date: "", pane: "metrics", query: "", limit: pageSize, quotes: new Map()};
+  const model = {date: "", pane: "metrics", query: "", showDistant: false, quotes: new Map()};
   let refreshTimer, suspensionPoll, loadGeneration = 0, quoteGeneration = 0;
 
   const dates = () => state.meta?.query_dates || [];
@@ -35,7 +37,9 @@ const abnormalPage = (() => {
   }
 
   function security(row, sub = "", name = row.name) {
-    const mark = row.monitored ? '<span class="abnormal-flag">重点监控</span>' : "";
+    const period = row.monitor_period;
+    const dates = period ? `<span class="abnormal-flag-period">${escapeHTML(range(period.start, period.end))}</span>` : "";
+    const mark = row.monitored ? `<span class="abnormal-flag">重点监控${dates}</span>` : "";
     const href = escapeHTML(stockDetailHref(model.date, row.code));
     const link = `<a data-stock-detail-link href="${href}">${escapeHTML(name || row.code)}</a>`;
     return cell("<strong>" + link + "</strong>" + mark +
@@ -67,7 +71,7 @@ const abnormalPage = (() => {
   function restore(params, date = params.get("date") || dates().at(-1) || "") {
     model.date = date;
     model.query = "";
-    model.limit = pageSize;
+    model.showDistant = false;
     $("abnormal-search").value = "";
     for (const [id, param] of filters) $(id).checked = readStockFilter(param, params.get(param), true);
     dateField();
@@ -161,10 +165,13 @@ const abnormalPage = (() => {
     const excludeGEM = $("abnormal-exclude-gem").checked;
     const excludeSTAR = $("abnormal-exclude-star").checked;
     const excludeFund = $("abnormal-exclude-fund").checked;
+    const excludeBSE = $("abnormal-exclude-bse").checked;
     return rows.filter(row => {
       if (excludeGEM && /^(?:300|301)/.test(row.code)) return false;
       if (excludeSTAR && row.code.startsWith("68")) return false;
       if (excludeFund && isFund(row)) return false;
+      const venue = row.market || row.exchange;
+      if (excludeBSE && (venue ? ["BJ", "BSE", "北交所"].includes(venue) : /^(?:4|8|92)/.test(row.code))) return false;
       const quote = model.quotes.get(row.code);
       const name = row.name || quote?.name || quote?.current_name || "";
       return !excludeST || !/^\*?ST/i.test(name.replace(/\s/g, ""));
@@ -180,14 +187,14 @@ const abnormalPage = (() => {
   function triggerCell(trigger, showChange = false) {
     if (trigger?.price == null) return cell(missing);
     const detail = [escapeHTML(trigger.rule)];
-    if (showChange) {
-      const change = signed(trigger.pct);
-      detail.push(trigger.pct == null ? change : '<span class="abnormal-positive">' + change + "</span>");
-    }
+    if (showChange) detail.push(signed(trigger.pct));
     if (trigger.reached) detail.push("行情已达");
-    else if (trigger.space != null) detail.push("距 " + numberValue(Math.abs(trigger.space), 2) + " 个百分点");
+    else if (trigger.space != null) {
+      const distance = numberValue(Math.abs(trigger.space), 2);
+      detail.push(`距 <strong class="abnormal-positive">${distance}</strong> 个百分点`);
+    }
     if (trigger.within_limit === false) detail.push("超出涨跌停范围");
-    return cell("<strong>" + price(trigger.price) + "</strong><small>" + detail.join(" · ") + "</small>");
+    return cell(`<strong>${price(trigger.price)}</strong><small>${detail.join(" · ")}</small>`);
   }
 
   function renderMetrics(retained = 0) {
@@ -196,18 +203,22 @@ const abnormalPage = (() => {
       status.textContent = "上涨触发 · 正在读取候选股票";
       return;
     }
-    const matches = matchingCandidates(), rows = filterRows(matches), pageRows = rows.slice(0, model.limit);
-    const visible = model.query || model.limit > pageSize ? pageRows : pageRows.filter(row => {
-      const trigger = model.quotes.get(row.code)?.today;
-      return row.monitored || !(trigger?.price != null && !trigger.reached && trigger.space > 50);
-    });
-    const collapsed = pageRows.length - visible.length;
-    const errorCount = visible.filter(row => model.quotes.get(row.code)?.error).length;
-    const retrieved = visible.filter(row => model.quotes.has(row.code)).length;
-    const report = visible.map(row => {
+    const matches = matchingCandidates(), rows = filterRows(matches);
+    const ranked = rows.flatMap(row => {
       const item = model.quotes.get(row.code);
-      if (!item || item.error) return "<tr>" + security(row, row.source) +
-        '<td colspan="5">' + note(item?.error || "正在获取行情") + "</td></tr>";
+      if (!item) return [];
+      const trigger = item.today;
+      const distance = trigger?.price == null ? null : trigger.reached ? 0 :
+        trigger.space == null ? null : Math.abs(trigger.space);
+      return [{row, item, distance}];
+    }).sort((a, b) => (a.distance ?? Infinity) - (b.distance ?? Infinity));
+    const visible = model.query || model.showDistant ? ranked : ranked.filter(({row, distance}) =>
+      row.monitored || distance == null || distance <= distanceLimit);
+    const collapsed = ranked.length - visible.length;
+    const loading = ranked.length < rows.length;
+    const errorCount = visible.filter(({item}) => item.error).length;
+    const report = visible.map(({row, item}) => {
+      if (item.error) return "<tr>" + security(row, row.source) + '<td colspan="5">' + note(item.error) + "</td></tr>";
       const when = item.is_closed ? "收盘" : item.as_of?.slice(11, 16);
       const quote = '<strong title="' + escapeHTML(item.source) + '">' + price(item.price) + '</strong><small class="' + tone(item.pct_change) + '">' +
         signed(item.pct_change) + (when ? " · " + escapeHTML(when) : "") + "</small>";
@@ -216,16 +227,17 @@ const abnormalPage = (() => {
         cell(quote) + deviationCell(item.deviations?.["10"]) + deviationCell(item.deviations?.["30"]) +
         triggerCell(item.today, true) + triggerCell(item.next) + "</tr>";
     });
-    $("abnormal-metrics-rows").innerHTML = report.join("") || emptyRow(collapsed ? "点击「查看更多」展开距当日触发价超过 50 个百分点的股票。" :
+    $("abnormal-metrics-rows").innerHTML = report.join("") || emptyRow(loading ? "正在获取行情并测算距当日触发价的点数。" :
+      collapsed ? `点击「查看更多」展开距当日触发价超过 ${distanceLimit} 个百分点的股票。` :
       matches.length ? "匹配的股票已被屏蔽，可取消勾选后查看。" :
       model.query ? "未在候选中找到该名称，可输入六位股票代码直接测算。" : "该日暂无候选。可输入六位股票代码测算。");
     const feed = model.data?.candidate_unavailable?.length ? " · 部分异动追踪数据暂缺" : "";
     status.textContent = "上涨触发 · " + model.date + " · 显示 " + visible.length + " / " + rows.length + " 只" +
       (collapsed ? " · 已收起 " + collapsed + " 只" : "") +
-      (retrieved < visible.length ? " · 正在测算" : "") + (errorCount ? " · " + errorCount + " 只行情暂缺" : "") +
+      (loading ? " · 正在测算" : "") + (errorCount ? " · " + errorCount + " 只行情暂缺" : "") +
       (retained ? " · " + retained + " 只刷新暂缺，保留原行情" : "") + feed;
-    $("abnormal-more").hidden = visible.length === rows.length;
-    $("abnormal-more").disabled = retrieved < visible.length;
+    $("abnormal-more").hidden = !collapsed;
+    $("abnormal-more").disabled = loading;
   }
 
   async function loadQuotes({refresh = false, updateExisting = false} = {}) {
@@ -233,7 +245,7 @@ const abnormalPage = (() => {
     if (!updateExisting || model.pane !== "metrics") renderMetrics();
     if (model.pane !== "metrics") return;
     const day = model.date, quotes = model.quotes;
-    const codes = filterRows(matchingCandidates()).slice(0, model.limit).map(row => row.code);
+    const codes = filterRows(matchingCandidates()).map(row => row.code);
     if (updateExisting) {
       const requested = new Set(codes);
       for (const code of quotes.keys()) if (!requested.has(code)) quotes.delete(code);
@@ -242,7 +254,7 @@ const abnormalPage = (() => {
     let retained = 0;
     const current = () => generation === quoteGeneration && state.tab === "abnormal";
     while (pending.length && model.pane === "metrics") {
-      const wanted = pending.splice(0, pageSize);
+      const wanted = pending.splice(0, quoteBatchSize);
       let rows;
       try {
         const query = new URLSearchParams({date: day, codes: wanted.join(",")});
@@ -348,7 +360,7 @@ const abnormalPage = (() => {
   function changeDate(day) {
     if (!dates().includes(day) || day === model.date) { dateField(); return; }
     model.date = day;
-    model.limit = pageSize;
+    model.showDistant = false;
     dateField();
     updateURL();
     load();
@@ -390,17 +402,17 @@ const abnormalPage = (() => {
       rememberStockFilter(param, event.target.checked);
       renderFilters();
     });
-    $("abnormal-more").addEventListener("click", () => { model.limit += pageSize; loadQuotes(); });
+    $("abnormal-more").addEventListener("click", () => { model.showDistant = true; renderMetrics(); });
     $("abnormal-search-form").addEventListener("submit", event => {
       event.preventDefault();
       model.query = $("abnormal-search").value.trim();
-      model.limit = pageSize;
+      model.showDistant = false;
       if (model.data) loadQuotes();
     });
   }
 
   function renderFilters() {
-    model.limit = pageSize;
+    model.showDistant = false;
     if (model.suspensions?.date === model.date) renderSuspensions(model.suspensions);
     if (!model.data) return;
     renderDisclosures(model.data);

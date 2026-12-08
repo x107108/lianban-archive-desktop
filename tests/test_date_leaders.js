@@ -7,7 +7,9 @@ assert.match(html, /全部 A 股 · 14:59—15:00/);
 const elements = new Map();
 const element = id => {
   if (!elements.has(id)) elements.set(id, {
-    innerHTML: "", nextElementSibling: null, listeners: {},
+    markup: "", writes: 0, nextElementSibling: null, listeners: {},
+    get innerHTML() { return this.markup; },
+    set innerHTML(value) { this.markup = value; this.writes++; },
     after(note) { this.nextElementSibling = note; note.remove = () => { this.nextElementSibling = null; }; },
     addEventListener(type, callback) { this.listeners[type] = callback; },
   });
@@ -23,9 +25,9 @@ const load = (from, to) => {
 };
 load("function escapeHTML", "function debounce");
 load("function stockTags", "function renderTagEditor");
-load("function renderDateLeaders", "function renderDate(data)");
+load("function updateDateOverviewMarkup", "function renderDate(data)");
 load('$("date-highlights").addEventListener', '$("date-table-area").addEventListener');
-const rows = [{code: "000001", name: '<样本"股票>', date: "2026-11-27", first_time: "09:31:00", free_float_market_cap: 1_230_000_000, free_float_date: "2026-11-27", tags: ['金融', '<自定义"标签>'], closing_speed_pct: 3.14159,
+const rows = [{code: "000001", name: '<样本"股票>', date: "2026-11-27", first_time: "09:31:00", total_market_cap: 2_000_000_000, free_float_market_cap: 1_230_000_000, free_float_date: "2026-11-27", tags: ['金融', '<自定义"标签>'], closing_speed_pct: 3.14159,
   blacklisted: true, has_convertible_bond: true, initials: "YBGP", registered_province: "安徽省", note: '备注 <纯文本>'}];
 const data = {data_status: "ok", daily_leaders: {
   morning: {rows, missing: 0}, afternoon: {rows: [], missing: 0}, micro: {rows, missing: 2},
@@ -36,7 +38,8 @@ assert.ok(element("morning-leaders").innerHTML.includes("&lt;样本&quot;股票&
 assert.ok(element("morning-leaders").innerHTML.includes('data-stock-code="000001"'));
 assert.ok(element("morning-leaders").innerHTML.includes("09:31:00"));
 assert.ok(element("micro-leaders").innerHTML.includes("12.30 亿"));
-assert.match(element("micro-leaders").innerHTML, /自由流通市值 12.30 亿/);
+assert.match(element("micro-leaders").innerHTML, /20\.00<\/span> \/ <span title="自由流通市值 · 股本日期 2026-11-27">12\.30 亿/);
+assert.equal(element("micro-leaders").innerHTML.match(/12\.30 亿/g).length, 1);
 assert.ok(element("micro-leaders").innerHTML.includes("股本日期 2026-11-27"));
 const microBadge = element("micro-leaders-provisional");
 assert.equal(microBadge.hidden, false);
@@ -44,6 +47,7 @@ assert.equal(microBadge.textContent, "2 只资料待补齐，仅列已知排名"
 assert.equal(element("micro-leaders").nextElementSibling, null);
 assert.match(element("afternoon-leaders").innerHTML, /暂无符合条件的股票/);
 for (const key of ["morning", "micro", "tail"]) {
+  assert.match(element(`${key}-leaders`).innerHTML, /20\.00<\/span> \/ <span title="自由流通市值/);
   assert.match(element(`${key}-leaders`).innerHTML, /class="stock-tag">金融/);
   assert.match(element(`${key}-leaders`).innerHTML, /&lt;自定义&quot;标签&gt;/);
   for (const text of ['blacklisted-stock', '>黑名单<', '>债<', 'YBGP', '>安徽<', '备注 &lt;纯文本&gt;', 'data-shareholder-code="000001"', 'data-edit-stock-tags="000001"', 'data-edit-stock-note="000001"']) {
@@ -51,13 +55,15 @@ for (const key of ["morning", "micro", "tail"]) {
   }
   assert.match(element(`${key}-leaders`).innerHTML, /class="date-leader-rank">1/);
 }
-assert.match(element("tail-leaders").innerHTML, /\+3.14%/);
-assert.match(element("tail-leaders").innerHTML, /14:59—15:00/);
-assert.match(element("tail-leaders").innerHTML, /最后 1 分钟涨速/);
-assert.doesNotMatch(element("tail-leaders").innerHTML, /14:55/);
 const tailList = element("tail-leaders");
-assert.match(tailList.title, /全部 A 股；分时覆盖 4 \/ 6 只；2 只资料待补齐，仅列已知排名/);
-assert.equal(tailList.nextElementSibling, null, "tail coverage belongs in the tooltip");
+const tailRule = element("tail-leaders-rule");
+assert.equal(tailList.title, undefined, "stock names must not inherit the coverage tooltip");
+assert.match(tailList.innerHTML, /<div class="industry-stock-top">.*<span class="stock-closing-rate">\+3\.14%<\/span><\/div>/);
+assert.doesNotMatch(tailList.innerHTML, /14:59—15:00|stock-first-time|date-leader-detail/);
+assert.match(tailRule.textContent, /14:59—15:00/);
+assert.match(tailRule.title, /分时覆盖 4 \/ 6 只 · 2 只资料待补齐，仅列已知排名/);
+assert.match(tailRule.title, /按 14:59 至 15:00 的涨幅/);
+assert.equal(tailList.nextElementSibling, null, "tail coverage belongs in the rule tooltip");
 const renderTail = tail => context.renderDateLeaders({...data, daily_leaders: {...data.daily_leaders, tail}}, undefined, ["tail"]);
 for (const [excludeST, excludeGEM, label] of [
   [true, false, "隐藏 ST"], [false, true, "隐藏创业板"], [true, true, "隐藏 ST · 隐藏创业板"], [false, false, "全部 A 股"],
@@ -65,19 +71,20 @@ for (const [excludeST, excludeGEM, label] of [
   Object.assign(context.state, {excludeST, excludeGEM});
   renderTail(data.daily_leaders.tail);
   assert.equal(element("tail-leaders-rule").textContent, `${label} · 14:59—15:00`);
-  assert.ok(tailList.title.startsWith(`${label}；分时覆盖`));
+  assert.ok(tailRule.title.startsWith(`${label} · 分时覆盖`));
 }
 renderTail({...data.daily_leaders.tail, scope_pending: true, needs_collection: true});
 assert.match(tailList.innerHTML, /正在补齐全市场股票目录/);
 assert.doesNotMatch(tailList.innerHTML, /000001|data-closing-retry/, "a legacy main-board-only cache cannot supply a full-market ranking");
-assert.doesNotMatch(tailList.title, /4 \/ 6/, "the legacy denominator is not the filtered market universe");
+assert.doesNotMatch(tailRule.title, /4 \/ 6/, "the legacy denominator is not the filtered market universe");
 renderTail({...data.daily_leaders.tail, scope_pending: true, status: "error"});
 assert.match(tailList.innerHTML, /全市场股票目录读取失败/);
 assert.match(tailList.innerHTML, /data-closing-retry/);
 renderTail({rows: [{...rows[0], first_time: null, tags: [], closing_speed_pct: 0.001}], status: "ok", missing: 0, covered: 1, total: 1});
-assert.match(tailList.innerHTML, /涨幅不足 0\.01%/);
+assert.match(tailList.innerHTML, /<span class="stock-closing-rate">&lt;0\.01%<\/span>/);
 assert.doesNotMatch(tailList.innerHTML, /\+0\.00%/);
-assert.match(tailList.innerHTML, /暂无标签/);
+assert.match(tailList.innerHTML, /<div class="stock-tags"><span class="stock-tag stock-region-tag"[^>]*>.*<\/svg>安徽<\/span>/);
+assert.doesNotMatch(tailList.innerHTML, /暂无标签/);
 assert.doesNotMatch(tailList.innerHTML, /首次涨停时间暂缺/);
 assert.match(tailList.innerHTML, /data-stock-code="000001"/);
 assert.equal(tailList.nextElementSibling, null);
@@ -99,7 +106,7 @@ for (const [ranking, message, retry] of [
   renderTail({...ranking, rows: []});
   assert.ok(tailList.innerHTML.includes(message), message);
   assert.equal(tailList.innerHTML.includes("data-closing-retry"), retry);
-  assert.doesNotMatch(tailList.title, /仅列已知排名/);
+  assert.doesNotMatch(tailRule.title, /仅列已知排名/);
 }
 element("date-highlights").listeners.click({target: {closest(selector) { return selector === "[data-stock-code]" ? {dataset: {stockCode: "000001"}} : null; }}});
 assert.equal(selected, "000001");
@@ -161,4 +168,13 @@ for (const [value, message] of [[{data_status: "missing"}, "尚未收录"], [nul
 }
 context.renderDateLeaders(null, "正在读取排名…");
 assert.match(element("micro-leaders").innerHTML, /正在读取排名/);
+const scan = {...data, daily_leaders: {...data.daily_leaders, afternoon: {rows, note: "收盘后确认"}, tail: {rows: [], status: "collecting"}}};
+context.renderDateLeaders(scan);
+const afternoonList = element("afternoon-leaders");
+const afternoonWrites = afternoonList.writes, afternoonNote = afternoonList.nextElementSibling;
+const tailWrites = tailList.writes;
+context.renderDateLeaders({...scan, daily_leaders: {...scan.daily_leaders, tail: data.daily_leaders.tail}});
+assert.equal(afternoonList.writes, afternoonWrites, "tail polling preserves unchanged afternoon cards");
+assert.equal(afternoonList.nextElementSibling, afternoonNote, "unchanged notes retain their DOM nodes");
+assert.equal(tailList.writes, tailWrites + 1, "the completed tail ranking still renders");
 console.log("Daily leaders: independent board filters, dates, missing/provisional states, market values and stock navigation passed.");

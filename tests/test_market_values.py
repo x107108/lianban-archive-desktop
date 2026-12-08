@@ -3,9 +3,12 @@ import io
 import socket
 import struct
 import time
+from datetime import datetime
+from types import SimpleNamespace
 from pathlib import Path
 from uuid import uuid4
 import unittest
+import json
 from unittest.mock import patch
 import zipfile
 import zlib
@@ -15,6 +18,7 @@ import market_values as mv
 import app
 import intraday
 import intraday_timeline
+import provider
 import shareholders
 import tdx_report_files
 from query_cache import QueryCache
@@ -81,6 +85,33 @@ class MarketValueTests(unittest.TestCase):
                 for row in (("2026-11-25", 100), ("2026-11-24", 90000)):
                     snapshot.return_value = {(0, "002578"): row}
                     self.assertIsNone(mv.stock_view(conn, "002578", "2026-11-24")["free_float"])
+
+    def test_date_cards_read_total_cap_from_original_archived_pool_without_network(self):
+        root = Path(__file__).parent / "test-data" / ("pool-cap-" + uuid4().hex)
+        (root / "raw").mkdir(parents=True)
+        archive = root / "archive.sqlite3"
+        day, code = "2025-11-27", "002578"
+        raw_path = root / "raw" / "pool.json"
+        stamp = int(datetime.fromisoformat(day + "T09:30:00+08:00").timestamp())
+        raw = {"symbol": code + ".SZ", "stock_chi_name": "样本", "limit_up_days": 1,
+               "price": 5, "change_percent": 0.1, "first_limit_up": stamp,
+               "last_limit_up": stamp, "total_capital": 2e9}
+        raw_path.write_text(json.dumps({"code": 20000, "data": [raw]}), encoding="utf-8")
+        with closing(db.connect(archive)) as conn:
+            db.save_day(conn, day, [{"code": code, "name": "样本", "boards": 1, "close": 5}],
+                        provider.SOURCE, raw_path=str(raw_path))
+        with closing(intraday.connect(intraday.store_path(archive))) as minute, minute:
+            minute.execute("INSERT INTO free_float_snapshots VALUES (?,?,?,?)",
+                           (day, json.dumps({code: 20_000}), "fixture", db.now_iso()))
+        with patch.object(provider, "_get", side_effect=AssertionError("GET must stay offline")):
+            server = SimpleNamespace(db_path=archive)
+            data = app.read_api(server, "/api/date?date=" + day)
+            self.assertEqual(data["rows"][0]["total_market_cap"], 2e9)
+            self.assertEqual(data["rows"][0]["free_float_market_cap"], 1e9)
+            self.assertEqual(data["daily_leaders"]["micro"]["rows"][0]["free_float_market_cap"], 1e9)
+            with closing(db.connect(archive)) as conn, conn:
+                conn.execute("UPDATE events SET close=6 WHERE date=? AND code=?", (day, code))
+            self.assertNotIn("total_market_cap", app.read_api(server, "/api/date?date=" + day)["rows"][0])
 
     def test_verified_history_and_dated_shares_are_reused_after_restart(self):
         root = Path(__file__).parent / "test-data" / ("historical-value-" + uuid4().hex)

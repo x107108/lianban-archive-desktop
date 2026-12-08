@@ -170,6 +170,10 @@ console.log("Intraday comparison: underwater rebounds, strict time alignment, la
 const excluded=[stocks[0],{...stocks[1],code:"600099",is_st:true},{...stocks[1],code:"300099",is_gem:true},{...stocks[1],code:"600098",boards:null,yesterday:null}];
 assert.equal(match({...options,excludeST:true,excludeGEM:true},excluded).total,0);
 assert.equal(match({...options,excludeST:false,excludeGEM:false},excluded).rows.length,2);
+const bsePool = [stocks[0], {...stocks[1], code:"920871", is_bse:true}];
+assert.equal(match({...options, excludeBSE:true}, bsePool).total, 0);
+assert.equal(match({...options, excludeBSE:false}, bsePool).rows[0].stock.code, "920871");
+assert.equal(demo.targetStocks("920871", bsePool)[0].code, "920871", "candidate filters do not hide a selected target");
 const compact=day=>({date:day,identity_known:true,pool_known:true,previous_date:"2026-11-10",rows:stocks.map(stock=>({...stock,status:stock.missing?"missing":"ok",previous_close:10,limit_down_price:9,limit_up_price:11,points:stock.points?.map(p=>[demo.clock(p.slot),p.price,p.volume])||[]}))});
 const decoded=demo.decodeRows(compact("2026-11-11"));
 assert.equal(decoded[0].points[120].time,"11:30");assert.equal(decoded[0].points[121].time,"13:00");
@@ -226,6 +230,7 @@ assert.match(root.innerHTML, /name="demo-range" value="limit_up" checked/);
 assert.match(root.innerHTML, /name="demo-mode" value="sync" checked/);
 assert.match(root.innerHTML, /屏蔽ST/);assert.match(root.innerHTML,/屏蔽创业板/);
 assert.equal(node("demo-exclude-st").checked,true);assert.equal(node("demo-exclude-gem").checked,true);
+assert.equal(node("demo-exclude-bse").checked, true);
 const matchCharts = node("demo-comparison-charts");
 const cards = () => [...matchCharts.innerHTML.matchAll(/<article[^>]+data-demo-match-code="([^"]+)" data-demo-match-score="([^"]+)" data-window-start="(\d+)" data-window-end="(\d+)"[^>]*>([\s\S]*?)<\/article>/g)].map(match => ({code: match[1], score: Number(match[2]), start: Number(match[3]), end: Number(match[4]), html: match[5]}));
 assert.deepEqual(cards().map(card => card.code), ["002088"], "the highest populated band renders by default");
@@ -371,6 +376,9 @@ loader=async day=>{
    points:Array.from({length:242},(_,slot)=>[demo.clock(slot),slot===0?lower:slot===241?upper:previous+(upper-previous)*slot/241,100])});
   if(code==="300099")payload.rows.push(row);
  }
+ payload.rows.push({...payload.rows[0], code:"920871", name:"北交所样本", is_bse:true,
+   previous_close:10, limit_down_price:7, limit_up_price:13,
+   points:[[demo.clock(0),7,100],[demo.clock(241),16,100]]});
  return payload;
 };
 root.listeners.get("click")({target:node("demo-refresh")});await controller.syncContext();
@@ -395,6 +403,10 @@ for(const card of [mainPeer,gemPeer]){
 assert.match(mainPeer.html, />\+10.05%<\/text>/);assert.match(mainPeer.html, />-9.95%<\/text>/);
 assert.match(gemPeer.html, />\+20.04%<\/text>/);assert.match(gemPeer.html, />-20.04%<\/text>/);
 assert.match(sourceVolume.innerHTML, /刻度上限 100 手/,"price bounds never replace the separate volume scale");
+radio.dataset.demoSource="920871";root.listeners.get("change")({target:radio});
+assert.match(sourceChart.innerHTML, /纵轴 -30.00% 至 \+60.00%/, "Beijing chart bounds include observed prices outside the ordinary band");
+assert.equal(axisPricePath(sourceChart.innerHTML).at(-1).y,18);
+radio.dataset.demoSource="603366";root.listeners.get("change")({target:radio});
 loader=async day=>{const payload=compact(day);payload.rows.forEach(row=>row.points.forEach(point=>point[1]=10));return payload;};
 root.listeners.get("click")({target:node("demo-refresh")});await controller.syncContext();
 assert.equal(cards().length,0,"flat zero-score stocks are hidden rather than presented as matches");
@@ -490,7 +502,7 @@ assert.deepEqual(pageActions, [["focus", {preventScroll:true}], ["scroll", {bloc
 nodes.clear();
 const fillRoot=node("fill-root");fillRoot.querySelector=selector=>node(selector.replace(/^#/,""));
 const sourceRow=compact("2026-11-11").rows[0];
-const missingRows=["000001","000002","000003","000004","600099","300099"].map(code=>({...sourceRow,code,name:code,boards:0,points:[],status:"missing",is_st:code==="600099",is_gem:code.startsWith("30")}));
+const missingRows=["000001","000002","000003","000004","600099","300099","920871"].map(code=>({...sourceRow,code,name:code,boards:0,points:[],status:"missing",is_st:code==="600099",is_gem:code.startsWith("30"),is_bse:code==="920871"}));
 const fills=[],releases=new Map();let fillDate="2026-11-11",activeFills=0,maxFills=0;
 const fillController=demo.mount(fillRoot,{
  getContext:()=>({date:fillDate,dates,code:sourceRow.code}),
@@ -543,6 +555,12 @@ assert.equal(node("demo-result-count").textContent,"0 只匹配","late replies f
 for(const code of ["000001","000002","000003"])releases.get(`2026-11-12:${code}`).reject(new Error("offline"));
 await new Promise(resolve=>setImmediate(resolve));releases.get("2026-11-12:000004").reject(new Error("offline"));await new Promise(resolve=>setImmediate(resolve));
 assert.equal(node("demo-result-count").textContent,"0 只匹配");
+const beijing = node("demo-exclude-bse");
+beijing.type = "checkbox"; beijing.checked = false;
+fillRoot.listeners.get("change")({target: beijing});
+assert.equal(fills.at(-1).code, "920871", "unhiding Beijing fetches the newly eligible missing candidate");
+releases.get("2026-11-12:920871").resolve(filled("2026-11-12","920871"));
+await new Promise(resolve=>setImmediate(resolve));
 nodes.clear();
 const fallbackRoot=node("target-fallback");fallbackRoot.querySelector=selector=>node(selector.replace(/^#/,""));
 const fallbackPayload=compact("2026-11-11");fallbackPayload.rows.unshift({...fallbackPayload.rows[0],code:"000013",name:"*ST石化A",is_st:true});
