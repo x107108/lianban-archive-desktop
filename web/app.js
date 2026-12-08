@@ -2973,7 +2973,7 @@ function shareholderTypeBlocked(type) {
     if (!state.shareholderBlockedTypes.has("中央汇金")) state.shareholderBlockedTypes.set("中央汇金", state.shareholderBlockedTypes.get("国家队") ?? false);
     if (!state.shareholderBlockedTypes.has("中金香港资管账户")) state.shareholderBlockedTypes.set("中金香港资管账户", state.shareholderBlockedTypes.get("香港中央结算有限公司"));
   }
-  return state.shareholderBlockedTypes.get(type) ?? (type === "基金");
+  return state.shareholderBlockedTypes.get(type) ?? ["基金", "QFII"].includes(type);
 }
 
 function filteredShareholderRows(data) {

@@ -236,18 +236,17 @@ function anchor(code){return {dataset:{shareholderCode:code},isConnected:true,at
     {code:"000013",name:"今日个人",same_day_limit_up:true,holders:[holder("个人二","个人")]}
   ]};
   let filtered=context.filteredShareholderRows(categories);
-  assert.equal(filtered.map(p=>p.code).join(","),"000010,000013,000011,000012","filter first, then prioritize today's peers and recompute counts");
-  assert.equal(filtered[2].shared_count,2);
+  assert.equal(filtered.map(p=>p.code).join(","),"000013,000012,000011","filter first, then prioritize today's peers and recompute counts");
+  assert.equal(filtered[2].shared_count,1);
   assert.equal(categories.rows[1].holders.length,2,"filtering does not modify source data");
   const categoryHTML=context.renderShareholderTooltip(categories);
   assert.equal((categoryHTML.match(/data-shareholder-block-group=/g)||[]).length,5,"detailed categories share five filter options");
-  assert.ok(categoryHTML.includes('data-shareholder-block-group="finance" aria-checked="mixed"'),"the fund-only default leaves the financial group partially selected");
+  assert.ok(categoryHTML.includes('data-shareholder-block-group="finance" aria-checked="mixed"'),"基金 and QFII are blocked by default, other financial types stay visible");
   assert.ok(categoryHTML.includes('data-shareholder-block-group="person" aria-checked="false"'));
-  assert.ok(categoryHTML.includes("4 只关联股票")&&categoryHTML.includes('data-shareholder-peer="000010"'));
+  assert.ok(categoryHTML.includes("3 只关联股票")&&!categoryHTML.includes('data-shareholder-peer="000010"'));
   const heading=categoryHTML.slice(0,categoryHTML.indexOf('<section class="shareholder-controls"'));
   assert.ok(heading.includes("本股&lt;&amp;名称")&&heading.includes("2026-10-29")&&!heading.includes("十大股东")&&!heading.includes("<br>"));
   context.state.shareholderBlockedTypes.set("个人",true);
-  context.state.shareholderBlockedTypes.set("QFII",true);
   assert.equal(context.filteredShareholderRows(categories).length,0);
   assert.ok(context.renderShareholderTooltip(categories).includes("共同股东已全部屏蔽"));
   context.state.shareholderBlockedTypes.set("QFII",false);
@@ -282,9 +281,8 @@ function anchor(code){return {dataset:{shareholderCode:code},isConnected:true,at
   assert.equal(context.shareholderHasAlert("000021"),false);
   delete context.state.shareholderBlockedTypes;
   context.localStorage={getItem:()=>"invalid JSON"};
-  assert.equal(context.shareholderTypeBlocked("QFII"),false,"invalid preferences restore the fund-only default");
+  assert.equal(context.shareholderTypeBlocked("QFII"),true,"invalid preferences restore the default QFII block");
   assert.equal(context.shareholderTypeBlocked("基金"),true);
-  context.state.shareholderBlockedTypes.set("QFII",true);
   const buttons=[anchor("000010"),anchor("000011"),anchor("000011"),anchor("000012")];
   for(const button of buttons) button.classList={toggle(name,active){this[name]=active;}};
   context.document={querySelectorAll:()=>buttons};
