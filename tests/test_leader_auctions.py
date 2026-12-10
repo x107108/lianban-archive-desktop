@@ -5,7 +5,7 @@ from pathlib import Path
 import sqlite3
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import database as db
@@ -39,7 +39,8 @@ class LeaderAuctionsTests(unittest.TestCase):
             conn.execute("CREATE TABLE unrelated(value)")
         self.assertEqual(auctions.cached_prices(self.archive, DAY), {})
 
-    def test_only_dated_executions_are_written_and_lots_become_shares(self):
+    @patch.object(auctions, "_public_matches", return_value=[])
+    def test_only_dated_executions_are_written_and_lots_become_shares(self, public_matches):
         self.save("600000", 8)
         self.save("000721", None, status="unavailable")
         self.save("002527", 10.29, day="2026-12-01")
@@ -52,6 +53,7 @@ class LeaderAuctionsTests(unittest.TestCase):
             self.assertEqual(auctions.collect(self.archive, DAY, codes), 0)
             fetch.assert_called_once()
             self.assertEqual(set(fetch.call_args.args[1]), set(ticks))
+        self.assertNotIn("sz000721", public_matches.call_args.args[-1])
         self.assertEqual(auctions.cached_prices(self.archive, DAY), {"600000": 8, "000721": 6.07})
         actual = intraday.auction_view(self.archive, DAY, "000721")
         self.assertEqual(actual["points"], [{"time": "09:25", "price": 6.07, "volume": 2520600, "amount": 15300042.0}])
@@ -74,7 +76,8 @@ class LeaderAuctionsTests(unittest.TestCase):
             self.assertEqual(auctions.collect(self.archive, DAY, ["000001", "000721"]), 1)
         self.assertEqual(auctions.cached_prices(self.archive, DAY), {"000001": 6.07, "000721": 6.08})
 
-    def test_temporary_failure_remains_unknown_and_can_retry(self):
+    @patch.object(auctions, "_public_matches", return_value=[])
+    def test_temporary_failure_remains_unknown_and_can_retry(self, public_matches):
         with patch.object(auctions, "_fetch", side_effect=[{}, {"sz000721": (tick(), auctions.SOURCE)}]) as fetch:
             with patch.object(auctions, "monotonic", return_value=100):
                 self.assertEqual(auctions.collect(self.archive, DAY, ["000721"]), 0)
@@ -83,6 +86,54 @@ class LeaderAuctionsTests(unittest.TestCase):
             with patch.object(auctions, "monotonic", return_value=401):
                 self.assertEqual(auctions.collect(self.archive, DAY, ["000721"]), 1)
             self.assertEqual(fetch.call_count, 2)
+        public_matches.assert_called_once()
+
+    @patch.object(auctions, "_public_matches", return_value=[])
+    def test_explicit_retry_bypasses_previous_failure_without_duplicate_fetch(self, public_matches):
+        def fetch(day, symbols):
+            self.assertEqual(auctions.collect(self.archive, day, ["000721"], retry=True), 0)
+            if public_matches.called:
+                return {"sz000721": (tick(), auctions.SOURCE)}
+            return {}
+
+        with patch.object(auctions, "_fetch", side_effect=fetch) as source, \
+                patch.object(auctions, "monotonic", return_value=100):
+            self.assertEqual(auctions.collect(self.archive, DAY, ["000721"]), 0)
+            self.assertEqual(auctions.collect(self.archive, DAY, ["000721"]), 0)
+            self.assertEqual(auctions.collect(self.archive, DAY, ["000721"], retry=True), 1)
+            self.assertEqual(source.call_count, 2)
+
+    def test_bundled_public_fallback_requires_dated_open_and_actual_match(self):
+        cases = {
+            "sz000001": ("09:25:00", "100", DAY, "6.07", "sz000001"),
+            "sz000002": ("09:30:00", "100", DAY, "6.07", "sz000002"),
+            "sz000003": ("09:25:00", "0", DAY, "6.07", "sz000003"),
+            "sz000004": ("09:25:00", "100", "2026-12-01", "6.07", "sz000004"),
+            "sz000005": ("09:25:00", "100", DAY, "6.08", "sz000005"),
+            "sz000006": ("09:25:00", "100", DAY, "6.07", "sz999999"),
+        }
+
+        def trades(url, params, raw_dir, label):
+            self.assertEqual(params["day"], DAY)
+            symbol = params["symbol"]
+            clock, volume, *_ = cases[symbol]
+            return [{"symbol": symbol, "ticktime": clock, "price": "6.07", "volume": volume}], "market.json"
+
+        def opening(url, params, **kwargs):
+            symbol, _, day, end, _, adjust = params["param"].split(",")
+            self.assertEqual((day, end, adjust), (DAY, DAY, ""))
+            _, _, source_day, price, source_symbol = cases[symbol]
+            data = {"code": 0, "data": {source_symbol: {"day": [[source_day, price]]}}}
+            return SimpleNamespace(json=lambda: data)
+
+        with patch.object(auctions, "_fetch", side_effect=ImportError("optional connector absent")), \
+                patch.object(auctions.intraday_sources, "fetch_json", side_effect=trades), \
+                patch.object(auctions.provider, "_get", side_effect=opening):
+            self.assertEqual(auctions.collect(self.archive, DAY, [symbol[2:] for symbol in cases]), 1)
+        self.assertEqual(auctions.cached_prices(self.archive, DAY), {"000001": 6.07})
+        data = intraday.auction_view(self.archive, DAY, "000001")
+        self.assertEqual(data["source"], auctions.PUBLIC_SOURCE)
+        self.assertEqual(data["points"], [{"time": "09:25", "price": 6.07, "volume": 100, "amount": 607}])
 
     def test_live_tick_needs_same_symbol_dated_bar_and_matching_unadjusted_open(self):
         now = datetime.now(db.TZ)
@@ -90,7 +141,10 @@ class LeaderAuctionsTests(unittest.TestCase):
         symbol = "sz000721"
         live_tick = SimpleNamespace(is_opening_match=True, time_label="09:25", trade_datetime=None,
                                     price=6.07, price_milli=6070, volume=200)
-        with patch("eltdx.TdxClient") as factory:
+        factory = MagicMock()
+        modules = {"eltdx": SimpleNamespace(TdxClient=factory),
+                   "eltdx.exceptions": SimpleNamespace(EltdxError=RuntimeError)}
+        with patch.dict("sys.modules", modules):
             client = factory.return_value.__enter__.return_value
             client.trades.opening_match_today.return_value = live_tick
             client.trades.opening_match_history.return_value = None

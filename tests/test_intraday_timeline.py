@@ -196,6 +196,20 @@ class TimelineTests(unittest.TestCase):
                     shares.assert_called_once()
                 finally:
                     client.close()
+            with patch.object(timeline, "collect_leader_auctions", return_value=3) as auctions, \
+                    patch.object(app.market_values, "collect_free_float_shares", side_effect=AssertionError("manual evidence does not fetch market cap")):
+                for read_only, expected in ((False, 200), (True, 403)):
+                    server.read_only = read_only
+                    client = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+                    try:
+                        client.request("POST", "/api/intraday/timeline/times", json.dumps({"date": "2026-10-23", "auctions": True}), {"Content-Type": "application/json"})
+                        response = client.getresponse()
+                        self.assertEqual(response.status, expected)
+                        if not read_only:
+                            self.assertEqual(json.loads(response.read()), {"date": "2026-10-23", "auction_matches_added": 3})
+                    finally:
+                        client.close()
+                auctions.assert_called_once_with(server.db_path, "2026-10-23", retry=True)
         finally:
             server.shutdown()
             server.server_close()
@@ -226,7 +240,7 @@ class TimelineTests(unittest.TestCase):
         self.assertIsNone(pool["600001"]["first_time"], "a closing-price mismatch cannot enrich another stock/day")
         self.assertEqual(pool["600002"]["first_time"], "09:40:01", "existing validated clocks are never replaced")
         self.assertTrue(any(e["time"] == "09:30:33" and e["precision"] == "source" for e in data["events"]))
-        self.assertEqual(data["time_coverage"], {"cached": True, "missing": 1})
+        self.assertEqual(data["time_coverage"], {"cached": True, "missing": 1, "auction_missing": 2})
         for read_only in (False, True):
             with patch.object(provider, "_historical_day", side_effect=AssertionError("GET must stay offline")):
                 daily = app.read_api(SimpleNamespace(db_path=path, read_only=read_only), "/api/date?date=" + day)
@@ -240,12 +254,57 @@ class TimelineTests(unittest.TestCase):
             self.assertEqual(daily["time_coverage"], {"cached": True, "missing": 1})
         with closing(db.connect(path)) as conn:
             self.assertEqual([dict(r) for r in conn.execute("SELECT * FROM events ORDER BY code")], before)
-        with patch.object(provider, "_historical_day", return_value=provider.DayResult(day, [], "empty", "", "empty.json")):
+        empty = provider.DayResult(day, [], "empty", "", "empty.json")
+        with patch.object(provider, "_historical_day", return_value=empty), \
+                patch.object(provider, "fetch_eastmoney_seal_times", return_value=empty):
             with self.assertRaises(ValueError):
                 timeline.collect_seal_times(path, day, force=True)
         self.assertEqual(timeline.cached_seal_times(path, day)["stocks"]["000001"]["first_time"], "09:30:33", "an empty retry preserves previously verified seconds")
         with self.assertRaises(ValueError):
             timeline.collect_seal_times(path, "2026-10-22")
+
+    def test_complete_minutes_do_not_hide_unavailable_morning_match_or_missing_clock(self):
+        root = Path(__file__).parent / "test-data" / ("timeline-leader-gaps-" + uuid4().hex)
+        day, path = "2026-12-10", root / "archive.sqlite3"
+        stocks = [stock(date=day, first_time="09:40:05"), stock("600001", date=day),
+                  stock("600002", date=day, first_time="13:10:01")]
+        with closing(db.connect(path)) as conn:
+            db.save_day(conn, day, stocks, "synthetic")
+        minutes = [point(f"{minute // 60:02d}:{minute % 60:02d}", 11)
+                   for minute in [*range(570, 691), *range(781, 901)]]
+        with closing(intraday.connect(intraday.store_path(path))) as conn, conn:
+            for row in stocks:
+                intraday.save_session(conn, row, minutes, "synthetic", "")
+            conn.executemany("INSERT INTO auctions VALUES (?,?,?,?,?,?,?,?)",
+                             [(day, row["code"], "unavailable", "[]", "", "synthetic", db.now_iso(), "") for row in stocks])
+        with patch("requests.get", side_effect=AssertionError("timeline reads stay offline")):
+            result = app.read_api(SimpleNamespace(db_path=path), "/api/intraday/timeline?date=" + day)
+        self.assertEqual(result["coverage"], {"total": 3, "analyzed": 3, "partial": 0, "missing": 0})
+        self.assertEqual(result["jobs"], [])
+        self.assertEqual(result["time_coverage"], {"cached": False, "missing": 1, "auction_missing": 1})
+
+    def test_after_midnight_uses_dated_fallback_when_history_times_unavailable(self):
+        day = "2026-10-23"
+        now = datetime.fromisoformat("2026-10-24T01:28:00+08:00")
+        path = Path(__file__).parent / "test-data" / ("history-clocks-" + uuid4().hex) / "archive.sqlite3"
+        with closing(db.connect(path)) as conn:
+            db.save_day(conn, day, [stock(), stock("600001")], provider.CLS_SOURCE)
+        fallback = provider.DayResult(day, [
+            stock(first_time="09:30:33", last_time="09:31:30"),
+            stock("600001", close=10.99, first_time="13:01:02", last_time="13:01:26")
+        ], "ok", "", "fallback.json", provider.EASTMONEY_SEAL_SOURCE)
+        with patch.object(timeline, "datetime", wraps=datetime) as clock, \
+                patch.object(provider, "_historical_day", side_effect=provider.ProviderError("source timed out")) as history, \
+                patch.object(provider, "fetch_eastmoney_seal_times", return_value=fallback) as fetch:
+            clock.now.return_value = now
+            timeline.collect_seal_times(path, day)
+            history.assert_called_once_with(day, path.parent / "raw", attempts=1)
+            fetch.assert_called_once_with(day, path.parent / "raw")
+        rows = [stock(), stock("600001")]
+        self.assertEqual(timeline.enrich_seal_times(path, day, rows)["missing"], 1)
+        self.assertEqual(rows[0]["first_time"], "09:30:33")
+        self.assertEqual(rows[0]["clock_source"], provider.EASTMONEY_SEAL_SOURCE)
+        self.assertIsNone(rows[1]["first_time"])
 
     def test_sources_are_kept_distinct_from_minute_observations(self):
         events = timeline.stock_events(stock(first_time="09:40:05", last_time="14:00:10"),

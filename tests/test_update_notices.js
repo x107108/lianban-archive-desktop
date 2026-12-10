@@ -6,7 +6,7 @@ assert.equal(isUnread(null,''),false);
 assert.equal(isUnread(notice,''),true);
 assert.equal(isUnread(notice,notice.id),false);
 assert.equal(isUnread({...notice,id:'release:2026.10.22'},notice.id),true);
-assert.equal(safeReleaseUrl(notice),notice.url);
+assert.equal(safeReleaseUrl(notice),'https://github.com/x107108/lianban-archive-desktop/releases/latest');
 for (const url of ['javascript:alert(1)','https://evil.example/download',notice.url+'/../../settings',notice.url+'?token=x']) {
   assert.equal(safeReleaseUrl({...notice,url}),null);
 }

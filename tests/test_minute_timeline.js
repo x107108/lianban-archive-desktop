@@ -472,6 +472,39 @@ $("minute-chart").scrollIntoView = () => {};
   await oldRead;
   assert.equal(context.state.minuteTimelineData, data, "stale date response cannot replace current timeline data");
   context.state.intradayDate = data.date;
+  const completeMinutes = {...data, jobs: [], coverage: {total: 3, analyzed: 3, partial: 0, missing: 0}};
+  const missingEvidence = {...completeMinutes, time_coverage: {cached: true, missing: 1, auction_missing: 2}};
+  const completeEvidence = {...completeMinutes, time_coverage: {cached: true, missing: 0, auction_missing: 0}};
+  context.state.minuteTimelineData = missingEvidence;
+  context.renderMinuteTimeline();
+  assert.equal(collectButton.disabled, false, "complete regular minutes do not disable missing ranking evidence");
+  assert.equal(collectButton.textContent, "补齐首封及竞价");
+  assert.match($("minute-timeline-coverage").textContent, /1 只缺首次封板时间.*2 只缺 09:25 竞价/);
+  let evidencePosts = 0, finishEvidenceRead;
+  responder = async (url, channel, options = {}) => {
+    if (options.method !== "POST") return evidencePosts === 1 ?
+      new Promise(resolve => {finishEvidenceRead = () => resolve(missingEvidence);}) : completeEvidence;
+    assert.equal(url, "/api/intraday/timeline/times", "no cached minute series is downloaded again");
+    assert.deepEqual(JSON.parse(options.body), {date: data.date, auctions: true});
+    if (++evidencePosts === 1) throw Error("source temporarily unavailable");
+    return {date: data.date, auction_matches_added: 2};
+  };
+  const firstEvidenceRequest = context.collectMinuteTimeline();
+  while (!finishEvidenceRead) await new Promise(done => setImmediate(done));
+  assert.equal(collectButton.disabled, true, "button stays busy until fresh coverage arrives");
+  await context.collectMinuteTimeline();
+  assert.equal(evidencePosts, 1, "a second click during the readback cannot submit duplicate work");
+  finishEvidenceRead();
+  await firstEvidenceRequest;
+  assert.match($("minute-timeline-progress").textContent, /来源暂未补齐.*09:25/);
+  assert.equal(collectButton.disabled, false, "a failed retry leaves the action available");
+  await context.collectMinuteTimeline();
+  assert.equal(evidencePosts, 2);
+  assert.equal(collectButton.disabled, true);
+  assert.match(collectButton.title, /竞价已齐/);
+  assert.match($("minute-timeline-progress").textContent, /所需竞价已齐/);
+
+  context.state.minuteTimelineData = data;
   data.jobs = Array.from({length: 7}, (_, i) => ({code: String(600010 + i), force: i === 0}));
   let active = 0, peak = 0, posts = [];
   responder = async (url, channel, options = {}) => {

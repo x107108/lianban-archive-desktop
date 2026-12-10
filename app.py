@@ -505,7 +505,8 @@ class Handler(SimpleHTTPRequestHandler):
                     or result.get("needs_collection") or result.get("needs_refresh")
                     or parsed.path in ("/api/date", "/api/date/sector") and result.get("data_status") != "ok"
                     or parsed.path == "/api/intraday/stock" and result.get("status") != "ok"
-                    or parsed.path == "/api/intraday/timeline" and (result.get("jobs") or result.get("time_coverage", {}).get("missing"))
+                    or parsed.path == "/api/intraday/timeline" and (result.get("jobs") or result.get("time_coverage", {}).get("missing")
+                                                                    or result.get("time_coverage", {}).get("auction_missing"))
                     or parsed.path == "/api/stock-shareholders" and result.get("date_status") != "confirmed"):
                 etag = None
             if result is None:
@@ -582,6 +583,9 @@ class Handler(SimpleHTTPRequestHandler):
                         result = {"date": day, "times_error": "封板时间暂未补齐，保留已有资料"}
                     result["auction_matches_added"] = intraday_timeline.collect_leader_auctions(self.server.db_path, day)
                     result["free_float"] = shares
+                elif data.get("auctions") is True:
+                    result = {"date": day, "auction_matches_added": intraday_timeline.collect_leader_auctions(
+                        self.server.db_path, day, retry=True)}
                 else:
                     result = intraday_timeline.collect_seal_times(self.server.db_path, day, **options)
                 return self.reply(result)

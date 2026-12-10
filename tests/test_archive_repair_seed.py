@@ -6,6 +6,9 @@ from uuid import uuid4
 
 import archive_repair_seed as repair
 import database as db
+import intraday
+import intraday_timeline as timeline
+import leader_auctions
 
 
 class ArchiveRepairSeedTests(TestCase):
@@ -55,6 +58,43 @@ class ArchiveRepairSeedTests(TestCase):
                              "保留备注")
             self.assertIsNotNone(conn.execute("SELECT 1 FROM stock_blacklist WHERE code=?", (code,)).fetchone())
             self.assertEqual(conn.execute("SELECT name FROM events WHERE date=?", (later,)).fetchone()[0], "已有新记录")
+
+    def test_packaged_ranking_evidence_supplements_an_already_restored_archive(self):
+        payload = json.loads(repair.RESOURCE.read_text(encoding="utf-8"))
+        proof = json.loads(repair.LEADERS_RESOURCE.read_text(encoding="utf-8"))
+        self.assertEqual((len(proof["clocks"]), len(proof["auctions"])), (59, 47))
+        self.assertTrue(all(set(row) == {"close", "first_time", "last_time"} for row in proof["clocks"].values()))
+        self.assertTrue(all(set(row) == {"price", "volume", "source"} for row in proof["auctions"].values()))
+        with closing(db.connect(self.path)) as conn:
+            db.save_day(conn, repair.DAY, payload["rows"], repair.CLS_SOURCE)
+        self.assertFalse(repair.apply(self.path))
+        rows = [dict(row) for row in payload["rows"] if not db.is_st_name(row["name"])
+                and db.market_for(row["code"]) not in ("创业板", "科创板", "北交所")]
+        leader = timeline.date_leaders(self.path, repair.DAY, rows, free_float={"stocks": {}, "exact_date": True})
+        for group, morning, afternoon in (
+                (leader, ["002148", "603166", "002642"], ["000030", "002570", "603027"]),
+                (leader["consecutive"], ["603370", "603316", "603203"], ["601579"])):
+            for name, codes in (("morning", morning), ("afternoon", afternoon)):
+                self.assertEqual([row["code"] for row in group[name]["rows"]], codes)
+                self.assertEqual(group[name]["missing"], 0)
+        # A second launch fills only gaps, preserving an existing same-price
+        # verified source clock and its confirmed auction record.
+        code = "002148"
+        path = intraday.store_path(self.path)
+        with closing(intraday.connect(path)) as cache, cache:
+            clocks = json.loads(cache.execute("SELECT stocks_json FROM seal_times WHERE date=?", (repair.DAY,)).fetchone()[0])
+            clocks[code].update(first_time="09:30:01", clock_source="existing")
+            clocks["603166"].update(first_time=None, last_time="09:45:00")
+            clocks["002642"].update(first_time=None, last_time="09:30:00")
+            cache.execute("UPDATE seal_times SET stocks_json=? WHERE date=?", (json.dumps(clocks), repair.DAY))
+            cache.execute("UPDATE auctions SET points_json=?,source=? WHERE date=? AND code=?",
+                          (json.dumps([{"time": "09:25", "price": 8.79, "volume": 100}]), "existing", repair.DAY, code))
+        self.assertFalse(repair.apply(self.path))
+        clocks = timeline.cached_seal_times(self.path, repair.DAY)["stocks"]
+        self.assertEqual(clocks[code]["clock_source"], "existing")
+        self.assertEqual(clocks["603166"]["last_time"], "09:45:00")
+        self.assertEqual(clocks["002642"]["last_time"], proof["clocks"]["002642"]["last_time"])
+        self.assertEqual(leader_auctions.cached_prices(self.path, repair.DAY)[code], 8.79)
 
     def test_confirmed_date_remains_authoritative(self):
         with closing(db.connect(self.path)) as conn:

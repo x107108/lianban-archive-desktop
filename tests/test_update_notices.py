@@ -2,15 +2,27 @@ from pathlib import Path
 from threading import Event
 from uuid import uuid4
 from unittest.mock import patch
+from urllib.error import HTTPError
 import io
 import json
 import unittest
-from update_notices import NoticeService, normalize_notice, version_key, fetch_notice, FEED_URL, FALLBACK_FEED_URL
+from update_notices import (
+    FALLBACK_FEED_URL, FEED_URL, LATEST_CHECKSUM_URL, NoticeService, fetch_notice, normalize_notice, version_key,
+)
 
 
 def release(version='2026.10.21', **changes):
     return {'version': version, 'title': '新版本', 'notes': '更新说明',
             'published_at': '2026-10-21T08:00:00Z', **changes}
+
+
+def message(version='2026.10.21'):
+    return io.BytesIO(json.dumps(release(version)).encode())
+
+
+def checksums(version, suffixes=('.zip', '-macos-arm64.tar.gz', '-macos-x86_64.tar.gz')):
+    return io.BytesIO(''.join(f'{"a"*64}  lianban-archive-desktop-v{version}{suffix}\n'
+                              for suffix in suffixes).encode())
 
 
 class UpdateNoticeTests(unittest.TestCase):
@@ -102,44 +114,70 @@ class UpdateNoticeTests(unittest.TestCase):
         self.finish(restarted)
         self.assertEqual(len(calls), 3)
 
-    def test_public_feed_has_cache_busting_and_no_publisher_authentication(self):
-        with patch('update_notices.urllib.request.urlopen', side_effect=[io.BytesIO(json.dumps(release()).encode()), io.BytesIO(json.dumps(release()).encode())]) as opened:
+    def test_public_sources_have_cache_busting_and_no_publisher_authentication(self):
+        with patch('update_notices.urllib.request.urlopen', side_effect=[
+                message(), message(), checksums('2026.10.21')]) as opened:
             self.assertEqual(fetch_notice()['version'], '2026.10.21')
-        request = opened.call_args_list[0].args[0]
-        self.assertTrue(request.full_url.startswith(FEED_URL + '?check='))
-        self.assertEqual(request.get_header('Cache-control'), 'no-cache')
-        self.assertIsNone(request.get_header('Authorization'))
+        requests = [call.args[0] for call in opened.call_args_list]
+        self.assertTrue(requests[0].full_url.startswith(FEED_URL + '?check='))
+        self.assertTrue(requests[1].full_url.startswith(FALLBACK_FEED_URL + '&check='))
+        self.assertTrue(requests[2].full_url.startswith(LATEST_CHECKSUM_URL + '?check='))
+        for request in requests:
+            self.assertEqual(request.get_header('Cache-control'), 'no-cache')
+            self.assertIsNone(request.get_header('Authorization'))
 
     def test_successful_but_stale_raw_response_does_not_hide_newer_api_message(self):
         with patch('update_notices.urllib.request.urlopen', side_effect=[
-                io.BytesIO(json.dumps(release('2026.10.20')).encode()),
-                io.BytesIO(json.dumps(release('2026.10.21')).encode())]):
+                message('2026.10.20'), message(), checksums('2026.10.21')]):
             self.assertEqual(fetch_notice()['version'], '2026.10.21')
 
-    def test_raw_newer_than_api_is_kept_and_one_failed_source_does_not_discard_a_valid_message(self):
-        for other in (io.BytesIO(json.dumps(release('2026.10.20')).encode()), OSError('API unavailable')):
-            with patch('update_notices.urllib.request.urlopen', side_effect=[io.BytesIO(json.dumps(release()).encode()), other]):
+    def test_older_checksum_alias_does_not_hide_a_newer_published_notice(self):
+        for api in (message('2026.10.20'), OSError('API unavailable')):
+            with patch('update_notices.urllib.request.urlopen', side_effect=[
+                    message(), api, checksums('2026.10.20')]):
                 self.assertEqual(fetch_notice()['version'], '2026.10.21')
 
-    def test_invalid_notice_schema_in_one_source_uses_valid_other_source(self):
-        with patch('update_notices.urllib.request.urlopen', side_effect=[io.BytesIO(b'{"version":"invalid"}'), io.BytesIO(json.dumps(release()).encode())]):
-            self.assertEqual(fetch_notice()['version'], '2026.10.21')
+    def test_latest_stable_packages_skip_stale_notice_when_the_contents_api_is_rate_limited(self):
+        quota = HTTPError(FALLBACK_FEED_URL, 403, 'API rate limit exceeded', {}, None)
+        with patch('update_notices.urllib.request.urlopen', side_effect=[
+                message('2026.10.21.2'), quota, checksums('2026.10.21.10')]):
+            notice = fetch_notice()
+        self.assertEqual(notice['id'], 'release:2026.10.21.10')
+        self.assertIsNone(notice['published_at'])
+        self.assertIn('正式版', notice['notes'])
+
+    def test_rejects_prerelease_and_incomplete_latest_checksum_manifest(self):
+        for manifest in (checksums('2026.10.22-rc1'), checksums('2026.10.22', suffixes=('.zip',))):
+            with patch('update_notices.urllib.request.urlopen', side_effect=[
+                    message('2026.10.21'), OSError('API unavailable'), manifest]):
+                self.assertEqual(fetch_notice()['version'], '2026.10.21')
 
     def test_raw_feed_network_failure_or_invalid_json_uses_official_api_fallback(self):
         for failure in (OSError('raw domain unavailable'), io.BytesIO(b'<html>unavailable</html>')):
             with self.subTest(failure=type(failure).__name__), patch('update_notices.urllib.request.urlopen',
-                    side_effect=[failure, io.BytesIO(json.dumps(release()).encode())]) as opened:
+                    side_effect=[failure, message(), OSError('release download unavailable')]) as opened:
                 self.assertEqual(fetch_notice()['version'], '2026.10.21')
-                self.assertTrue(opened.call_args.args[0].full_url.startswith(FALLBACK_FEED_URL + '&check='))
-                self.assertEqual(opened.call_args.args[0].get_header('Accept'), 'application/vnd.github.raw+json')
+                self.assertEqual(opened.call_args_list[1].args[0].get_header('Accept'), 'application/vnd.github.raw+json')
 
     def test_oversized_responses_and_total_network_failure_are_rejected(self):
-        with patch('update_notices.urllib.request.urlopen', side_effect=[io.BytesIO(b'x'*65537), io.BytesIO(b'x'*65537)]):
+        with patch('update_notices.urllib.request.urlopen', side_effect=[io.BytesIO(b'x'*65537) for _ in range(3)]):
             with self.assertRaisesRegex(ValueError, 'too large'):
                 fetch_notice()
         with patch('update_notices.urllib.request.urlopen', side_effect=OSError('offline')):
             with self.assertRaises(OSError):
                 fetch_notice()
+
+    def test_later_stale_response_does_not_regress_the_persisted_latest_notice(self):
+        notices = iter([release('2026.10.21.10'), release('2026.10.21.2')])
+        service = self.service(lambda: next(notices))
+        service.refresh()
+        self.finish(service)
+        self.now[0] += 301
+        service.refresh()
+        self.finish(service)
+        self.assertEqual(service.snapshot()['notice']['version'], '2026.10.21.10')
+        self.assertTrue(service.snapshot()['unavailable'])
+        self.assertEqual(json.loads(self.path.read_text(encoding='utf-8'))['notice']['version'], '2026.10.21.10')
 
     def test_corrupt_or_future_cache_is_not_shown(self):
         for payload in ('broken', json.dumps({'notice': release(), 'checked_at': 9999999})):

@@ -60,7 +60,12 @@ def collect_seal_times(archive_path, day, *, force=False, details=False):
         except (ValueError, provider.ProviderError):
             result = provider.fetch_eastmoney_seal_times(day, raw_dir)
     else:
-        result = provider._historical_day(day, raw_dir)
+        try:
+            result = provider._historical_day(day, raw_dir, attempts=1)
+            if result.status != "ok" or not any(row.get("first_time") for row in result.records):
+                raise provider.ProviderError("选股宝未取得历史封板时间", result.raw_path)
+        except (ValueError, provider.ProviderError):
+            result = provider.fetch_eastmoney_seal_times(day, raw_dir)
     if result.status != "ok" or not result.records:
         raise ValueError("该日来源暂未提供可核验的秒级封板时间")
     fallback = result.source == provider.EASTMONEY_SEAL_SOURCE
@@ -108,9 +113,9 @@ def leader_auction_candidates(archive_path, day, *, supplement_times=False):
     return [code for _, code in sorted(candidates)], coverage["missing"]
 
 
-def collect_leader_auctions(archive_path, day):
-    codes, _ = leader_auction_candidates(archive_path, day)
-    return leader_auctions.collect(archive_path, day, codes)
+def collect_leader_auctions(archive_path, day, *, retry=False):
+    codes, _ = leader_auction_candidates(archive_path, day, supplement_times=retry)
+    return leader_auctions.collect(archive_path, day, codes, retry=retry)
 
 
 def date_leaders(archive_path, day, pool, *, previous=None, free_float=None):
@@ -394,6 +399,11 @@ def timeline(archive_path, day, window=2, multiple=10, *, exclude_gem=True, incl
                 and not db.is_st_name(r["name"])]
         db.enrich_industries(conn, pool)
     time_coverage = enrich_seal_times(archive_path, day, pool)
+    matched = leader_auctions.cached_prices(archive_path, day) if pool else {}
+    time_coverage["auction_missing"] = sum(
+        row["code"] not in matched and bool(row.get("close")) and (second := clock_seconds(row.get("first_time"))) is not None
+        and 34200 <= second <= 41400 for row in pool
+    )
     if snapshot:
         for stock in pool:
             stock.setdefault("clock_source", "盘中暂定池")

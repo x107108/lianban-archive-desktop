@@ -5,7 +5,7 @@ $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '..\install-online.ps1')
 Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem
 $integrationRoot=Join-Path $PSScriptRoot ('..\.build\oi-'+[guid]::NewGuid().ToString('N').Substring(0,8))
-$integrationBase=Join-Path $integrationRoot 'managed install'
+$integrationBase=Join-Path $integrationRoot 'my app'
 [void][IO.Directory]::CreateDirectory($integrationRoot)
 $ReleaseZip=[IO.Path]::GetFullPath($ReleaseZip)
 $sourceArchive=[IO.Compression.ZipFile]::OpenRead($ReleaseZip)
@@ -15,21 +15,34 @@ try {
     try { $sourceVersion=($reader.ReadToEnd()|ConvertFrom-Json).version } finally { $reader.Dispose() }
 } finally { $sourceArchive.Dispose() }
 $nextRevision=(Get-LianbanVersion $sourceVersion).Revision+1
-$nextVersion=$sourceVersion.Substring(0,10)+'.'+$nextRevision
-$brokenVersion=$sourceVersion.Substring(0,10)+'.'+($nextRevision+1)
+$intermediateVersion=$sourceVersion.Substring(0,10)+'.'+$nextRevision
+$nextVersion=$sourceVersion.Substring(0,10)+'.'+($nextRevision+1)
+$brokenVersion=$sourceVersion.Substring(0,10)+'.'+($nextRevision+2)
+$officialLatestChecksum='https://github.com/x107108/lianban-archive-desktop/releases/latest/download/SHA256SUMS.txt'
+$releaseAssets=@{}
+$downloadedAssets=[Collections.Generic.List[string]]::new()
 $checks=0
 function Assert-Integration([bool]$Condition,[string]$Message) {
     if (-not $Condition) { throw $Message }
     $script:checks++
 }
 function Set-Fixture([string]$Path,[string]$Version,[switch]$BadHash) {
-    $script:fixturePath=$Path
-    $script:fixture=[pscustomobject]@{Version=$Version;Filename=('lianban-archive-desktop-v'+$Version+'.zip');
-        Sha256=(Get-LianbanHash $Path);Url=('https://github.com/x107108/lianban-archive-desktop/releases/download/v'+$Version+'/fixture.zip')}
-    if ($BadHash) { $script:fixture.Sha256='0'*64 }
+    $filename='lianban-archive-desktop-v'+$Version+'.zip'
+    $url='https://github.com/x107108/lianban-archive-desktop/releases/download/v'+$Version+'/'+$filename
+    $script:releaseAssets[$url]=$Path
+    $sha256=Get-LianbanHash $Path
+    if ($BadHash) { $sha256='0'*64 }
+    $script:latestChecksum=$sha256+'  '+$filename
 }
-function Get-LianbanRelease([string]$Workspace) { return $script:fixture }
-function Save-LianbanDownload([string]$Url,[string]$Destination) { [IO.File]::Copy($script:fixturePath,$Destination) }
+function Save-LianbanDownload([string]$Url,[string]$Destination) {
+    if ($Url -eq $script:officialLatestChecksum) {
+        [IO.File]::WriteAllText($Destination,$script:latestChecksum,[Text.Encoding]::ASCII)
+        return
+    }
+    if (-not $script:releaseAssets.ContainsKey($Url)) { throw ('Unexpected download: '+$Url) }
+    $script:downloadedAssets.Add($Url)
+    [IO.File]::Copy($script:releaseAssets[$Url],$Destination)
+}
 function New-ReleaseFixture([string]$Version,[switch]$BrokenStart) {
     $stage=Join-Path $integrationRoot ('fixture-'+$Version)
     [IO.Compression.ZipFile]::ExtractToDirectory($ReleaseZip,$stage)
@@ -77,7 +90,7 @@ try {
         $preferencesUrl=$first.Website+'/api/settings/preferences'
         $preferences=Invoke-RestMethod $preferencesUrl
         $body=@{storage_id=$preferences.storage_id;values=@{relation_height=930}}|ConvertTo-Json
-        $null=Invoke-RestMethod $preferencesUrl -Method Post -ContentType 'application/json' -Body $body
+        $null=Invoke-RestMethod $preferencesUrl -Method Post -ContentType 'application/json; charset=utf-8' -Body $body
     }
     $day=Invoke-RestMethod ($first.Website+'/api/date?date='+$metadata.latest_date)
     $code=$day.rows[0].code
@@ -90,10 +103,15 @@ try {
     Assert-Integration ($repeat.Reused -and $repeat.InstallFolder -eq $first.InstallFolder) 'Repeat install must reuse the same copy.'
     Assert-PersonalData $repeat.Website $code
 
+    $intermediateZip=New-ReleaseFixture $intermediateVersion
+    Set-Fixture $intermediateZip $intermediateVersion
+    Assert-Integration ((Get-LianbanRelease $integrationRoot).Version -eq $intermediateVersion) 'The intermediate release did not become latest.'
     $newZip=New-ReleaseFixture $nextVersion
     Set-Fixture $newZip $nextVersion
     $upgraded=Install-LianbanOnline -InstallDir $integrationBase -NoBrowser -Port $WebsitePort
-    Assert-Integration ($upgraded.Version -eq $nextVersion -and $upgraded.InstallFolder -ne $first.InstallFolder) 'Upgrade did not create a separate version.'
+    Assert-Integration ($upgraded.Version -eq $nextVersion -and $upgraded.InstallFolder -ne $first.InstallFolder) 'Upgrade did not install the latest release directly.'
+    Assert-Integration (-not @($downloadedAssets | Where-Object { $_.Contains('/v'+$intermediateVersion+'/') }).Count) 'Upgrade downloaded the intermediate release.'
+    Assert-Integration ((Invoke-RestMethod ($upgraded.Website+'/__desktop__/updates')).current_version -eq $nextVersion) 'The installed service did not start on the latest release.'
     Assert-PersonalData $upgraded.Website $code
     Assert-Integration (Test-Path -LiteralPath (Join-Path $first.InstallFolder 'data\archive.sqlite3')) 'Previous database was removed.'
     Assert-Integration (@(Get-ChildItem -LiteralPath (Join-Path $integrationBase 'backups') -Filter '*.sqlite3').Count -gt 0) 'No consistent database snapshot was retained.'

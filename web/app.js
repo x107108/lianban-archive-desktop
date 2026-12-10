@@ -5221,7 +5221,8 @@ function renderMinuteTimeline({preserve = false} = {}) {
   state.minuteTimelineSelectedDate = data.date;
   const excludedCodes = new Set((data.pool || data.events || []).filter(stock => (state.minuteTimelineExcludeCodes || []).includes(stock.code)).map(stock => stock.code));
   const coverage = data.coverage || {total: 0, analyzed: 0, missing: 0, partial: 0};
-  $("minute-timeline-coverage").textContent = `${dateLabel(data.date)} · ${data.provisional ? "盘中暂定涨停池" : "当日收盘涨停池"} ${coverage.total} 只 · 已分析分时 ${coverage.analyzed} 只${coverage.partial ? `（${coverage.partial} 只不完整）` : ""} · 展示 ${model.rows.length} 只股票 · ${model.nodes.size} 个自身节点${excludedCodes.size ? ` · 已排除 ${excludedCodes.size} 只` : ""}${coverage.missing ? ` · ${coverage.missing} 只待补齐` : ""}`;
+  const gaps = minuteTimelineEvidenceGaps(data);
+  $("minute-timeline-coverage").textContent = `${dateLabel(data.date)} · ${data.provisional ? "盘中暂定涨停池" : "当日收盘涨停池"} ${coverage.total} 只 · 已分析分时 ${coverage.analyzed} 只${coverage.partial ? `（${coverage.partial} 只不完整）` : ""} · 展示 ${model.rows.length} 只股票 · ${model.nodes.size} 个自身节点${excludedCodes.size ? ` · 已排除 ${excludedCodes.size} 只` : ""}${coverage.missing ? ` · ${coverage.missing} 只缺分时` : ""}${gaps.length ? ` · ${gaps.join(" · ")}` : ""}`;
   const scope = data.scope || {start_time: "09:30", exclude_st: true, exclude_gem: true};
   $("minute-timeline-scope").textContent = `09:25 起 · ST 固定屏蔽 · ${scope.exclude_gem ? "已屏蔽创业板" : "已纳入创业板"}`;
   const pitch = state.minuteTimelinePitch || 120;
@@ -5566,6 +5567,7 @@ function updateMinuteTimelineControls() {
   const busy = !!state.minuteTimelineCollecting, editable = state.meta?.capabilities?.edit_tags === true;
   const data = state.minuteTimelineData?.date === state.intradayDate ? state.minuteTimelineData : null;
   const coverage = data?.coverage, pending = data?.jobs?.length || 0;
+  const evidence = minuteTimelineEvidenceGaps(data);
   const inContent = editable && !!data && coverage?.total > 0 && coverage.analyzed === 0 && (busy || pending > 0);
   const collect = $("minute-timeline-collect"), stop = $("minute-timeline-stop");
   const target = $(inContent ? "minute-timeline-collection-actions" : "minute-timeline-actions");
@@ -5573,13 +5575,15 @@ function updateMinuteTimelineControls() {
   $("minute-timeline-data-gap").hidden = !inContent;
   $("minute-timeline-data-gap-message").textContent = busy || state.minuteLiveRefreshing ? "正在获取当日分时…" : "当日暂无分时数据，可点击下方按钮重新获取。";
   collect.hidden = !editable;
-  collect.disabled = busy || state.minuteLiveRefreshing || !pending;
+  collect.disabled = busy || state.minuteLiveRefreshing || !(pending || evidence.length);
+  collect.title = evidence.length ? evidence.join(" · ") : pending ? "" :
+    coverage?.total ? "当前范围内的分时、首封时间和榜单所需竞价已齐" : "暂无可补齐的股票数据";
   stop.hidden = !busy;
   $("minute-timeline-refresh").disabled = busy;
   $("minute-timeline-multiple").disabled = busy;
   $("minute-timeline-exclude-gem").disabled = busy || state.minuteTimelineData?.date !== state.intradayDate;
   ["locate", "exclude"].forEach(kind => { $("minute-timeline-" + kind + "-toggle").disabled = state.minuteTimelineData?.date !== state.intradayDate; });
-  if (!busy) collect.textContent = `补齐当日分时${pending ? `（${pending} 只）` : ""}`;
+  if (!busy) collect.textContent = pending ? `补齐当日分时（${pending} 只）` : evidence.length ? "补齐首封及竞价" : "补齐当日分时";
   updateMinuteTimelineLiveStatus();
 }
 
@@ -5587,6 +5591,14 @@ function minuteTimelineURL(day, excludeGEM) {
   const params = new URLSearchParams({date: day, window: "2", multiple: $("minute-timeline-multiple").value || "10",
     exclude_gem: excludeGEM ? "1" : "0"});
   return `/api/intraday/timeline?${params}`;
+}
+
+function minuteTimelineEvidenceGaps(data) {
+  const coverage = data?.time_coverage;
+  return [
+    coverage?.missing ? `${coverage.missing} 只缺首次封板时间` : "",
+    coverage?.auction_missing ? `${coverage.auction_missing} 只缺 09:25 竞价` : "",
+  ].filter(Boolean);
 }
 
 async function loadMinuteTimeline({quiet = false, refreshTimes = false} = {}) {
@@ -5611,7 +5623,7 @@ async function loadMinuteTimeline({quiet = false, refreshTimes = false} = {}) {
       const scopeKey = `${day}|${$("minute-timeline-exclude-gem").checked !== false}`;
       if (refreshTimes || !autoRequested.has(scopeKey)) {
         autoRequested.add(scopeKey);
-        collectMinuteTimeline();
+        collectMinuteTimeline({includeEvidence: false});
         return;
       }
     }
@@ -5664,17 +5676,20 @@ function stopMinuteTimelineCollection(refresh = true) {
   }
 }
 
-async function collectMinuteTimeline() {
+async function collectMinuteTimeline({includeEvidence = true} = {}) {
   if (state.minuteTimelineCollecting || state.minuteLiveRefreshing || state.meta?.capabilities?.edit_tags !== true) return;
-  const day = state.intradayDate, jobs = [...(state.minuteTimelineData?.date === day ? state.minuteTimelineData.jobs || [] : [])];
-  if (!jobs.length) return;
+  const day = state.intradayDate, data = state.minuteTimelineData?.date === day ? state.minuteTimelineData : null;
+  const jobs = data?.jobs || [];
+  const needsEvidence = includeEvidence && minuteTimelineEvidenceGaps(data).length > 0;
+  if (!jobs.length && !needsEvidence) return;
   const generation = state.minuteTimelineCollectGeneration = (state.minuteTimelineCollectGeneration || 0) + 1;
   const current = () => generation === state.minuteTimelineCollectGeneration && state.intradayDate === day && state.tab === "intraday";
   state.minuteTimelineCollecting = true;
   $("minute-timeline-progress").hidden = false;
   let next = 0, done = 0, failed = 0;
   const progress = () => { $("minute-timeline-progress").textContent = `正在补齐 ${dateLabel(day)}：${done} / ${jobs.length} 只${failed ? ` · ${failed} 只未取得完整分时` : ""}`; };
-  updateMinuteTimelineControls(); progress();
+  updateMinuteTimelineControls();
+  if (jobs.length) progress();
   await Promise.all(Array.from({length: Math.min(3, jobs.length)}, async (_, worker) => {
     while (current() && next < jobs.length) {
       const job = jobs[next++];
@@ -5688,10 +5703,29 @@ async function collectMinuteTimeline() {
     }
   }));
   if (!current()) return;
+  const progressLabel = $("minute-timeline-progress");
+  if (needsEvidence) {
+    progressLabel.textContent = "正在补齐首次封板时间与 09:25 竞价…";
+    (state.minuteTimelineTimesRequested ||= new Map()).set(day, Date.now());
+    try {
+      await request("/api/intraday/timeline/times", "timeline-collect-evidence", {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({date: day, auctions: true})});
+    } catch {
+      // Reread coverage below so an upstream failure still shows the actual gaps.
+    }
+  }
+  if (!current()) return;
+  const summary = jobs.length ? [`分时处理完成，已核对 ${done} 只股票${failed ? `，其中 ${failed} 只仍不完整` : ""}`] : [];
+  if (!needsEvidence) progressLabel.textContent = summary.join(" · ");
+  await loadMinuteTimeline({quiet: true});
+  if (!current()) return;
   state.minuteTimelineCollecting = false;
   updateMinuteTimelineControls();
-  $("minute-timeline-progress").textContent = `当日分时处理完成：${done} 只${failed ? ` · ${failed} 只未取得完整分时` : ""}，股票节点已更新。`;
-  await loadMinuteTimeline({quiet: true});
+  if (needsEvidence) {
+    const remaining = minuteTimelineEvidenceGaps(state.minuteTimelineData);
+    summary.push(remaining.length ? `来源暂未补齐：${remaining.join("、")}` : "首次封板时间与榜单所需竞价已齐");
+    progressLabel.textContent = summary.join(" · ");
+  }
 }
 
 async function openMinuteTimelineNode(code, clock, peer = "") {

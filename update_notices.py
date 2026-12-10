@@ -10,20 +10,23 @@ import urllib.request
 REPOSITORY = 'https://github.com/x107108/lianban-archive-desktop'
 FEED_URL = 'https://raw.githubusercontent.com/x107108/lianban-archive-desktop/main/updates/latest.json'
 FALLBACK_FEED_URL = 'https://api.github.com/repos/x107108/lianban-archive-desktop/contents/updates/latest.json?ref=main'
+LATEST_CHECKSUM_URL = REPOSITORY + '/releases/latest/download/SHA256SUMS.txt'
+VERSION_PATTERN = r'20[0-9]{2}\.[0-9]{2}\.[0-9]{2}(?:\.[0-9]{1,6})?'
+PACKAGE_SUFFIXES = {'.zip', '-macos-arm64.tar.gz', '-macos-x86_64.tar.gz'}
 CHECK_INTERVAL = 300
 FAILURE_INTERVAL = 60
 MANUAL_INTERVAL = 30
 
 
 def version_key(value):
-    if not isinstance(value, str) or not re.fullmatch(r'20[0-9]{2}\.[0-9]{2}\.[0-9]{2}(?:\.[0-9]{1,6})?', value):
+    if not isinstance(value, str) or not re.fullmatch(VERSION_PATTERN, value):
         raise ValueError('Invalid release version')
     parts = tuple(int(part) for part in value.split('.'))
     date(*parts[:3])
     return (*parts[:3], parts[3] if len(parts) == 4 else 0)
 
 
-def normalize_notice(value):
+def normalize_notice(value, *, allow_undated=False):
     if not isinstance(value, dict):
         raise ValueError('Invalid release notice')
     version = value.get('version')
@@ -33,36 +36,67 @@ def normalize_notice(value):
         raise ValueError('Invalid notice title')
     if not isinstance(notes, str) or len(notes) > 5000:
         raise ValueError('Invalid notice text')
-    if not isinstance(published, str) or len(published) > 40:
-        raise ValueError('Invalid publication time')
-    stamp = datetime.fromisoformat(published.replace('Z', '+00:00'))
-    if stamp.tzinfo is None:
-        raise ValueError('Publication time needs a timezone')
+    if published is not None or not allow_undated:
+        if not isinstance(published, str) or len(published) > 40:
+            raise ValueError('Invalid publication time')
+        stamp = datetime.fromisoformat(published.replace('Z', '+00:00'))
+        if stamp.tzinfo is None:
+            raise ValueError('Publication time needs a timezone')
     return {'id': 'release:' + version, 'version': version, 'title': title.strip(),
             'notes': notes, 'published_at': published,
             'url': REPOSITORY + '/releases/tag/v' + version}
 
 
+def _read_public(url, accept):
+    separator = '&' if '?' in url else '?'
+    request = urllib.request.Request(url + separator + 'check=' + str(int(time.time())),
+        headers={'User-Agent': 'Lianban-Desktop-Update-Notice/3',
+                 'Accept': accept, 'Cache-Control': 'no-cache'})
+    with urllib.request.urlopen(request, timeout=5) as response:
+        raw = response.read(65537)
+    if len(raw) > 65536:
+        raise ValueError('Release response is too large')
+    return raw
+
+
+def _latest_package_version():
+    manifest = _read_public(LATEST_CHECKSUM_URL, 'text/plain').decode('ascii')
+    packages = re.findall(
+        rf'(?m)^[0-9a-fA-F]{{64}}[ \t]+\*?lianban-archive-desktop-v({VERSION_PATTERN})'
+        r'(\.zip|-macos-(?:arm64|x86_64)\.tar\.gz)[ \t]*\r?$',
+        manifest,
+    )
+    versions = {version for version, _ in packages}
+    if len(packages) != len(PACKAGE_SUFFIXES) or {suffix for _, suffix in packages} != PACKAGE_SUFFIXES or len(versions) != 1:
+        raise ValueError('The latest official checksums do not describe one complete shared release')
+    version = versions.pop()
+    version_key(version)
+    return version
+
+
 def fetch_notice():
-    # Both URLs are public repository data; no credentials or personal records are sent.
+    # The checksum link tracks GitHub's latest stable release independently of
+    # the REST API quota and the main-branch cache.
     notices = []
     last_error = None
     for url in (FEED_URL, FALLBACK_FEED_URL):
-        separator = '&' if '?' in url else '?'
-        request = urllib.request.Request(url + separator + 'check=' + str(int(time.time())),
-            headers={'User-Agent': 'Lianban-Desktop-Update-Notice/2',
-                     'Accept': 'application/vnd.github.raw+json', 'Cache-Control': 'no-cache'})
         try:
-            with urllib.request.urlopen(request, timeout=5) as response:
-                raw = response.read(65537)
-            if len(raw) > 65536:
-                raise ValueError('Notice is too large')
-            notices.append(normalize_notice(json.loads(raw)))
+            notices.append(normalize_notice(json.loads(_read_public(url, 'application/vnd.github.raw+json'))))
         except (OSError, ValueError) as error:
             last_error = error
+    try:
+        latest = _latest_package_version()
+    except (OSError, ValueError) as error:
+        last_error = error
+    else:
+        if all(notice['version'] != latest for notice in notices):
+            notices.append(normalize_notice({
+                'version': latest, 'title': '共享版更新',
+                'notes': '最新正式版已可下载。更新内容和安装包见发布页。',
+                'published_at': None,
+            }, allow_undated=True))
     if not notices:
         raise last_error
-    # Raw can return an old document with HTTP 200 while Contents already has the new commit.
     return max(notices, key=lambda notice: version_key(notice['version']))
 
 
@@ -81,11 +115,11 @@ class NoticeService:
         self.error = False
         try:
             cache = json.loads(self.cache_path.read_text(encoding='utf-8'))
-            self.notice = normalize_notice(cache['notice'])
+            self.notice = normalize_notice(cache['notice'], allow_undated=True)
             stamp = cache['checked_at']
             if type(stamp) not in (int, float) or not 0 < stamp <= self.clock():
                 raise ValueError('Invalid cache time')
-            # Reuse the message immediately, but always check again after starting the app.
+            # Keep the last confirmed message available while checking on startup.
             self.checked_at = stamp
         except (OSError, ValueError, KeyError, TypeError):
             self.notice = None
@@ -107,6 +141,14 @@ class NoticeService:
             notice = self.fetcher()
             checked_at = self.clock()
             with self.lock:
+                if self.notice:
+                    saved = version_key(self.notice['version'])
+                    fetched = version_key(notice['version'])
+                    if fetched < saved:
+                        self.error = True
+                        return
+                    if fetched == saved and not notice['published_at']:
+                        notice = self.notice
                 self.notice, self.checked_at, self.error = notice, checked_at, False
             try:
                 self.cache_path.parent.mkdir(parents=True, exist_ok=True)

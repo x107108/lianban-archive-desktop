@@ -118,7 +118,7 @@ class DateLeaderTests(unittest.TestCase):
         with patch.object(timeline, "cached_seal_times", return_value=supplements), \
                 patch.object(timeline.leader_auctions, "collect", return_value=3) as collect:
             self.assertEqual(timeline.collect_leader_auctions(archive, DAY), 3)
-            collect.assert_called_once_with(archive, DAY, ["000005", "000004", "000003"])
+            collect.assert_called_once_with(archive, DAY, ["000005", "000004", "000003"], retry=False)
 
     def test_micro_ranks_by_free_float_value_without_a_total_value_threshold(self):
         rows = [stock("000009", "13:01:00", 10_000_000_000, free_float=600_000_000),

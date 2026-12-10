@@ -171,6 +171,14 @@ def normalize_auction(payload, symbol, points):
     return [{"time": "09:25", "price": price, "volume": volume, "amount": round(price * volume, 2)}]
 
 
+def fetch_auction(day, symbol, raw_dir, points):
+    payload, raw_path = fetch_json(
+        AUCTION_URL, {"symbol": symbol, "num": 60, "page": 1, "sort": "ticktime", "asc": 1,
+                      "volume": 0, "amount": 0, "type": 0, "day": day},
+        raw_dir, f"auction_{day}_{symbol[2:]}")
+    return normalize_auction(payload, symbol, points), raw_path
+
+
 def collect_requested(archive_path, day, code, *, force=False):
     detail = intraday.stock_view(archive_path, day, code, include_live=True)  # validates date, code and membership
     key = (str(Path(archive_path).resolve()), code)
@@ -196,8 +204,7 @@ def collect_requested(archive_path, day, code, *, force=False):
         if detail["points"] and (force or detail["auction"]["status"] == "unchecked"):
             source, raw_path, points = "新浪财经 09:25 撮合记录", "", []
             try:
-                payload, raw_path = fetch_json(AUCTION_URL, {"symbol": symbol, "num": 60, "page": 1, "sort": "ticktime", "asc": 1, "volume": 0, "amount": 0, "type": 0, "day": day}, raw_dir, f"auction_{day}_{code}")
-                points = normalize_auction(payload, symbol, detail["points"])
+                points, raw_path = fetch_auction(day, symbol, raw_dir, detail["points"])
                 note = "仅含 09:25 实际撮合价量；09:15—09:24 虚拟匹配走势未取得。竞价量从 09:30 累计首柱扣除，避免重复。" if points else "来源未返回该日 09:25 撮合记录；未用 09:30 数据代替。"
             except Exception as exc:
                 note = f"竞价暂不可用：{type(exc).__name__}；未用 09:30 数据代替。"

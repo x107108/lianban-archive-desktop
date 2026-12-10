@@ -79,7 +79,8 @@ function mount({readId = '', hidden = false, otherOpen = false} = {}) {
   for(const callback of app.dialog.events.get('cancel'))callback(cancel);
   assert.equal(cancel.prevented,true,'Escape cannot silently dismiss an update');
   assert.equal(app.byClass('update-notice').children[0].textContent,'更新说明<script>','notice title remains plain text');
-  assert.equal(app.byText('去更新').href,releasePrefix+'2026.10.29.2');
+  const latestReleaseUrl = 'https://github.com/x107108/lianban-archive-desktop/releases/latest';
+  assert.equal(app.byText('去更新').href,latestReleaseUrl);
   app.byText('稍后提醒').click();
   assert.equal(app.dialog.open,false);
   assert.equal(app.banner.hidden,false,'the upgrade banner remains after postponing');
@@ -127,6 +128,22 @@ function mount({readId = '', hidden = false, otherOpen = false} = {}) {
   current.byText('站内信').click();await current.respond(snapshot(null));
   assert.equal(current.dialog.open,true);
   assert.equal(current.byClass('icon-button').hidden,false,'the ordinary inbox remains closable');
+
+  const startup = mount();
+  assert.ok(startup.pending[0].url.endsWith('?check=1'),'opening the page actively checks the published version');
+  await startup.respond(snapshot(notice('2026.10.29.2'), {checking:true}));
+  assert.equal(startup.dialog.open,false,'cached B does not interrupt the startup check from A');
+  assert.equal(startup.banner.children[0].textContent,'正在检查最新版本…');
+  startup.advance(1500);
+  await startup.respond(snapshot({...notice('2026.10.29.10'), published_at:null}));
+  assert.equal(startup.dialog.open,true,'the first automatic prompt is for the newer C');
+  assert.equal(startup.byClass('update-date').textContent,'版本 2026.10.29.10');
+  assert.equal(startup.byText('去更新').href,latestReleaseUrl,'the download target follows the latest release at click time');
+
+  const cachedOffline = mount();
+  await cachedOffline.respond(snapshot(notice('2026.10.29.2'), {unavailable:true}));
+  assert.equal(cachedOffline.dialog.open,false,'an offline cached notice does not claim to be the latest');
+  assert.equal(cachedOffline.banner.hidden,false);
 
   const nextRelease = mount();await nextRelease.respond(snapshot());
   nextRelease.byText('稍后提醒').click();nextRelease.advance(60000);

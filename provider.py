@@ -224,9 +224,9 @@ def normalize_pool(payload: dict, day: str) -> tuple[list[dict], str]:
     return list(normalized.values()), note
 
 
-def _historical_day(day: str, raw_dir: Path) -> DayResult:
+def _historical_day(day: str, raw_dir: Path, *, attempts=3) -> DayResult:
     valid_day(day)
-    response = _get(POOL_URL, {"pool_name": "limit_up", "date": day})
+    response = _get(POOL_URL, {"pool_name": "limit_up", "date": day}, attempts=attempts)
     raw_path = _save_raw(f"xgb_{day}", response, Path(raw_dir))
     try:
         payload = response.json()

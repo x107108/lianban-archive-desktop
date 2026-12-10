@@ -8,14 +8,21 @@ import sqlite3
 from threading import Lock
 from time import monotonic
 
+import requests
+
 import database as db
 import intraday
+import intraday_sources
+import provider
 from closing_speed import a_share_symbol
 
 
 SOURCE = "通达信历史 09:25 正式撮合"
 LIVE_SOURCE = "通达信当日 09:25 正式撮合（当日日线开盘价核验）"
+PUBLIC_SOURCE = "新浪财经 09:25 撮合记录（腾讯不复权日线核验）"
+MATCH_NOTE = "09:25 开盘集合竞价实际成交价量。"
 _retry_after = {}
+_IN_PROGRESS = float("inf")
 _lock = Lock()
 
 
@@ -88,8 +95,41 @@ def _fetch(day, symbols):
         return {}
 
 
-def collect(archive_path, day, codes):
-    """Fetch missing matches and return the number of newly archived prices."""
+def _public_match(day, symbol, raw_dir):
+    points, raw_path = intraday_sources.fetch_auction(day, symbol, raw_dir, [])
+    if not points or points[0]["volume"] <= 0:
+        return None
+    # Sina's dated trade response has a clock but no row date. Confirm the
+    # opening price against the same symbol's exact-date unadjusted daily bar.
+    response = provider._get(provider.CALENDAR_URL, {"param": f"{symbol},day,{day},{day},1,"},
+                             attempts=1, referer="https://gu.qq.com/")
+    payload = response.json()
+    bars = payload.get("data", {}).get(symbol, {}).get("day", []) if payload.get("code") == 0 else []
+    if len(bars) != 1 or len(bars[0]) < 2 or bars[0][0] != day:
+        return None
+    opening = intraday.number(bars[0][1], positive=True)
+    if opening == points[0]["price"]:
+        return points, raw_path
+    return None
+
+
+def _public_matches(path, day, symbols):
+    def fetch(symbol):
+        try:
+            match = _public_match(day, symbol, path.parent / "intraday_raw")
+        except (requests.RequestException, provider.ProviderError, OSError, TypeError, ValueError, AttributeError, KeyError):
+            return None
+        if match:
+            points, raw_path = match
+            return (day, symbols[symbol], "match_only", json.dumps(points), MATCH_NOTE, PUBLIC_SOURCE, db.now_iso(), raw_path)
+        return None
+
+    with ThreadPoolExecutor(max_workers=3) as workers:
+        return [row for row in workers.map(fetch, symbols) if row is not None]
+
+
+def collect(archive_path, day, codes, *, retry=False):
+    """Fetch missing matches. An explicit retry skips the cooldown, not an active request."""
     intraday.validate_day(day)
     path = intraday.store_path(archive_path)
     known = cached_prices(archive_path, day)
@@ -100,18 +140,28 @@ def collect(archive_path, day, codes):
         symbols = {}
         for code in codes:
             key = (path, day, code)
-            if code not in known and key not in _retry_after and (symbol := a_share_symbol(code)):
+            retry_at = _retry_after.get(key, 0)
+            if (code not in known and retry_at != _IN_PROGRESS and (retry or retry_at <= now)
+                    and (symbol := a_share_symbol(code))):
                 symbols[symbol] = code
-                # Coalesce concurrent requests and briefly defer misses without archiving them.
-                _retry_after[key] = now + 300
+                _retry_after[key] = _IN_PROGRESS
     if not symbols:
         return 0
 
     try:
+        return _collect_matches(path, day, symbols)
+    finally:
+        with _lock:
+            retry_at = monotonic() + 300
+            for code in symbols.values():
+                _retry_after[path, day, code] = retry_at
+
+
+def _collect_matches(path, day, symbols):
+    try:
         ticks = _fetch(day, symbols)
-    except ImportError as exc:
-        logging.warning("%s 早盘换手板 %s：未能加载通达信采集组件：%s", db.now_iso(), day, exc)
-        return 0
+    except ImportError:
+        ticks = {}
     expected_time = datetime.fromisoformat(day + "T09:25:00")
     rows = []
     for symbol, (tick, source) in ticks.items():
@@ -125,7 +175,11 @@ def collect(archive_path, day, codes):
         except (TypeError, ValueError):
             continue
         points = [{"time": "09:25", "price": price, "volume": volume, "amount": round(price * volume, 2)}]
-        rows.append((day, symbols[symbol], "match_only", json.dumps(points), "09:25 开盘集合竞价实际成交价量。", source, db.now_iso(), ""))
+        rows.append((day, symbols[symbol], "match_only", json.dumps(points), MATCH_NOTE, source, db.now_iso(), ""))
+    matched = {row[1] for row in rows}
+    missing = {symbol: code for symbol, code in symbols.items() if code not in matched}
+    if missing:
+        rows.extend(_public_matches(path, day, missing))
     if not rows:
         return 0
 

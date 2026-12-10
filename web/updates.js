@@ -2,12 +2,13 @@
 (() => {
   'use strict';
   const READ_KEY = 'lianban-desktop-read-release';
-  const releasePrefix = 'https://github.com/x107108/lianban-archive-desktop/releases/tag/v';
+  const releases = 'https://github.com/x107108/lianban-archive-desktop/releases';
+  const releasePrefix = releases + '/tag/v';
 
   function isUnread(notice, readId) { return Boolean(notice && notice.id !== readId); }
   function safeReleaseUrl(notice) {
     return notice && /^20\d{2}\.\d{2}\.\d{2}(?:\.\d{1,6})?$/.test(notice.version)
-      && notice.url === releasePrefix + notice.version ? notice.url : null;
+      && notice.url === releasePrefix + notice.version ? releases + '/latest' : null;
   }
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = { isUnread, safeReleaseUrl };
@@ -91,9 +92,11 @@
     badge.hidden = !unread;
     button.setAttribute('aria-label', unread ? '站内信，1 条未读更新' : '站内信');
     banner.hidden = dialog.open || (!notice && !state.unavailable);
-    banner.classList.toggle('unavailable', !notice && state.unavailable);
-    bannerText.textContent = notice ? '发现新版本 v' + notice.version + '，升级提醒会保留到更新完成。'
-      : '更新检查未成功，暂时无法确认是否有新版，请重试。';
+    banner.classList.toggle('unavailable', state.unavailable);
+    bannerText.textContent = state.unavailable
+      ? '更新检查未成功，暂时无法确认是否有新版，请重试。'
+      : state.checking ? '正在检查最新版本…'
+      : notice ? '发现新版本 v' + notice.version + '，升级提醒会保留到更新完成。' : '';
     bannerAction.textContent = notice ? '查看更新' : '重试检查';
     title.textContent = notice ? '发现新版，请选择更新方式' : '站内信';
     close.hidden = Boolean(notice);
@@ -102,13 +105,14 @@
     check.disabled = busy || state.checking;
     check.textContent = busy || state.checking ? '正在检查…' : '检查更新';
     status.textContent = state.checking ? '正在检查新版本…'
-      : state.unavailable ? '暂时无法联网检查。已有消息仍可查看，网站可继续正常使用。'
+      : state.unavailable ? '暂时无法确认最新版本。已有消息仍可查看，网站可继续正常使用。'
       : notice ? '有一个新版本可供下载。'
       : state.checked_at ? '本次检查未发现比当前安装版本更新的正式版本。' : '暂时无法检查更新，请稍后重试。';
     card.hidden = !notice;
     if (notice) {
       noticeTitle.textContent = notice.title;
-      date.textContent = '版本 ' + notice.version + ' · ' + notice.published_at.slice(0, 10);
+      date.textContent = '版本 ' + notice.version
+        + (notice.published_at ? ' · ' + notice.published_at.slice(0, 10) : '');
       notes.textContent = notice.notes;
       download.href = safeReleaseUrl(notice);
     } else download.removeAttribute('href');
@@ -120,7 +124,7 @@
   }
   function showUpdatePrompt() {
     const notice = state.notice && safeReleaseUrl(state.notice) ? state.notice : null;
-    if (!notice || dialog.open || document.visibilityState === 'hidden'
+    if (!notice || state.checking || state.unavailable || dialog.open || document.visibilityState === 'hidden'
         || (notice.id === remindedId && Date.now() < remindAt)
         || document.querySelector('dialog[open]')) return;
     dialog.showModal();
@@ -166,5 +170,5 @@
   });
   window.addEventListener('online', () => checkUpdates(true));
   window.addEventListener('focus', () => { if (document.visibilityState !== 'hidden') checkUpdates(true); });
-  checkUpdates(false);
+  checkUpdates(true);
 })();
