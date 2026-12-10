@@ -1,5 +1,19 @@
 # 首次发布验收 · 2026-10-20
 
+## 2026-12-11 · v2026.12.11
+
+- 分发源码 `ecc7bb6`，于北京时间 01:15:01 正式发布。609 项 Python 和 77 项前端检查通过。 [共享版 v2026.12.11](https://github.com/x107108/lianban-archive-desktop/releases/tag/v2026.12.11)
+- 使用实际财联社响应模拟选股宝读取超时，后台入库后的 60 条记录与补录数据逐条一致。完整的次日名单被拒收，原日期保持待补。补录可离线执行，已有确认档案保留。
+- Windows PowerShell 5.1 验证全新安装及从正式 v2026.12.08.1 升级。缺失或失败的 12 月 10 日记录补齐为 60 条，升级保留了个人标签、备注、黑名单，升级前的 SQLite 快照通过完整性检查。
+- Apple 芯片和 Intel Mac 均通过原生安装、离线检查 12 月 10 日的 60 条记录、升级及失败恢复。 [双架构验收](https://github.com/x107108/lianban-archive-desktop/actions/runs/48599805202)
+- 三个平台的正式安装包从公开链接匿名完整下载，外部 SHA-256 和各安装包分发清单核对一致。
+
+| 正式文件 | SHA-256 |
+| --- | --- |
+| `lianban-archive-desktop-v2026.12.11.zip` | `0ba18c2e9ec7af61101f64f385905c0dd5e96eb64493526b98f792523bf77bc1` |
+| `lianban-archive-desktop-v2026.12.11-macos-arm64.tar.gz` | `f7a0ea21d428e61d02e82ed48d9d10eff09abf220548a6336968dd819fdeef61` |
+| `lianban-archive-desktop-v2026.12.11-macos-x86_64.tar.gz` | `9ba30424c0037ca9962cd92c152f8fe06fe1af49db92b581a853f0c82b86adea` |
+
 ## 2026-12-08 · v2026.12.08.1
 
 - 本地及线上组件的共同股东筛选测试覆盖基金、QFII 默认屏蔽和原有显式选择。
