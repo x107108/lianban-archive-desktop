@@ -20,6 +20,7 @@ from closing_speed import a_share_symbol
 SOURCE = "通达信历史 09:25 正式撮合"
 LIVE_SOURCE = "通达信当日 09:25 正式撮合（当日日线开盘价核验）"
 PUBLIC_SOURCE = "新浪财经 09:25 撮合记录（腾讯不复权日线核验）"
+TENCENT_SOURCE = "腾讯财经 09:25 分笔撮合（同日不复权开盘价核验）"
 MATCH_NOTE = "09:25 开盘集合竞价实际成交价量。"
 _retry_after = {}
 _IN_PROGRESS = float("inf")
@@ -96,11 +97,8 @@ def _fetch(day, symbols):
 
 
 def _public_match(day, symbol, raw_dir):
-    points, raw_path = intraday_sources.fetch_auction(day, symbol, raw_dir, [])
-    if not points or points[0]["volume"] <= 0:
-        return None
     # Sina's dated trade response has a clock but no row date. Confirm the
-    # opening price against the same symbol's exact-date unadjusted daily bar.
+    # opening price against the exact-date bar for both public trade sources.
     response = provider._get(provider.CALENDAR_URL, {"param": f"{symbol},day,{day},{day},1,"},
                              attempts=1, referer="https://gu.qq.com/")
     payload = response.json()
@@ -108,8 +106,17 @@ def _public_match(day, symbol, raw_dir):
     if len(bars) != 1 or len(bars[0]) < 2 or bars[0][0] != day:
         return None
     opening = intraday.number(bars[0][1], positive=True)
-    if opening == points[0]["price"]:
-        return points, raw_path
+    sources = (
+        (PUBLIC_SOURCE, intraday_sources.fetch_auction, ([],)),
+        (TENCENT_SOURCE, intraday_sources.fetch_tencent_auction, ()),
+    )
+    for source, fetch, extra in sources:
+        try:
+            points, raw_path = fetch(day, symbol, raw_dir, *extra)
+        except (requests.RequestException, OSError, TypeError, ValueError, KeyError):
+            continue
+        if points and opening == points[0]["price"]:
+            return points, raw_path, source
     return None
 
 
@@ -120,8 +127,8 @@ def _public_matches(path, day, symbols):
         except (requests.RequestException, provider.ProviderError, OSError, TypeError, ValueError, AttributeError, KeyError):
             return None
         if match:
-            points, raw_path = match
-            return (day, symbols[symbol], "match_only", json.dumps(points), MATCH_NOTE, PUBLIC_SOURCE, db.now_iso(), raw_path)
+            points, raw_path, source = match
+            return (day, symbols[symbol], "match_only", json.dumps(points), MATCH_NOTE, source, db.now_iso(), raw_path)
         return None
 
     with ThreadPoolExecutor(max_workers=3) as workers:

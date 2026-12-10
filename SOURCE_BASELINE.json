@@ -25,9 +25,9 @@
     "intraday.py": "f862832320b28758f777fb31630cf8a95a76eb21796dcbd811b9e8b696578d2f",
     "intraday_comparison.py": "cf5196247ee46ae0bc91b18f247a723eca55d65a15ac82dd19ec3ab6f098fbee",
     "intraday_sectors.py": "b68aae0e5f0ee58689a68529ddeac78af02714f502a2e656c5961dc02989357c",
-    "intraday_sources.py": "149647217448fda616a95ac1d44a367e805c95235416316ab585a50e4269c045",
+    "intraday_sources.py": "4c5fb9efdeb73d110e62425bda4a477299156c3e8abee5aede221913126c1825",
     "intraday_ths.py": "6b4ccb82b198488cabca529d94e7f8fef5b8a4b57040bf2d6623dd7990f57749",
-    "intraday_timeline.py": "22a9063d84ee5bad0288a57d252ff8f23ba61c759af515b4e4233e608ac8d61e",
+    "intraday_timeline.py": "8c19737e9fecc08164e0d3375a859b91be758143edbec7cce20295f0af7f5cad",
     "limit_down.py": "687c1bcbb356fc94321dd76e54091e03c6bfb623ddebf5f5455f81bf01ae54d1",
     "live_pool.py": "81f1bdcbacd6b4392b32b857af40d426d07b6e115d029f561bcb368073de7d0f",
     "live_update.py": "a4d84d2d355d4a8e62aa0bf3c2f70890069c24fd9b8600a2105d545c1de6a62e",
@@ -70,8 +70,8 @@
     "web/trading-calendar.js": "a17c9ee32c0470e7f292437d12237b2ee86ce764f34b714762c880e2196111fe",
     "web/ui-theme.js": "b37f3c3ed5329229bbeea183e6c5c792d25159f50b064021dbd80d39e4d20c19",
     "industry_ebk_files.py": "2ab836e0696ac15a71522c53cd844bcbfb147c558026c0c0fe195a18852af4d0",
-    "leader_auctions.py": "eea34fd6f4d8bd378838b54635ac8cdb70400aa8f4e3188889a947969f3ce1c4",
-    "leader_refresh.py": "b52da61a776fea1538a352e97098abee84859bd81e7cae3572352bb7c3b09efa"
+    "leader_auctions.py": "2af2efc9b40c8d4a4e1900b4031b419d1630e1e02937a9a6b46a01fa4f5d58f8",
+    "leader_refresh.py": "f8927b4c84d90f783c889bfb31793c5462757249e22e526876c38b8e3b4f006d"
   },
   "excluded_personal_tables": [
     "stock_tag_overrides",
@@ -121,15 +121,19 @@
     },
     "intraday_sources.py": {
       "source_sha256": "e9f2c917d5bbc8ac61541263986a4b16c2f57628c67a514a36c9d56410567b1f",
-      "reason": "Reuse the dated public opening-auction collector for leaderboard evidence."
+      "reason": "Reuse the dated public opening-auction collector for leaderboard evidence. Recognize verified opening matches with source-specific reporting times."
     },
     "intraday_timeline.py": {
       "source_sha256": "ae6f44d99d36db04d8cdb12c2aae4e5575c217b95e3dbfb93ed7c9c207993b56",
-      "reason": "Port date-, code- and price-verified intraday seal-time recovery from 8d0b9ed. Recover historical seal times using date-verified Eastmoney data and report leaderboard evidence separately."
+      "reason": "Port date-, code- and price-verified intraday seal-time recovery from 8d0b9ed. Recover historical seal times using date-verified Eastmoney data and report leaderboard evidence separately. Fill missing historical and current-day seal clocks across date- and price-verified sources."
     },
     "leader_auctions.py": {
       "source_sha256": "4f01855a23203f2ed2f1f972dcf96750cc19fa6d1db023ade04642ceabd67d31",
-      "reason": "Use public auction and unadjusted daily sources on shared installations without optional Tongdaxin."
+      "reason": "Use public auction and unadjusted daily sources on shared installations without optional Tongdaxin. Collect dated opening matches from independent public sources."
+    },
+    "leader_refresh.py": {
+      "source_sha256": "b52da61a776fea1538a352e97098abee84859bd81e7cae3572352bb7c3b09efa",
+      "reason": "Keep incomplete leader evidence eligible for automatic retries across sessions and service restarts."
     },
     "live_update.py": {
       "reason": "Keep the shared background path for cross-day archive recovery.",
@@ -197,5 +201,5 @@
       "source_sha256": "3c768ededdaa16ad474ba9ea7ee683a4e50d0b2762ebf708929c722522b804bc"
     }
   },
-  "migration_scope": "Selected features from the local test build through 791c2a4. Desktop application and public assets retain channel-specific integrations. v2026.12.11 adds a date-verified cross-day CLS fallback and a bundled public December 10 archive. It also ports the approved seal-time and leaderboard fixes from 8d0b9ed. v2026.12.11.1 adds verified December 10 leaderboard evidence, historical manual recovery and newest stable update discovery."
+  "migration_scope": "Selected features from the local test build through 791c2a4. Desktop application and public assets retain channel-specific integrations. v2026.12.11 adds a date-verified cross-day CLS fallback and a bundled public December 10 archive. It also ports the approved seal-time and leaderboard fixes from 8d0b9ed. v2026.12.11.1 adds verified December 10 leaderboard evidence, historical manual recovery and newest stable update discovery. v2026.12.11.2 adds persistent background evidence collection and a public opening-match fallback."
 }

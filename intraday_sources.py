@@ -12,23 +12,25 @@ import database as db
 import intraday
 
 AUCTION_URL = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_Bill.GetBillList"
+TENCENT_OPENING_TRADE_URL = "https://web.ifzq.gtimg.cn/appstock/app/dealinfo/getMingxiV2"
 BROKEN_POOL_SOURCE = "选股宝公开破板池（全市场）"
 _lock = threading.Lock()
 _stock_locks = {}
 _workers = threading.BoundedSemaphore(4)
 
 
-def fetch_json(url, params, raw_dir, label):
+def fetch_json(url, params, raw_dir, label, *, attempts=2):
     import requests
-    referer = "https://vip.stock.finance.sina.com.cn/" if "sina" in url else "https://quote.eastmoney.com/"
-    for attempt in range(2):
+    referer = ("https://vip.stock.finance.sina.com.cn/" if "sina" in url else
+               "https://gu.qq.com/" if url == TENCENT_OPENING_TRADE_URL else "https://quote.eastmoney.com/")
+    for attempt in range(attempts):
         try:
             response = requests.get(url, params=params, timeout=(4, 10), headers={
                 "User-Agent": "Mozilla/5.0", "Referer": referer})
             response.raise_for_status()
             break
         except requests.RequestException:
-            if attempt:
+            if attempt == attempts - 1:
                 raise
     payload = response.json()
     raw_dir = Path(raw_dir)
@@ -158,13 +160,17 @@ def tencent_reference(payload, symbol, day):
 def normalize_auction(payload, symbol, points):
     if not isinstance(payload, list):
         raise ValueError("竞价来源返回无效")
-    rows = [r for r in payload if r.get("symbol") == symbol and r.get("ticktime") == "09:25:00"]
+    # Sina's executed-trade feed may timestamp the opening match a few
+    # seconds after 09:25:00, especially for Shanghai securities.
+    rows = [r for r in payload if r.get("symbol") == symbol
+            and re.fullmatch(r"09:25:[0-5][0-9]", str(r.get("ticktime", "")))]
     if not rows:
         return []
     if len(rows) != 1:
         raise ValueError("竞价撮合记录重复")
     row = rows[0]
-    price, volume = intraday.number(row["price"], positive=True), intraday.number(row["volume"])
+    price = intraday.number(row["price"], positive=True)
+    volume = intraday.number(row["volume"], positive=True)
     opening = next((p for p in points if p["time"] == "09:30"), None)
     if opening and (abs(price - opening["price"]) > 0.011 or volume > opening["volume"]):
         raise ValueError("竞价撮合价量与所选日期分时开盘记录不一致")
@@ -177,6 +183,28 @@ def fetch_auction(day, symbol, raw_dir, points):
                       "volume": 0, "amount": 0, "type": 0, "day": day},
         raw_dir, f"auction_{day}_{symbol[2:]}")
     return normalize_auction(payload, symbol, points), raw_path
+
+
+def fetch_tencent_auction(day, symbol, raw_dir):
+    """Read the latest session's first executed trade with its own date."""
+    payload, raw_path = fetch_json(
+        TENCENT_OPENING_TRADE_URL, {"code": symbol, "direction": 1, "id": 0, "limit": 1},
+        raw_dir, f"tencent_auction_{day}_{symbol[2:]}", attempts=1)
+    data = payload.get("data") if isinstance(payload, dict) and payload.get("code") == 0 else None
+    if not isinstance(data, dict) or str(data.get("date")) != day.replace("-", ""):
+        return [], raw_path
+    rows = data.get("data")
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], str):
+        return [], raw_path
+    fields = rows[0].split("/")
+    if len(fields) != 7 or fields[0] != "0" or not re.fullmatch(r"09:25:[0-5][0-9]", fields[1]):
+        return [], raw_path
+    price = intraday.number(fields[2], positive=True)
+    volume = intraday.number(fields[4], positive=True) * 100
+    amount = intraday.number(fields[5], positive=True)
+    if abs(amount - price * volume) > 1:  # Feed rounds the reported trade amount to yuan.
+        return [], raw_path
+    return [{"time": "09:25", "price": price, "volume": volume, "amount": amount}], raw_path
 
 
 def collect_requested(archive_path, day, code, *, force=False):

@@ -111,6 +111,9 @@ class LeaderAuctionsTests(unittest.TestCase):
             "sz000004": ("09:25:00", "100", "2026-12-01", "6.07", "sz000004"),
             "sz000005": ("09:25:00", "100", DAY, "6.08", "sz000005"),
             "sz000006": ("09:25:00", "100", DAY, "6.07", "sz999999"),
+            "sh600001": ("09:25:02", "700", DAY, "6.07", "sh600001"),
+            "sh600002": ("09:24:59", "100", DAY, "6.07", "sh600002"),
+            "sh600003": ("09:26:00", "100", DAY, "6.07", "sh600003"),
         }
 
         def trades(url, params, raw_dir, label):
@@ -128,12 +131,51 @@ class LeaderAuctionsTests(unittest.TestCase):
 
         with patch.object(auctions, "_fetch", side_effect=ImportError("optional connector absent")), \
                 patch.object(auctions.intraday_sources, "fetch_json", side_effect=trades), \
+                patch.object(auctions.intraday_sources, "fetch_tencent_auction", return_value=([], "")), \
                 patch.object(auctions.provider, "_get", side_effect=opening):
-            self.assertEqual(auctions.collect(self.archive, DAY, [symbol[2:] for symbol in cases]), 1)
-        self.assertEqual(auctions.cached_prices(self.archive, DAY), {"000001": 6.07})
+            self.assertEqual(auctions.collect(self.archive, DAY, [symbol[2:] for symbol in cases]), 2)
+        self.assertEqual(auctions.cached_prices(self.archive, DAY), {"000001": 6.07, "600001": 6.07})
         data = intraday.auction_view(self.archive, DAY, "000001")
         self.assertEqual(data["source"], auctions.PUBLIC_SOURCE)
         self.assertEqual(data["points"], [{"time": "09:25", "price": 6.07, "volume": 100, "amount": 607}])
+        data = intraday.auction_view(self.archive, DAY, "600001")
+        self.assertEqual(data["source"], auctions.PUBLIC_SOURCE)
+        self.assertEqual(data["points"], [{"time": "09:25", "price": 6.07, "volume": 700, "amount": 4249}])
+
+    def test_tencent_backup_only_accepts_the_same_days_first_opening_trade(self):
+        correct = "0/09:25:00/4.61/0.00/10/4610/S"
+        same_day = DAY.replace("-", "")
+        cases = {
+            "sz000910": (same_day, [correct], "4.61"),
+            "sz000911": ("20261201", [correct], "4.61"),
+            "sz000912": (same_day, [correct.replace("09:25", "09:30")], "4.61"),
+            "sz000913": (same_day, ["1" + correct[1:]], "4.61"),
+            "sz000914": (same_day, [correct, correct], "4.61"),
+            "sz000915": (same_day, [correct.replace("/4610/", "/7000/")], "4.61"),
+            "sz000916": (same_day, [correct], "4.60"),
+        }
+
+        def sources(url, params, raw_dir, label, **kwargs):
+            if url == auctions.intraday_sources.AUCTION_URL:
+                return [], "sina.json"
+            self.assertEqual(url, auctions.intraday_sources.TENCENT_OPENING_TRADE_URL)
+            self.assertEqual((params["id"], params["limit"], kwargs["attempts"]), (0, 1, 1))
+            date, rows, _ = cases[params["code"]]
+            return {"code": 0, "data": {"date": date, "data": rows}}, "tencent.json"
+
+        def opening(url, params, **kwargs):
+            symbol = params["param"].split(",")[0]
+            data = {"code": 0, "data": {symbol: {"day": [[DAY, cases[symbol][2]]]}}}
+            return SimpleNamespace(json=lambda: data)
+
+        with patch.object(auctions, "_fetch", side_effect=ImportError("optional connector absent")), \
+                patch.object(auctions.intraday_sources, "fetch_json", side_effect=sources), \
+                patch.object(auctions.provider, "_get", side_effect=opening):
+            self.assertEqual(auctions.collect(self.archive, DAY, [symbol[2:] for symbol in cases]), 1)
+        self.assertEqual(auctions.cached_prices(self.archive, DAY), {"000910": 4.61})
+        match = intraday.auction_view(self.archive, DAY, "000910")
+        self.assertEqual(match["source"], auctions.TENCENT_SOURCE)
+        self.assertEqual(match["points"], [{"time": "09:25", "price": 4.61, "volume": 1000, "amount": 4610}])
 
     def test_live_tick_needs_same_symbol_dated_bar_and_matching_unadjusted_open(self):
         now = datetime.now(db.TZ)

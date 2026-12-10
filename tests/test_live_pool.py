@@ -101,6 +101,7 @@ class LivePoolTests(unittest.TestCase):
         with patch.object(leader_refresh, "datetime", Clock), \
                 patch.object(intraday_timeline, "collect_seal_times") as clocks, \
                 patch.object(leader_auctions, "_fetch", return_value={}) as fetch, \
+                patch.object(leader_auctions, "_public_matches", return_value=[]), \
                 patch.object(leader_auctions, "monotonic", return_value=0) as auction_time, \
                 patch.object(leader_refresh, "monotonic", return_value=0) as worker_time:
             worker.refresh()
@@ -111,6 +112,46 @@ class LivePoolTests(unittest.TestCase):
             worker.refresh()
             self.assertEqual(fetch.call_count, 2)
             clocks.assert_not_called()
+
+    def test_leader_worker_resumes_older_unfinished_and_backfilled_dates_after_restart(self):
+        seeded = "2026-10-20"
+        excluded = "2026-10-19"
+        repaired = "2026-10-18"
+        later = ("2026-10-28", "2026-10-29", "2026-10-30")
+        current = self.now
+        with patch.object(db, "now_iso", return_value="2026-10-20T15:30:00+08:00"):
+            with closing(db.connect(self.path)) as conn:
+                for day in (seeded, excluded):
+                    db.save_day(conn, day, [{**self.row, "date": day}], provider.SOURCE)
+                with conn:
+                    conn.execute("UPDATE days SET fetched_at=? WHERE date=?",
+                                 ("2026-10-26T15:30:00+08:00", self.previous))
+
+        def simulate_collection(path, day, *, supplement_times):
+            self.assertTrue(supplement_times)
+            return [], int(day == self.previous and current == self.now)
+
+        with patch.object(leader_refresh, "datetime", SimpleNamespace(now=lambda tz: current)), \
+                patch.object(db, "now_iso", side_effect=lambda: current.isoformat(timespec="seconds")), \
+                patch.object(intraday_timeline, "leader_auction_candidates", side_effect=simulate_collection) as attempt:
+            worker = leader_refresh.Refresher(self.path)
+            worker.refresh()
+            self.assertEqual([call.args[1] for call in attempt.call_args_list], [self.previous, seeded])
+            # Archive catch-up can add newer trading dates or an older missing day.
+            current = datetime.fromisoformat("2026-10-30T16:00:00+08:00")
+            with closing(db.connect(self.path)) as conn:
+                for day in (*later, repaired):
+                    db.save_day(conn, day, [{**self.row, "date": day}], provider.SOURCE)
+
+            attempt.reset_mock()
+            resumed = leader_refresh.Refresher(self.path)
+            resumed.refresh()
+            self.assertEqual([call.args[1] for call in attempt.call_args_list], list(reversed(later)))
+            resumed.refresh()
+            retried = [call.args[1] for call in attempt.call_args_list[3:]]
+            self.assertEqual(retried, [self.previous, seeded, repaired])
+            resumed.refresh()
+            self.assertEqual(attempt.call_count, 6)
 
     def test_snapshot_replaces_opened_stocks_without_entering_history_or_changing_edits(self):
         with closing(db.connect(self.path)) as conn:

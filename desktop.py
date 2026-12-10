@@ -140,6 +140,7 @@ def serve(port, no_updates=False):
         app.suspension.Refresher = OfflineRefresher
         app.live_update.Refresher = OfflineRefresher
         app.live_pool.Refresher = OfflineRefresher
+        app.leader_refresh.Refresher = OfflineRefresher
         app.shareholders.Refresher = OfflineRefresher
         app.control_owners.Refresher = OfflineRefresher
         app.seal_monitor.Refresher = OfflineRefresher
