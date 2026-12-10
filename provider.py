@@ -18,9 +18,11 @@ from database import market_for
 TZ = timezone(timedelta(hours=8))
 SOURCE = "选股宝公开涨停池"
 CLS_SOURCE = "财联社公开涨停池"
+EASTMONEY_SEAL_SOURCE = "东方财富涨停池封板时间"
 SUMMARY_SOURCE = "选股宝历史池 / 财联社当日池"
 POOL_URL = "https://flash-api.xuangubao.cn/api/pool/detail"
 CLS_POOL_URL = "https://x-quote.cls.cn/quote/index/up_down_analysis"
+EASTMONEY_SEAL_URL = "https://push2ex.eastmoney.com/getTopicZTPool"
 CALENDAR_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
 CALENDAR_SOURCE = "腾讯上证指数日线日期（辅助筛选交易日）"
 ROOT = Path(__file__).resolve().parent
@@ -38,6 +40,7 @@ IGNORED_HISTORY_ZERO_FIELDS = {
 }
 SCOPE_NOTE = (
     "历史数据来自选股宝公开涨停池，当天优先采用财联社公开涨停池，展示范围以原始池实际收录为准；"
+    "跨日补采时，选股宝未取得历史名单，可在核验交易日及完整名单后采用财联社补齐。"
     "该来源并非交易所全量认证，未收录不等于未涨停。"
     "连板数直接采用来源 limit_up_days 字段；几天几板另属不同口径。"
 )
@@ -72,12 +75,12 @@ def valid_day(day: str) -> str:
     return day
 
 
-def _get(url: str, params: dict, attempts: int = 3) -> requests.Response:
+def _get(url: str, params: dict, attempts: int = 3, *, referer: str = "https://xuangubao.cn/") -> requests.Response:
     last = None
     for attempt in range(attempts):
         try:
             response = _SESSION.get(url, params=params,
-                                    headers={"User-Agent": UA, "Referer": "https://xuangubao.cn/"},
+                                    headers={"User-Agent": UA, "Referer": referer},
                                     timeout=(8, 20))
             response.raise_for_status()
             return response
@@ -235,6 +238,30 @@ def _historical_day(day: str, raw_dir: Path) -> DayResult:
     return DayResult(day, records, "ok", note, raw_path)
 
 
+def _historical_with_cls(day: str, raw_dir: Path) -> DayResult:
+    history = original_error = None
+    try:
+        history = _historical_day(day, raw_dir)
+    except ProviderError as exc:
+        original_error = exc
+    if history and history.status == "ok":
+        return history
+
+    try:
+        fallback = _cls_day(day, raw_dir, attempts=1)
+    except ProviderError as exc:
+        cls_note, cls_raw_path = str(exc), exc.raw_path
+    else:
+        if fallback.status == "ok":
+            return fallback
+        cls_note, cls_raw_path = fallback.note, fallback.raw_path
+
+    if original_error is not None:
+        raise ProviderError(f"{original_error}；{cls_note}", original_error.raw_path or cls_raw_path) from original_error
+    history.note += "；" + cls_note
+    return history
+
+
 def normalize_cls_pool(payload: dict, day: str) -> list[dict]:
     """Validate the entire public CLS pool, including its declared row count."""
     valid_day(day)
@@ -295,14 +322,60 @@ def _cls_day(day: str, raw_dir: Path, *, attempts=3) -> DayResult:
                      else "财联社当日池为空，尚未确认该日数据。", raw_path, CLS_SOURCE)
 
 
-def fetch_day(day: str, raw_dir: Path = RAW_DIR, *, now=None) -> DayResult:
-    """Use CLS after today's cutoff; never assign an unstamped live pool to history."""
+def fetch_eastmoney_seal_times(day: str, raw_dir: Path) -> DayResult:
+    """Get only date-verified clock evidence for an existing limit-up pool."""
+    compact = valid_day(day).replace("-", "")
+    response = _get(EASTMONEY_SEAL_URL, {
+        "ut": "7eea3edcaed734bea9cbfc24409ed989", "dpt": "wz.ztzt",
+        "Pageindex": 0, "pagesize": 5000, "sort": "fbt:asc", "date": compact,
+    }, attempts=1, referer="https://quote.eastmoney.com/")
+    raw_path = _save_raw(f"eastmoney_clocks_{day}", response, raw_dir)
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise ProviderError("东方财富封板时间响应不是有效 JSON", raw_path) from exc
+    data = payload.get("data") if isinstance(payload, dict) and type(payload.get("rc")) is int and payload["rc"] == 0 else None
+    if not isinstance(data, dict) or str(data.get("qdate")) != compact:
+        raise ProviderError("东方财富封板时间缺少可核验的所选交易日", raw_path)
+    pool, count = data.get("pool"), data.get("tc")
+    if not isinstance(pool, list) or type(count) is not int or count != len(pool):
+        raise ProviderError("东方财富封板时间名单未完整返回", raw_path)
+
+    def session_clock(clock):
+        if type(clock) is not int or not (92500 <= clock <= 113000 or 130000 <= clock <= 150000):
+            return None
+        hour, tail = divmod(clock, 10000)
+        minute, second = divmod(tail, 100)
+        if minute < 60 and second < 60:
+            return f"{hour:02d}:{minute:02d}:{second:02d}"
+        return None
+
+    rows, seen = [], set()
+    for item in pool:
+        code = item.get("c") if isinstance(item, dict) else None
+        if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code) or code in seen:
+            raise ProviderError("东方财富封板时间股票代码无效或重复", raw_path)
+        seen.add(code)
+        price = _number(item.get("p"), "东方财富涨停价") / 1000
+        if price <= 0:
+            raise ProviderError("东方财富涨停价必须大于零", raw_path)
+        first, last = session_clock(item.get("fbt")), session_clock(item.get("lbt"))
+        if first is not None and last is not None and first <= last:
+            rows.append({"code": code, "close": price, "first_time": first, "last_time": last})
+    return DayResult(day, rows, "ok" if rows else "empty", "", raw_path, EASTMONEY_SEAL_SOURCE)
+
+
+def fetch_day(day: str, raw_dir: Path = RAW_DIR, *, now=None, allow_historical_cls=True) -> DayResult:
+    """Use dated history first for past sessions and a date-verified CLS fallback when allowed."""
     from live_update import CLOSE_READY
 
     valid_day(day)
     current = (now or datetime.now(TZ)).astimezone(TZ)
-    live_allowed = day == current.date().isoformat() and current.time() >= CLOSE_READY
+    today = current.date().isoformat()
+    live_allowed = day == today and current.time() >= CLOSE_READY
     if not live_allowed:
+        if day < today and allow_historical_cls:
+            return _historical_with_cls(day, raw_dir)
         return _historical_day(day, raw_dir)
     failures = []
     try:

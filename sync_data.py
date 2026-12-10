@@ -106,14 +106,19 @@ def main():
         set_settings(conn, calendar_source=calendar_source,
                      calendar_dates=existing_settings.get("calendar_dates") or [])
         print(f"辅助交易日历不可用：{exc}；改为温和请求工作日候选日期。", flush=True)
+    current = datetime.now(TZ)
+    today = current.date().isoformat()
+    confirmed = {row[0] for row in conn.execute("SELECT date FROM days WHERE status='ok'")}
+    cls_day = next((day for day in reversed(days) if day < today and day not in confirmed), None)
     skipped = 0
     for index, day in enumerate(days, start=1):
-        previous = conn.execute("SELECT status,count FROM days WHERE date=?", (day,)).fetchone()
-        if previous and previous["status"] == "ok" and not args.refresh:
+        previous = conn.execute("SELECT status FROM days WHERE date=?", (day,)).fetchone()
+        already_confirmed = previous and previous["status"] == "ok"
+        if already_confirmed and not args.refresh:
             skipped += 1
             continue
         try:
-            result = fetch_day(day, raw_dir=raw_dir)
+            result = fetch_day(day, raw_dir=raw_dir, now=current, allow_historical_cls=day == cls_day and not already_confirmed)
             save_day(conn, day, result.records, result.source, status=result.status, note=result.note, raw_path=result.raw_path)
             print(f"[{index}/{len(days)}] {day} {result.status}: {len(result.records)} 条 {result.note}", flush=True)
         except ProviderError as exc:

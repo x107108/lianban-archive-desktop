@@ -99,9 +99,69 @@ class TimelineTests(unittest.TestCase):
             self.assertEqual(set(cached["stocks"]), {"000001", "600001"}, "a partial real-time response preserves earlier verified clocks")
             clock.now.return_value = now + timedelta(seconds=120)
             payload = {"code": 20000, "data": [{**raw, "first_limit_up": stamp-86400}]}
-            with self.assertRaises(provider.ProviderError):
+            with patch.object(provider, "fetch_eastmoney_seal_times", side_effect=provider.ProviderError("failed fallback")), \
+                    self.assertRaises(provider.ProviderError):
                 timeline.collect_seal_times(path, day)
             self.assertEqual(timeline.cached_seal_times(path, day), cached, "a stale source cannot replace verified clocks")
+
+    def test_live_clock_fallback_preserves_verified_clocks_and_source(self):
+        now = datetime.fromisoformat("2026-11-11T13:30:00+08:00")
+        day = now.date().isoformat()
+        root = Path(__file__).parent / "test-data" / ("clock-fallback-" + uuid4().hex)
+        root.mkdir(parents=True)
+        archive = root / "archive.sqlite3"
+        stocks = [stock(code, date=day) for code in ("000001", "000002", "600001")]
+        snapshot = provider.DayResult(day, stocks, "ok", "", "cls.json", provider.CLS_SOURCE)
+        with closing(db.connect(archive)) as conn:
+            live_pool.save_snapshot(conn, snapshot, now=now)
+
+        def xgb_row(code, time):
+            stamp = int(datetime.fromisoformat(f"{day}T{time}+08:00").timestamp())
+            return {"symbol": f"{code}.SZ", "stock_chi_name": "测试股", "limit_up_days": 1,
+                    "price": 11, "change_percent": .1, "first_limit_up": stamp, "last_limit_up": stamp}
+
+        raw_dir = root / "raw"
+        raw_dir.mkdir()
+        fallback_raw = raw_dir / "eastmoney-clocks.json"
+        fallback_raw.write_text('{"rc":0,"data":{"qdate":20261111}}', encoding="utf-8")
+        fallback_source = provider.EASTMONEY_SEAL_SOURCE
+        fallback_rows = [
+            stock("000001", date=day, first_time="09:31:01", last_time="09:31:01"),
+            stock("000002", date=day, first_time="13:01:25", last_time="13:02:15"),
+            stock("600001", date=day, close=10.99, first_time="13:02:30", last_time="13:03:00"),
+        ]
+        fallback = provider.DayResult(day, fallback_rows, "ok", "", str(fallback_raw), fallback_source)
+        with patch.object(timeline, "datetime", wraps=datetime) as clock, \
+                patch.object(provider, "_get") as fetch, \
+                patch.object(provider, "_save_raw", return_value="xgb.json"), \
+                patch.object(provider, "fetch_eastmoney_seal_times", return_value=fallback) as supplement, \
+                patch.object(db, "now_iso", side_effect=lambda: clock.now.return_value.isoformat()):
+            clock.now.return_value = now
+            fetch.return_value = SimpleNamespace(json=lambda: {"code": 20000, "data": [xgb_row("000001", "09:30:21")]})
+            timeline.collect_seal_times(archive, day)
+            supplement.assert_not_called()
+
+            clock.now.return_value += timedelta(minutes=1)
+            fetch.side_effect = provider.ProviderError("TLS unavailable")
+            timeline.collect_seal_times(archive, day)
+            supplement.assert_called_once_with(day, raw_dir)
+            rows = deepcopy(stocks)
+            self.assertEqual(timeline.enrich_seal_times(archive, day, rows)["missing"], 1)
+            self.assertEqual([(row["first_time"], row.get("clock_source")) for row in rows],
+                             [("09:30:21", provider.SOURCE), ("13:01:25", fallback_source), (None, None)])
+            self.assertTrue(timeline.collect_seal_times(archive, day, details=True)["cached"])
+            self.assertEqual(fetch.call_count, 2)
+            supplement.assert_called_once()
+
+            clock.now.return_value += timedelta(minutes=1)
+            fetch.side_effect = None
+            fetch.return_value = SimpleNamespace(json=lambda: {"code": 20000, "data": [xgb_row("000002", "13:00:25")]})
+            timeline.collect_seal_times(archive, day)
+            rows = deepcopy(stocks)
+            self.assertEqual(timeline.enrich_seal_times(archive, day, rows)["missing"], 1)
+            self.assertEqual([(row["first_time"], row.get("clock_source")) for row in rows],
+                             [("09:30:21", provider.SOURCE), ("13:00:25", provider.SOURCE), (None, None)])
+            supplement.assert_called_once()
 
     def test_clock_post_route_works_and_read_only_mode_rejects_collection(self):
         server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)

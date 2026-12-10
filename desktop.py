@@ -22,6 +22,7 @@ PROJECT_KEY = hashlib.sha256(str(ROOT).casefold().encode('utf-8')).hexdigest()
 def serve(port, no_updates=False):
     import app
     import abnormal_daily
+    import archive_repair_seed
     import published_tags
     import shareholder_seed
     import suspension_seed
@@ -115,6 +116,7 @@ def serve(port, no_updates=False):
         request_handler = DesktopHandler
 
         def initialize_storage(self, path):
+            archive_repair_seed.apply(path)
             published_tags.apply(path)
             published_tags.initialize_catalog(path)
             shareholder_seed.apply(path)

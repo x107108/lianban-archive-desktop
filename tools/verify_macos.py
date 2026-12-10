@@ -41,6 +41,11 @@ try:
     meta = json.loads(get('/api/meta'))
     day = json.loads(get('/api/date?date=' + meta['latest_date']))
     assert day['rows']
+    repaired = json.loads(get(
+        '/api/date?date=2026-12-10&exclude_st=0&exclude_gem=0&exclude_star=0&exclude_bse=0&sector=0'
+    ))
+    assert repaired['rows'] and len(repaired['rows']) == 60, 'Missing verified December 10 archive on fresh install'
+    print('DECEMBER_10_ARCHIVE_OK', len(repaired['rows']))
     assert json.loads(get('/api/stock?code=' + day['rows'][0]['code']))
     assert b'/migration.js' in get('/')
     assert get('/migration.js') and get('/fonts/NotoSansSC-VF.woff2') and get('/images/title-companions.jpg')

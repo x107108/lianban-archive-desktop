@@ -46,6 +46,23 @@ assert.equal(microBadge.hidden, false);
 assert.equal(microBadge.textContent, "2 只资料待补齐，仅列已知排名");
 assert.equal(element("micro-leaders").nextElementSibling, null);
 assert.match(element("afternoon-leaders").innerHTML, /暂无符合条件的股票/);
+const missingLeaders = {...data, daily_leaders: {...data.daily_leaders,
+  morning: {rows, missing: 5, auction_missing: 2}, afternoon: {rows: [], missing: 3},
+  consecutive: {morning: {rows: [], missing: 1, auction_missing: 1}, afternoon: {rows, missing: 1}},
+}};
+context.renderDateLeaders(missingLeaders, undefined, ["morning", "afternoon"]);
+assert.equal(element("morning-leaders").nextElementSibling.textContent, "3 只缺首次封板时间 · 2 只缺 09:25 竞价数据，仅列已知排名");
+assert.match(element("afternoon-leaders").innerHTML, /暂无可确认的排名/);
+assert.equal(element("afternoon-leaders").nextElementSibling.textContent, "3 只缺首次封板时间");
+context.state.dateLeaderBoards = {morning: "consecutive", afternoon: "consecutive"};
+context.renderDateLeaders(missingLeaders, undefined, ["morning", "afternoon"]);
+assert.match(element("morning-leaders").innerHTML, /暂无可确认的排名/);
+assert.equal(element("morning-leaders").nextElementSibling.textContent, "1 只缺 09:25 竞价数据");
+assert.equal(element("afternoon-leaders").nextElementSibling.textContent, "1 只缺首次封板时间，仅列已知排名");
+delete context.state.dateLeaderBoards;
+context.renderDateLeaders(data, undefined, ["morning", "afternoon"]);
+assert.equal(element("morning-leaders").nextElementSibling, null);
+assert.equal(element("afternoon-leaders").nextElementSibling, null);
 for (const key of ["morning", "micro", "tail"]) {
   assert.match(element(`${key}-leaders`).innerHTML, /20\.00<\/span> \/ <span title="自由流通市值/);
   assert.match(element(`${key}-leaders`).innerHTML, /class="stock-tag">金融/);

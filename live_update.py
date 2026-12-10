@@ -35,6 +35,7 @@ def refresh(path=db.DEFAULT_DB, *, now=None, stop=None):
 
     current = (now or datetime.now(db.TZ)).astimezone(db.TZ)
     checked_at = current.isoformat(timespec="seconds")
+    today = current.date().isoformat()
     end = target_day(current)
     raw_dir = Path(path).resolve().parent / "raw"
     with closing(db.connect(path)) as conn:
@@ -79,22 +80,24 @@ def refresh(path=db.DEFAULT_DB, *, now=None, stop=None):
             stale = previous and current - datetime.fromisoformat(checked) >= timedelta(hours=1)
             # A retained CLS snapshot must not be revised using a different
             # provider's suspension/continuity convention on the following day.
-            if previous and previous["status"] == "ok" and previous["source"] == CLS_SOURCE and day != current.date().isoformat():
+            if previous and previous["status"] == "ok" and previous["source"] == CLS_SOURCE and day != today:
                 continue
             # Recheck today's pool at 15:30 even if an older configuration or
             # manual sync saved a snapshot before the configured cutoff.
-            due_today = (day == current.date().isoformat() and current >= ready_at
+            due_today = (day == today and current >= ready_at
                          and datetime.fromisoformat(checked) < ready_at)
             if not previous or previous["status"] != "ok" or (day in recent and stale) or due_today:
                 candidates.append(day)
         # Fetch the newest session before retrying old historical gaps.
         candidates.reverse()
+        # CLS supplies one latest pool, so try it only for the newest unresolved past session.
+        cls_day = next((day for day in candidates if day < today and statuses.get(day, {}).get("status") != "ok"), None)
         errors = []
         for index, day in enumerate(candidates):
             if stop and stop.is_set():
                 return
             try:
-                result = fetch_day(day, raw_dir=raw_dir)
+                result = fetch_day(day, raw_dir=raw_dir, now=current, allow_historical_cls=day == cls_day)
                 previous = statuses.get(day)
                 if previous and previous["status"] == "ok" and previous["source"] == CLS_SOURCE and result.source != CLS_SOURCE:
                     # A fallback outage is not a reason to replace confirmed

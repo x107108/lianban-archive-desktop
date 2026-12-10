@@ -1304,8 +1304,9 @@ async function refreshMeta() {
       const closing = meta.closing_speed_update;
       const closingChanged = closing && closing.date === $("trade-date").value &&
         (closing.date !== previousClosing?.date || closing.fetched_at !== previousClosing?.fetched_at);
-      const missingTodayTimes = state.dateData?.date === meta.live?.today && state.dateData.date === $("trade-date").value && state.dateData.time_coverage?.missing;
       const rankings = state.dateData?.daily_leaders;
+      const missingTodayTimes = state.dateData?.date === meta.live?.today && state.dateData.date === $("trade-date").value &&
+        (state.dateData.time_coverage?.missing || rankings?.afternoon?.missing || rankings?.consecutive?.afternoon?.missing);
       const auctionReadDue = meta.capabilities?.edit_tags && state.dateData?.date === $("trade-date").value &&
         (rankings?.morning?.auction_missing || rankings?.consecutive?.morning?.auction_missing) &&
         Date.now() - state.dateLastReadAt >= (state.dateData.date === meta.live?.today ? 60000 : 300000);
@@ -1564,7 +1565,15 @@ function renderDateLeaders(data = null, initialMessage, keys = ["morning", "afte
     const list = $(`${key}-leaders`), ranking = group?.[key];
     const scopePending = tail && ranking?.scope_pending;
     const rows = scopePending ? [] : ranking?.rows || [];
-    const missingNote = !scopePending && ranking?.missing ? `${numberValue(ranking.missing)} 只资料待补齐${rows.length ? "，仅列已知排名" : ""}` : "";
+    const sealRanking = key === "morning" || key === "afternoon";
+    const missing = scopePending ? 0 : ranking?.missing || 0;
+    const missingAuction = key === "morning" ? ranking?.auction_missing || 0 : 0;
+    const missingTime = missing - missingAuction;
+    const missingReason = sealRanking ? [
+      missingTime && `${numberValue(missingTime)} 只缺首次封板时间`,
+      missingAuction && `${numberValue(missingAuction)} 只缺 09:25 竞价数据`,
+    ].filter(Boolean).join(" · ") : missing ? `${numberValue(missing)} 只资料待补齐` : "";
+    const missingNote = missingReason && `${missingReason}${rows.length ? "，仅列已知排名" : ""}`;
     if (!tail) {
       const badge = $(`${key}-leaders-provisional`);
       const provisional = Boolean(usable && ranking && data.provisional);
@@ -1612,8 +1621,9 @@ function renderDateLeaders(data = null, initialMessage, keys = ["morning", "afte
           else if (ranking.covered) message = "已覆盖股票最后 1 分钟暂无上涨，仍有分时待补齐";
           else message = "资料待补齐，暂无可确认的排名";
         } else {
+          const unavailable = sealRanking ? "暂无可确认的排名" : "资料待补齐，暂无可确认的排名";
           message = key === "micro" && ranking.needs_collection && state.meta?.capabilities?.edit_tags ? "正在自动补齐历史股本…"
-            : ranking.missing || ranking.status === "error" ? "资料待补齐，暂无可确认的排名" : "暂无符合条件的股票";
+            : ranking.missing || ranking.status === "error" ? unavailable : "暂无符合条件的股票";
         }
         retry = tail && state.meta?.capabilities?.edit_tags && ["partial", "error"].includes(ranking.status) && (scopePending ? ranking.status === "error" : ranking.missing || !ranking.total);
       }

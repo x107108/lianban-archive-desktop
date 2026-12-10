@@ -27,14 +27,14 @@
     "intraday_sectors.py": "b68aae0e5f0ee58689a68529ddeac78af02714f502a2e656c5961dc02989357c",
     "intraday_sources.py": "e9f2c917d5bbc8ac61541263986a4b16c2f57628c67a514a36c9d56410567b1f",
     "intraday_ths.py": "6b4ccb82b198488cabca529d94e7f8fef5b8a4b57040bf2d6623dd7990f57749",
-    "intraday_timeline.py": "ae6f44d99d36db04d8cdb12c2aae4e5575c217b95e3dbfb93ed7c9c207993b56",
+    "intraday_timeline.py": "e69fafbff54a6bacfa6172571410341470d8bb5948f062e104375e32967743da",
     "limit_down.py": "687c1bcbb356fc94321dd76e54091e03c6bfb623ddebf5f5455f81bf01ae54d1",
     "live_pool.py": "81f1bdcbacd6b4392b32b857af40d426d07b6e115d029f561bcb368073de7d0f",
-    "live_update.py": "f482c1ae576bfc2b9ba1e90d8a3aa67603a18c2b8960a0c3a6b3bb5afe368b0e",
+    "live_update.py": "a4d84d2d355d4a8e62aa0bf3c2f70890069c24fd9b8600a2105d545c1de6a62e",
     "local_preferences.py": "8e53ffc1abd38667ce49aee1b366d692aad01162f965db488ee8a91eda67e1eb",
     "local_storage.py": "d35a3eb6c11c3f6e023ce34e7b8dcca8b4a00c7ff4fa6f35eecadc1a1288bdfd",
     "market_values.py": "469376f727b60a1e478f9757baa98f242cadc8e090fb6e8bd02b2b0b531cb352",
-    "provider.py": "0c7605e8e9b5982ef1e10efafc1ce505854b82d7e0acfc81cd0b60e9885732c1",
+    "provider.py": "a5be01fff1251d1e7eefcf1b7b4e89bc02875b3a78c7a86126555f47ab299873",
     "provinces.py": "e3fc2108bd9ddea86f3c081a40cfc524ed58b1cdfd07a308d5e857348757b02c",
     "public_market.py": "2539046e8f898c4cd763d70c5cba8ba581f92955fed1e1a19ae7c48544146659",
     "query_cache.py": "db2d8be96f0270f35416943fa4822d4efc7622f81b576baa18544439a4234160",
@@ -49,19 +49,19 @@
     "subsidiaries.py": "23eacb6d2be339429512b88fdd96fa2ed5abca5c24ceeb1ba374b89a70488514",
     "suspension.py": "94b6a30bc118a7419240ccd0d973430e3cf13ded49332a0041249108ac6f493f",
     "suspension_history.py": "273e044cfd792843024d7928ab4bad9c5e390d11e7bce1ef059f0cdff399310d",
-    "sync_data.py": "9e70f00b2badcb1e4aaf2df4f4aaf1e7fecd0aebb888f38ec04024bbb0fb09f9",
+    "sync_data.py": "5faeb1053079202790c1107f1e28eea2fed3881184936d7844db0d2153228a2c",
     "tag_management.py": "eaecb313ad3edabccc5837c94d5b35989a0fe52c2679e78bdef5900bb2b6b603",
     "tdx_minutes.py": "147a837db376becf6c89ca00b3cb8fbf55eb636ee8640e754ef69cc986e97ead",
     "tdx_report_files.py": "b84c849e23e45bdae25d1e6cc21f4f839b176f9d98f1d1c6c978517b6f0e29a5",
     "web/abnormal.css": "b7bb1d75efefb0259b0f84cbb0aab71c468a54ee1c7310e4c7cebf1fec6c8bda",
     "web/abnormal.js": "5ea429ea2405dd067e16ade1ae1f2ec97357301f87ca4cb1828f26eadf47ee32",
-    "web/app.js": "c0655194746ae02e4be69803b6665fbe420a459e5e51e1018dc400972f1118f0",
+    "web/app.js": "0a51e5233f2148a4e1533a0bef476ee0160c11d30d59a723d18e9d0caa28734e",
     "web/boardui-home.css": "25373a2eb9d8e8fef328d32ae528858f0e31ec9f30eeb54668b26a238b0dc7dd",
     "web/fonts/NotoSansSC-VF.woff2": "7fabc1ef45ba1bd4d8dea904f51f408cfb515cf56c5ad813836df34c01171159",
     "web/fonts/OFL.txt": "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9",
     "web/fonts/SOURCE.md": "59c7342b9060486786ac37f018f9f20d7f6cbf6763aaad1fe439086c02f7503c",
     "web/images/title-companions.jpg": "c69048e24698593955967ee22f2982235ee2b0fec1df9c67940f27a34f79dc67",
-    "web/index.html": "8451855c1634dade35b019b4543bebb738e99e2c335633d1967019abfe2fd630",
+    "web/index.html": "72263c1d61542810659c856206f701e538d2d3e816b2afd8efcb1ef168b75400",
     "web/intraday-compare.css": "2b58e96b2684a799f6d4cd36198db788de3f59c80beb779826682d02b815ddf4",
     "web/intraday-compare.js": "f0c3984d98522940971b37170c729ef0840078cf2583350c0b6813282de31955",
     "web/personal-preferences.js": "98807772dac5a9389838382dc2387acf152b08a71bbb93bce72ff1d3a3c15852",
@@ -119,8 +119,12 @@
       "reason": "Use the public standard TDX index transport for legacy industry links.",
       "source_sha256": "624c59cc17e8ef8665f1c7a9b71f4bdcddf2c36fa75b82c1aea5dcee73f52c62"
     },
+    "intraday_timeline.py": {
+      "source_sha256": "ae6f44d99d36db04d8cdb12c2aae4e5575c217b95e3dbfb93ed7c9c207993b56",
+      "reason": "Port date-, code- and price-verified intraday seal-time recovery from 8d0b9ed."
+    },
     "live_update.py": {
-      "reason": "Preserve the shared application baseline and published distribution formatting.",
+      "reason": "Keep the shared background path for cross-day archive recovery.",
       "source_sha256": "33d0010bb5920e9f4f7d4e4b58dc30a213378a21eb5e78eb2c2e49ab73da5afb"
     },
     "local_storage.py": {
@@ -130,6 +134,10 @@
     "market_values.py": {
       "reason": "Preserve the existing public dated report-file source and normalize its result for historical estimates and the new cache.",
       "source_sha256": "8205167f9ba3e8b1b40b49a1f0621e5187383a9fbe50fe60943a9f1166640500"
+    },
+    "provider.py": {
+      "source_sha256": "0c7605e8e9b5982ef1e10efafc1ce505854b82d7e0acfc81cd0b60e9885732c1",
+      "reason": "Keep the shared cross-day CLS fallback and the verified seal-time feed from 8d0b9ed."
     },
     "public_market.py": {
       "reason": "Shared channels use public sources without redistributing the ELTDX binaries."
@@ -155,7 +163,7 @@
       "source_sha256": "aedeee776df7b06609f96abdffe99f863c63ddcdb793cbc3d269d02a34437f41"
     },
     "sync_data.py": {
-      "reason": "Preserve the shared application baseline and published distribution formatting.",
+      "reason": "Use date-verified CLS recovery when backfilling the latest missing trading day.",
       "source_sha256": "f82fa9f58f781e5aff5d758321b721dcd4c1b26b51ae6935feb19f7afcda399a"
     },
     "tdx_minutes.py": {
@@ -165,7 +173,7 @@
       "reason": "Reusable standard report-file protocol for public Tongdaxin data."
     },
     "web/app.js": {
-      "reason": "Keep shared announcements and explicit shareholder preferences.",
+      "reason": "Port the 8d0b9ed leaderboard recovery and missing-data status to the shared build.",
       "source_sha256": "4acd673c20b92de9983cbee218d54ce83a71703f8c28a62377afc2690d033b28"
     },
     "web/boardui-home.css": {
@@ -173,7 +181,7 @@
       "source_sha256": "95ba2ccd85c250d77e72f3fecdc74f12fbb943609834603fe09edc44a020045a"
     },
     "web/index.html": {
-      "reason": "Keep the shared announcement history while serving the new application views.",
+      "reason": "Keep shared announcement history and invalidate the 8d0b9ed leaderboard script cache.",
       "source_sha256": "aa09308bc206e8142f0772f447b3e4eaf0234bdd6ec5dd7cb153726c9b13f825"
     },
     "web/styles.css": {
@@ -181,5 +189,5 @@
       "source_sha256": "3c768ededdaa16ad474ba9ea7ee683a4e50d0b2762ebf708929c722522b804bc"
     }
   },
-  "migration_scope": "Selected features from the local test build through 791c2a4. Desktop application and public assets retain channel-specific integrations."
+  "migration_scope": "Selected features from the local test build through 791c2a4. Desktop application and public assets retain channel-specific integrations. v2026.12.11 adds a date-verified cross-day CLS fallback and a bundled public December 10 archive. It also ports the approved seal-time and leaderboard fixes from 8d0b9ed."
 }

@@ -142,7 +142,7 @@ class DateLeaderTests(unittest.TestCase):
 
     def test_supplement_must_match_the_selected_day_close(self):
         rows = [stock("000001", first=None, cap=None, open_times=None)]
-        cache = {"stocks": {"000001": stock("000001", "09:31:00", close=12)}}
+        cache = {"stocks": {"000001": stock("000001", "09:31:00", close=12)}, "source": provider.SOURCE}
         result = self.rank(rows, cache)
         self.assertEqual(result["morning"]["rows"], [])
         self.assertEqual(result["micro"]["rows"][0]["code"], "000001", "the dated share snapshot is independent of the clock supplement")
@@ -150,6 +150,7 @@ class DateLeaderTests(unittest.TestCase):
         cache["stocks"]["000001"]["close"] = 11
         result = self.rank(rows, cache)
         self.assertEqual(result["micro"]["rows"][0]["first_time"], "09:31:00")
+        self.assertEqual(result["micro"]["rows"][0]["clock_source"], provider.SOURCE)
 
     def test_st_and_gem_filters_apply_before_board_height_selection(self):
         with closing(db.connect(":memory:")) as conn:

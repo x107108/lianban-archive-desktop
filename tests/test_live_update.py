@@ -3,6 +3,7 @@ from contextlib import nullcontext
 from datetime import datetime
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -132,6 +133,28 @@ class LiveUpdateTests(unittest.TestCase):
         self.assertEqual(db.date_view(self.conn, "2026-10-13")["data_status"], "ok")
         self.assertEqual(db.meta(self.conn)["auto_update_status"], "error")
         self.assertIn("offline", db.meta(self.conn)["auto_update_error"])
+
+    def test_after_midnight_repairs_newest_gap_without_replacing_confirmed_xgb_day(self):
+        day, previous = "2026-10-14", "2026-10-13"
+        cls = SimpleNamespace(json=lambda: {"code": 200, "data": [{
+            "secu_code": "sz000001", "secu_name": "测试股份", "last_px": 11,
+            "change": .1, "time": day + " 14:59:59", "num_stocks": 1, "limit_up_days": 2,
+        }]})
+        with patch.object(live_update.db, "connect", return_value=self.conn), \
+             patch.object(live_update, "closing", side_effect=nullcontext), \
+             patch.object(provider, "trading_dates", return_value=([previous, day], "calendar.json")), \
+             patch.object(provider, "_get", side_effect=[provider.ProviderError("XGB timeout"), cls,
+                                                          provider.ProviderError("confirmed XGB timeout")]) as fetch, \
+             patch.object(provider, "_save_raw", return_value="cls.json"):
+            live_update.refresh(":memory:", now=datetime.fromisoformat("2026-10-15T00:40:00+08:00"), stop=self.stop)
+        self.assertEqual([call.args[0] for call in fetch.call_args_list],
+                         [provider.POOL_URL, provider.CLS_POOL_URL, provider.POOL_URL])
+        repaired = db.date_view(self.conn, day)
+        self.assertEqual((repaired["data_status"], repaired["source"], repaired["stats"]["max_boards"]),
+                         ("ok", provider.CLS_SOURCE, 2))
+        confirmed = db.date_view(self.conn, previous)
+        self.assertEqual((confirmed["data_status"], confirmed["source"], confirmed["stats"]["max_boards"]),
+                         ("ok", provider.SOURCE, 1))
 
     def test_new_stocks_refresh_registration_even_if_existing_cache_is_fresh(self):
         db.set_settings(self.conn, registration_fetched_at=db.now_iso(), registration_requested=0)
