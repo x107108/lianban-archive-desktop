@@ -1,6 +1,8 @@
 """Public release notices; no credentials or personal database access."""
+from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 import json
 import re
 import threading
@@ -47,31 +49,44 @@ def normalize_notice(value, *, allow_undated=False):
             'url': REPOSITORY + '/releases/tag/v' + version}
 
 
-def _read_public(url, accept):
-    separator = '&' if '?' in url else '?'
-    request = urllib.request.Request(url + separator + 'check=' + str(int(time.time())),
+@contextmanager
+def public_response(url, accept, timeout):
+    request = urllib.request.Request(url,
         headers={'User-Agent': 'Lianban-Desktop-Update-Notice/3',
                  'Accept': accept, 'Cache-Control': 'no-cache'})
-    with urllib.request.urlopen(request, timeout=5) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        # GitHub redirects release assets to its HTTPS download servers.
+        final = urlsplit(getattr(response, 'url', url))
+        host = final.hostname or ''
+        if final.scheme != 'https' or not (host in ('github.com', 'api.github.com')
+                                          or host.endswith('.githubusercontent.com')):
+            raise ValueError('更新地址异常，已停止下载。')
+        yield response
+
+
+def _read_public(url, accept):
+    separator = '&' if '?' in url else '?'
+    with public_response(url + separator + 'check=' + str(int(time.time())), accept, timeout=5) as response:
         raw = response.read(65537)
     if len(raw) > 65536:
         raise ValueError('Release response is too large')
     return raw
 
 
-def _latest_package_version():
+def latest_packages():
     manifest = _read_public(LATEST_CHECKSUM_URL, 'text/plain').decode('ascii')
     packages = re.findall(
-        rf'(?m)^[0-9a-fA-F]{{64}}[ \t]+\*?lianban-archive-desktop-v({VERSION_PATTERN})'
+        rf'(?m)^([0-9a-fA-F]{{64}})[ \t]+\*?lianban-archive-desktop-v({VERSION_PATTERN})'
         r'(\.zip|-macos-(?:arm64|x86_64)\.tar\.gz)[ \t]*\r?$',
         manifest,
     )
-    versions = {version for version, _ in packages}
-    if len(packages) != len(PACKAGE_SUFFIXES) or {suffix for _, suffix in packages} != PACKAGE_SUFFIXES or len(versions) != 1:
+    versions = {version for _, version, _ in packages}
+    hashes = {suffix: digest.lower() for digest, _, suffix in packages}
+    if len(packages) != len(PACKAGE_SUFFIXES) or hashes.keys() != PACKAGE_SUFFIXES or len(versions) != 1:
         raise ValueError('The latest official checksums do not describe one complete shared release')
     version = versions.pop()
     version_key(version)
-    return version
+    return version, hashes
 
 
 def fetch_notice():
@@ -85,14 +100,14 @@ def fetch_notice():
         except (OSError, ValueError) as error:
             last_error = error
     try:
-        latest = _latest_package_version()
+        latest, _ = latest_packages()
     except (OSError, ValueError) as error:
         last_error = error
     else:
         if all(notice['version'] != latest for notice in notices):
             notices.append(normalize_notice({
                 'version': latest, 'title': '共享版更新',
-                'notes': '最新正式版已可下载。更新内容和安装包见发布页。',
+                'notes': '最新正式版已可下载。点击“立即更新”即可下载并安装。',
                 'published_at': None,
             }, allow_undated=True))
     if not notices:

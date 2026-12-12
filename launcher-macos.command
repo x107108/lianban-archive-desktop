@@ -2,6 +2,13 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 if [ "$(uname -s)" != Darwin ]; then echo '此入口用于 macOS。'; exit 1; fi
+if [ -f .runtime/next-version.txt ]; then
+  next="$(cat .runtime/next-version.txt)"
+  if [[ ! "$next" =~ ^(versions/|\.\./\.\./)lb-[0-9a-f]{12}/lianban-archive-desktop$ ]]; then
+    echo '升级目录记录无效。'; exit 1
+  fi
+  exec "./$next/launcher-macos.command" "$@"
+fi
 action="${1:-start}"
 arch="$(uname -m)"
 if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then arch=arm64; fi

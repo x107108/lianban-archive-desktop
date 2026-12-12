@@ -55,6 +55,10 @@ def install():
                 if member.is_dir():
                     continue
                 path = wheel_target(member.filename, destination)
+                # A side-by-side Windows installation can exceed MAX_PATH for
+                # nested wheel files. Use extended paths only after confinement.
+                if sys.platform == 'win32' and len(str(path)) >= 248 and path.drive.endswith(':'):
+                    path = Path('\\\\?\\' + str(path))
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(archive.read(member))
     for name, expected in bundle['dependencies'].items():

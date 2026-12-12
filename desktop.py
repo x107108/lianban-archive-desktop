@@ -13,6 +13,7 @@ import threading
 from urllib.parse import unquote, urlsplit
 from http.server import SimpleHTTPRequestHandler
 from update_notices import NoticeService
+from desktop_update import DesktopUpdate
 from shared_announcements import AnnouncementService
 
 ROOT = Path(__file__).resolve().parent
@@ -32,6 +33,8 @@ def serve(port, no_updates=False):
                'instance_id': secrets.token_hex(16), 'token': secrets.token_hex(32), 'state': 'starting'}
     session_file.write_text(json.dumps(session), encoding='utf-8')
     version = json.loads((ROOT/'VERSION.json').read_text(encoding='utf-8'))['version']
+    session['version'] = version
+    installer = DesktopUpdate(ROOT, version)
     notices = NoticeService(version, ROOT/'data/update-notice-cache.json')
     notices.refresh()
     announcements = AnnouncementService(ROOT/"data/shared-announcements.json")
@@ -64,7 +67,7 @@ def serve(port, no_updates=False):
             if parsed.path == '/api/announcement':
                 return self.reply(announcements.snapshot())
             if parsed.path == '/__desktop__/updates':
-                return self.reply(notices.snapshot(force=parsed.query == 'check=1'))
+                return self.reply({**notices.snapshot(force=parsed.query == 'check=1'), 'install': installer.snapshot()})
             if parsed.path == '/__desktop__/status':
                 return self.reply({k:v for k,v in session.items() if k!='token'})
             if parsed.path in ('/updates.js', '/updates.css', '/realtime.js', '/migration.js', '/migration.css'):
@@ -72,6 +75,23 @@ def serve(port, no_updates=False):
             return super().do_GET()
 
         def do_POST(self):
+            if urlsplit(self.path).path == '/__desktop__/updates/install':
+                if not self.is_local_request() or not self.headers.get('Origin'):
+                    return self.reply({'error': '请从本机共享版页面更新。'}, 403)
+                if self.headers.get_content_type() != 'application/json':
+                    return self.reply({'error': '更新请求格式错误。'}, 415)
+                try:
+                    length = int(self.headers.get('Content-Length', '0'))
+                    if not 0 < length <= 64 or json.loads(self.rfile.read(length)) != {}:
+                        raise ValueError
+                except ValueError:
+                    return self.reply({'error': '更新请求不接受自定义下载地址或版本。'}, 400)
+                info = notices.snapshot()
+                if not info['notice']:
+                    return self.reply({'error': '暂未找到可安装的新版，请重新检查。'}, 409)
+                installer.start(self.server, info['notice']['version'])
+                return self.reply({**info, 'install': installer.snapshot()}, 202)
+
             if urlsplit(self.path).path == '/api/announcement/popup':
                 if self.headers.get('Origin') != 'http://' + self.headers.get('Host', ''):
                     return self.reply({'error': '请在本共享版页面操作。'}, 403)
@@ -115,6 +135,20 @@ def serve(port, no_updates=False):
     class DesktopServer(app.LocalServer):
         request_handler = DesktopHandler
 
+        def pause_for_update(self):
+            # Use the same write barrier as a change of data directory.
+            with self._condition:
+                if self._storage_status in ('choosing', 'switching'):
+                    raise ValueError('正在切换数据目录，请完成后再更新。')
+                self._storage_status = 'switching'
+                self._condition.wait_for(lambda: not self._active_requests)
+            self.stop_data_services(wait=True)
+
+        def resume_after_update(self):
+            with self._condition:
+                self.start_data_services()
+                self._storage_status = 'ready'
+
         def initialize_storage(self, path):
             archive_repair_seed.apply(path)
             published_tags.apply(path)
@@ -146,14 +180,18 @@ def serve(port, no_updates=False):
         app.seal_monitor.Refresher = OfflineRefresher
         abnormal_daily.Refresher = OfflineRefresher
         app.convertible_bonds.refresh = lambda *args, **kwargs: None
-    server = DesktopServer(port, app.db.local_db_path(), app.db.STORAGE_CONFIG)
-    session['state'] = 'running'
-    session_file.write_text(json.dumps(session), encoding='utf-8')
-    try:
-        app.run_server(server)
-    finally:
-        session['state'] = 'stopped'
+    while True:
+        server = DesktopServer(port, app.db.local_db_path(), app.db.STORAGE_CONFIG)
+        session['state'] = 'running'
         session_file.write_text(json.dumps(session), encoding='utf-8')
+        try:
+            app.run_server(server)
+        finally:
+            session['state'] = 'stopped'
+            session_file.write_text(json.dumps(session), encoding='utf-8')
+        # Only release the listening port after the new runtime and backups are ready.
+        if not installer.ready or installer.restart(port, no_updates):
+            break
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()

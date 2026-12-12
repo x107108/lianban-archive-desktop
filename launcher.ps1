@@ -6,6 +6,15 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $shareRoot = $PSScriptRoot
+# Keep existing desktop shortcuts working after a side-by-side upgrade.
+$nextPath = Join-Path $shareRoot '.runtime\next-version.txt'
+if (Test-Path -LiteralPath $nextPath -PathType Leaf) {
+    $nextRoot = (Get-Content -LiteralPath $nextPath -Raw -Encoding UTF8).Trim()
+    if ($nextRoot -cnotmatch '^(versions/|\.\./\.\./)lb-[0-9a-f]{12}/lianban-archive-desktop$') { throw 'Invalid update installation path.' }
+    $nextLauncher = Join-Path (Join-Path $shareRoot $nextRoot) 'launcher.ps1'
+    & $nextLauncher @PSBoundParameters
+    exit $LASTEXITCODE
+}
 $shareBundle = Get-Content -LiteralPath (Join-Path $shareRoot 'BUNDLE.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $shareActivePath = Join-Path $shareRoot '.runtime\active.json'
 $shareSessionPath = Join-Path $shareRoot 'data\desktop-session.json'

@@ -14,6 +14,7 @@ names.update(['desktop.py','update_notices.py','published_tags.py','shareholder_
 names.update(['personal_data.py', 'launcher_macos.py', 'launcher-macos.command', 'macos_upgrade.py', 'macos-runtimes.json', 'install-online-macos.sh'])
 names.update(['seven_seed.py', 'suspension_seed.py', 'shared_announcements.py', 'macos-wheels.json', 'ui/home/LICENSE-BOARDUI'])
 names.add('archive_repair_seed.py')
+names.update(['desktop_update.py', 'update_package.py'])
 hashes={name:hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in sorted(names)}
 bundle={'id':hashlib.sha256(json.dumps(hashes,sort_keys=True).encode()).hexdigest()[:16],
         'runtime':'vendor/python-3.13.16-embed-amd64.zip',

@@ -3,6 +3,7 @@ __pycache__/
 .venv/
 .runtime/
 .build/
+/versions/lb-*/
 data/
 dist/
 .env

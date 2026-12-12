@@ -1,5 +1,5 @@
 {
-  "id": "785188d5b2369001",
+  "id": "9d10a422502843d7",
   "runtime": "vendor/python-3.13.16-embed-amd64.zip",
   "wheels": [
     "vendor/wheels/baostock-0.9.2-py3-none-any.whl",
@@ -35,7 +35,7 @@
   "seed_database_sha256": "cd5a17441e5e40a82d32fb8e46021f5d338ea0c2ebfff54c6a4ac6b55b167708",
   "sha256": {
     "SOURCE_BASELINE.json": "8800b558aa9997647c070f97d24bbd84a0dd960ec181efcd353904d33787ddd2",
-    "VERSION.json": "a7a8a540bb178976fb32cf5f60559f4cf585d5c873636caca77105b183ee6d27",
+    "VERSION.json": "baa56e754cd78ad43f1d72693a63145153d50b69bd48c85620ebacfb7049c7d0",
     "abnormal.py": "3ec21b34561d79e952d20655e8caee0125e36ad79821ce8789f8b02819bd193f",
     "abnormal_daily.py": "62d600e4bf46f5b1fb6ff2bcfa0efc50b778d93129c663c2b2008c9c436cf16e",
     "abnormal_events.py": "a06cb6c50e35cf678766863e4368eac40309d33f0a221aca91a548aa64a8755e",
@@ -51,7 +51,8 @@
     "control_owners.py": "fe4d976ea1f6a54ff0aa88cf6a4a547e4b1bb1279adcba4ea05c237b6e62378b",
     "convertible_bonds.py": "63841172f9762cddf2e9a7e90c22216394eac8d2a75f8cfcbbe1e812cfdc948d",
     "database.py": "a7ca6bc94eb90dd34f57bd0acf4f91296dbf4f66bc7977daf26b5031e2a0d049",
-    "desktop.py": "eb996a868a092e9fdbe6d0030a4086c2dba8fcdd2e71a4c45778e3f070524dff",
+    "desktop.py": "23c617106e26316d7f51f4a82c80014c918d6fea96d49d4eda01f93cb3deaa88",
+    "desktop_update.py": "327568f52934d2c05aac4765d85670099fd6fd5c428e3cda981ab728ceae551a",
     "docs/FREE-FLOAT.md": "b07ffde19ccbb84e361709cc13ffa7f2152f4ffa08dec528ae4b3df428bbf78d",
     "docs/SHAREHOLDER-TYPES.md": "357cdfcc757ff5a6bcc0273ecb3d5ec8bae7b36ad7f903fc316b23c560b08fa4",
     "historical_free_float.py": "06ce08f08b487153f54b6f94d48f214282e507d7a3f5fa79e80a4f8456adb64b",
@@ -66,8 +67,8 @@
     "intraday_sources.py": "4c5fb9efdeb73d110e62425bda4a477299156c3e8abee5aede221913126c1825",
     "intraday_ths.py": "6b4ccb82b198488cabca529d94e7f8fef5b8a4b57040bf2d6623dd7990f57749",
     "intraday_timeline.py": "8c19737e9fecc08164e0d3375a859b91be758143edbec7cce20295f0af7f5cad",
-    "launcher-macos.command": "23842d7343de39665d30e8d2022a6a849ae27e9cb71a2ab554ebf2484014e44f",
-    "launcher.ps1": "4f7345420ba62a8bda2e6e3decc3dbbf7cf3b26bea8b7d6a17c03a9251e66653",
+    "launcher-macos.command": "ed5e1485e99b14730b6f815f9eb0a6a7d23919c58a9e57b7f823b608b58e54e0",
+    "launcher.ps1": "a7273c7da2b7bba94f6cfb40fcf85fd007319464d0e6ed381878a0c6a78ceca3",
     "launcher_macos.py": "5989f9c854fdc111f6da79875f8f86115674c8467b942c46791df38f9845e631",
     "leader_auctions.py": "2af2efc9b40c8d4a4e1900b4031b419d1630e1e02937a9a6b46a01fa4f5d58f8",
     "leader_refresh.py": "f8927b4c84d90f783c889bfb31793c5462757249e22e526876c38b8e3b4f006d",
@@ -101,7 +102,7 @@
     "resources/suspensions.json.gz": "3fdb68ba62245070d25cb8302444e590c7117ac85e64dd013dac2c6ab5a164ec",
     "resources/ths_sector_catalog.json": "35438a26fec0843413113dd72a1f8a3df7c4d06ab57eb346ae1f267fcd3fefff",
     "seal_monitor.py": "ba1434cb62299d09c99cff7a80f578948a69c2ec4027f994936aef229e99e417",
-    "setup_shared.py": "087fe11226e48590e682693e9d6f5b42a33fcbb01bba8dd4de06ed51d5a487c0",
+    "setup_shared.py": "a26ba83f8eecbe11b6b0c57f94e0a01800141014e6cd3904ad785e309dc52e6e",
     "seven_boards.py": "0da59547992ac02233f45ae9b7ba5f7539a4257cd6f2d1bbccde2eac448cc415",
     "seven_revisions.py": "8e282eb4fe44dfbab47ff080589b0a64c83ed4410eaa2408818770527cf2cb71",
     "seven_seed.py": "b76018b4e67a544af4d852d490f63505597d5061f5c90029624fb817bcef62f1",
@@ -120,7 +121,8 @@
     "tdx_minutes.py": "147a837db376becf6c89ca00b3cb8fbf55eb636ee8640e754ef69cc986e97ead",
     "tdx_report_files.py": "b84c849e23e45bdae25d1e6cc21f4f839b176f9d98f1d1c6c978517b6f0e29a5",
     "ui/home/LICENSE-BOARDUI": "7a28c78354f8f88d8773f72bf37fb9c037817f8abd2fa5a63694d6c946a5ce80",
-    "update_notices.py": "3c47d920ff75fb3f7bea6d003aa86613c596ea3b84a34ef5cf25aeb3ee83f151",
+    "update_notices.py": "87d2d8f69910c346d67ac8237712e93f42799ca3c91adf157f9ded246b84ac30",
+    "update_package.py": "3abcfcf62f3f68aebd464719b0e0d4b326787a8dfaa258b4d0f0034c406ba14d",
     "vendor/SOURCES.json": "48cb7bd4c27cf947741662bd6b90e891290a25e7c7250b8852260b82adb8bca5",
     "vendor/python-3.13.16-embed-amd64.zip": "97dae5274cc54867065e8d5a3226e48c35017ed332a0fdb0e27d5b5821961297",
     "vendor/wheels/baostock-0.9.2-py3-none-any.whl": "f7aaca22eb010db268a2b8bc3ed1a8743cc6f1989902477c65c1c3c022d2ecbf",
@@ -156,7 +158,7 @@
     "web/trading-calendar.css": "4b95bd9b921cc3c0f1478431b978246dc2c6e2c2e1f7b4ce6ab91ccd218cda40",
     "web/trading-calendar.js": "a17c9ee32c0470e7f292437d12237b2ee86ce764f34b714762c880e2196111fe",
     "web/ui-theme.js": "b37f3c3ed5329229bbeea183e6c5c792d25159f50b064021dbd80d39e4d20c19",
-    "web/updates.css": "000e9fa1a79fc33d3e6197a3f7900e00153b67d8ac50f22566f573a0e7e846ba",
-    "web/updates.js": "bf851855be553a5a7e7105f34a77153bd9b8be18d1cca79600bad42e1da05165"
+    "web/updates.css": "f5d1464de68fa2b8a22ca017d60769ea183249ffcf4da3f82081b5ec2ed5081c",
+    "web/updates.js": "433a3d86a6f080edf558c559fb40be7621e16b1741174978b47aa3e146ae7cb9"
   }
 }
