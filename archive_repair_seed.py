@@ -1,6 +1,7 @@
-"""Restore the verified public December 10 pool in installations missing it."""
+"""Fill gaps from verified public closing pools without replacing confirmed sessions."""
 
 from contextlib import closing
+import gzip
 import json
 from pathlib import Path
 
@@ -14,6 +15,7 @@ DAY = "2026-12-10"
 COUNT = 60
 FIELDS = {"code", "name", "boards", "close", "pct_change"}
 RESOURCE = Path(__file__).resolve().parent / "resources" / "archive-repair-20261210.json"
+HISTORY = RESOURCE.with_name("archive-repair-20261217.json.gz")
 LEADERS_RESOURCE = RESOURCE.with_name("archive-leaders-20261210.json")
 
 
@@ -24,27 +26,44 @@ def apply(path):
 
 
 def _apply_archive(path):
+    pools = json.loads(gzip.decompress(HISTORY.read_bytes()))
+    pools.append(json.loads(RESOURCE.read_text(encoding="utf-8")))
+    dates = {pool["date"] for pool in pools}
+    if len(dates) != 37 or min(dates) != "2026-10-28" or max(dates) != "2026-12-17":
+        raise ValueError("随附公开补录的交易日不完整")
+
+    restored = False
     with closing(db.connect(path)) as conn, conn:
-        conn.execute("BEGIN IMMEDIATE")
-        if conn.execute("SELECT 1 FROM days WHERE date=? AND status='ok'", (DAY,)).fetchone():
-            return False
-        payload = json.loads(RESOURCE.read_text(encoding="utf-8"))
-        rows = payload["rows"]
-        if (payload["date"] != DAY or payload["source"] != CLS_SOURCE or payload["count"] != COUNT
-                or len(rows) != COUNT or any(set(row) != FIELDS for row in rows)):
-            raise ValueError("随附公开补录的日期、来源或记录不完整")
+        for pool in sorted(pools, key=lambda item: item["date"]):
+            day, rows = pool["date"], pool["rows"]
+            # save_day commits a full session. Lock before each check so an
+            # existing confirmed pool always wins, even after a partial run.
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("SELECT 1 FROM days WHERE date=? AND status='ok'", (day,)).fetchone():
+                continue
+            fields = FIELDS if day == DAY else FIELDS | {"turnover", "first_time", "last_time", "open_times"}
+            if (pool["source"] != CLS_SOURCE or not rows or pool["count"] != len(rows)
+                    or (day == DAY and len(rows) != COUNT) or any(set(row) != fields for row in rows)):
+                raise ValueError("随附公开补录的来源或记录不完整")
+            db.save_day(conn, day, rows, CLS_SOURCE, note="随共享版补齐的财联社当日公开收盘涨停池。")
+            restored = True
 
         settings = db.get_settings(conn)
         updates = {
-            "range_end": max(settings["range_end"], DAY),
-            "calendar_dates": sorted(set(settings.get("calendar_dates") or ()) | {DAY}),
+            "range_end": max(settings["range_end"], max(dates)),
+            "calendar_dates": sorted(set(settings.get("calendar_dates") or ()) | dates),
         }
         for key in ("missing_dates", "auto_update_pending"):
-            if DAY in (settings.get(key) or ()):
-                updates[key] = [day for day in settings[key] if day != DAY]
-        conn.executemany("INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                         [(key, json.dumps(value)) for key, value in updates.items()])
-        return db.save_day(conn, DAY, rows, CLS_SOURCE, note="随共享版补齐的财联社当日公开收盘涨停池。")
+            if settings.get(key):
+                updates[key] = [day for day in settings[key] if day not in dates]
+        if restored or any(settings.get(key) != value for key, value in updates.items()):
+            latest = conn.execute("SELECT MAX(date) FROM days WHERE status='ok' AND date BETWEEN ? AND ?",
+                                  (settings["range_start"], updates["range_end"])).fetchone()[0]
+            db.set_settings(conn, **updates, latest_date=latest,
+                            coverage_note="已核对随包收盘记录，联网后继续核验完整交易日历。")
+    return restored
+
 
 def _apply_leader_evidence(archive_path):
     data = json.loads(LEADERS_RESOURCE.read_text(encoding="utf-8"))

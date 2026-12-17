@@ -41,6 +41,8 @@ try:
     meta = json.loads(get('/api/meta'))
     day = json.loads(get('/api/date?date=' + meta['latest_date']))
     assert day['rows']
+    assert sum(d.startswith('2026-11-') for d in meta['dates']) == 21
+    assert sum('2026-12-01' <= d <= '2026-12-17' for d in meta['dates']) == 13
     repaired = json.loads(get(
         '/api/date?date=2026-12-10&exclude_st=0&exclude_gem=0&exclude_star=0&exclude_bse=0&sector=0'
     ))

@@ -1,5 +1,5 @@
 {
-  "id": "bb0c78c2c5ccfb30",
+  "id": "268b8a9f415fa907",
   "runtime": "vendor/python-3.13.16-embed-amd64.zip",
   "wheels": [
     "vendor/wheels/baostock-0.9.2-py3-none-any.whl",
@@ -35,7 +35,7 @@
   "seed_database_sha256": "cd5a17441e5e40a82d32fb8e46021f5d338ea0c2ebfff54c6a4ac6b55b167708",
   "sha256": {
     "SOURCE_BASELINE.json": "6399f8c0c9a61eb293066fd3e2b12e504ed35156c9ec776138832052be9db5ef",
-    "VERSION.json": "e10a34af2e12ae71bbbe4420db17cf2eb08e0531d0871ef8cb78c6124beb4cac",
+    "VERSION.json": "8c9a36006cf02c642f3abedca2ac5326bcc19f5407d54c465dd0d53840b7d2a4",
     "abnormal.py": "3ec21b34561d79e952d20655e8caee0125e36ad79821ce8789f8b02819bd193f",
     "abnormal_daily.py": "b13430925f22d101a492a0e075a767a2e74d2879617d678a829e22e7beaa52cb",
     "abnormal_events.py": "1d73cd3520eb9ee88ed8d9bd2ab344db5b39da63d9f06d01f2ee4e0d91d4a568",
@@ -43,7 +43,7 @@
     "abnormal_quotes.py": "a73c229ccd6cb2a8cb2eec93ef1f8f06c6f4ac6bf06529276e06afd98da5b85d",
     "app.py": "838f1e705cedfd12616a58cb76bc87209742c52191851ac1d5cbea43f0637e84",
     "app_version.py": "b96cf7196fe2080507bfb3d492c57e27b2cbffdc4edd2a2fa0a634dbdf5c6ef8",
-    "archive_repair_seed.py": "b60a9be53e6e536d8674b53971c6a686b89d0b732d53e889c2b6fbd40c4fcd29",
+    "archive_repair_seed.py": "cb9b555587d7fdb47b325cb8052d3bbe6e04613aaebbad5884976768eb5ab22d",
     "backup_db.py": "541b45b764d721fbaed7a2ad6ca39d7936ef7c115d33f154967c1e054c71a914",
     "closing_speed.py": "54f7c4a60ab63336c31321d78f5979713ffcb7508507e897ce2806265e9a6cc1",
     "collect_intraday.py": "3572661cd250535595025c7ef8e73cb3ad8810adf50dcabeb601770c6abd64be",
@@ -95,6 +95,7 @@
     "requirements.txt": "9842570717f78bd4cb06dc49f7e6a183acd22893099af15cac9c0f8317e40259",
     "resources/archive-leaders-20261210.json": "63da97ced081dfe84b7e0092b6b1a42ff87e912aece0375b74f6b89fc6b84c7f",
     "resources/archive-repair-20261210.json": "8b2a3e7df0e8c61b0b863c75b87f1bce19a78b76971262c3f74aa420ba85be6a",
+    "resources/archive-repair-20261217.json.gz": "2d925772daedbd10309505a830918dc273fb1e1521849b3393f51e625abd5d82",
     "resources/archive-seed.sqlite3.gz": "17acc4a7d9c61cbd5866315e4ebd8a4341d6c8b19589dabc4e141defb6e7820c",
     "resources/archive-seed.sqlite3.json": "21c007dac3dae96ee57ad94678318cf226e21b8eeb78d903713d35437c27a242",
     "resources/mainboard-catalog.json": "94d4d919d962a8b4618d020d26cdd7ca17c1302204ca0ef857e11536e32bc05f",

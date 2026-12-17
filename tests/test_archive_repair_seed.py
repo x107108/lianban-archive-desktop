@@ -16,7 +16,7 @@ class ArchiveRepairSeedTests(TestCase):
         self.path = Path(__file__).parent / "test-data" / f"archive-repair-{uuid4().hex}" / "archive.sqlite3"
 
     def test_old_install_seed_can_load_verified_day_offline(self):
-        old = "2026-11-24"
+        old = "2026-10-27"
         with closing(db.connect(self.path)) as conn:
             db.save_day(conn, old, [{"code": "000030", "name": "旧日记录", "boards": 1}], "synthetic")
             db.set_settings(conn, range_end=old, calendar_dates=[old])
@@ -27,7 +27,14 @@ class ArchiveRepairSeedTests(TestCase):
         self.assertTrue(all(set(row) == {"code", "name", "boards", "close", "pct_change"}
                             for row in resource["rows"]))
         with closing(db.connect(self.path)) as conn:
-            self.assertEqual(db.archive_dates(conn, db.get_settings(conn)), [old, repair.DAY])
+            meta = db.meta(conn)
+            self.assertEqual(len(meta["dates"]), 38)
+            self.assertEqual(meta["dates"][:2], [old, "2026-10-28"])
+            self.assertEqual(meta["latest_date"], "2026-12-17")
+            self.assertEqual(sum(day.startswith("2026-11") for day in meta["dates"]), 21)
+            self.assertEqual(sum(day.startswith("2026-12") for day in meta["dates"]), 13)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM events WHERE date>='2026-12-01'").fetchone()[0], 802)
+            self.assertEqual(meta["coverage"]["records"], 2849)
             rows = conn.execute("SELECT code,name,boards,close,pct_change FROM events WHERE date=? ORDER BY code",
                                 (repair.DAY,))
             self.assertEqual([dict(row) for row in rows], resource["rows"])
@@ -37,13 +44,14 @@ class ArchiveRepairSeedTests(TestCase):
             self.assertEqual(tuple(day), ("ok", repair.CLS_SOURCE, 60, None))
 
     def test_failed_date_is_recovered_without_replacing_later_data_or_personal_records(self):
-        later = "2026-12-11"
+        later = "2026-12-18"
         code = "000030"
         with closing(db.connect(self.path)) as conn:
             db.save_day(conn, later, [{"code": code, "name": "已有新记录", "boards": 2}], "synthetic")
             db.save_day(conn, repair.DAY, [], "synthetic failure", status="failed")
-            db.set_settings(conn, range_end=later, calendar_dates=[later], missing_dates=[repair.DAY],
-                            auto_update_pending=["2026-12-09", repair.DAY])
+            db.save_day(conn, "2026-12-09", [], "failed archive", status="failed")
+            db.set_settings(conn, range_end=later, calendar_dates=[later], missing_dates=[repair.DAY, "2026-12-09"],
+                            auto_update_pending=["2026-10-27", "2026-12-09", repair.DAY])
             db.save_stock_tags(conn, code, ["保留标签"], 0)
             db.save_stock_note(conn, code, "保留备注", 0)
             db.save_blacklist(conn, code, "add")
@@ -52,7 +60,9 @@ class ArchiveRepairSeedTests(TestCase):
             settings = db.get_settings(conn)
             self.assertEqual(settings["range_end"], later)
             self.assertEqual(settings["missing_dates"], [])
-            self.assertEqual(settings["auto_update_pending"], ["2026-12-09"])
+            self.assertEqual(settings["auto_update_pending"], ["2026-10-27"])
+            self.assertNotIn("auto_update_calendar_through", settings)
+            self.assertEqual(conn.execute("SELECT count FROM days WHERE date='2026-12-09'").fetchone()[0], 55)
             self.assertEqual(db.get_stock_tags(conn, code)["tags"], ["保留标签"])
             self.assertEqual(conn.execute("SELECT content FROM stock_notes WHERE code=?", (code,)).fetchone()[0],
                              "保留备注")
@@ -67,7 +77,7 @@ class ArchiveRepairSeedTests(TestCase):
         self.assertTrue(all(set(row) == {"price", "volume", "source"} for row in proof["auctions"].values()))
         with closing(db.connect(self.path)) as conn:
             db.save_day(conn, repair.DAY, payload["rows"], repair.CLS_SOURCE)
-        self.assertFalse(repair.apply(self.path))
+        self.assertTrue(repair.apply(self.path))
         rows = [dict(row) for row in payload["rows"] if not db.is_st_name(row["name"])
                 and db.market_for(row["code"]) not in ("创业板", "科创板", "北交所")]
         leader = timeline.date_leaders(self.path, repair.DAY, rows, free_float={"stocks": {}, "exact_date": True})
@@ -99,8 +109,12 @@ class ArchiveRepairSeedTests(TestCase):
     def test_confirmed_date_remains_authoritative(self):
         with closing(db.connect(self.path)) as conn:
             db.save_day(conn, repair.DAY, [{"code": "000030", "name": "已确认的记录", "boards": 2}], "earlier archive")
+            db.save_day(conn, "2026-12-15", [{"code": "000030", "name": "个人原有档案", "boards": 3}], "prior")
+        self.assertTrue(repair.apply(self.path))
         self.assertFalse(repair.apply(self.path))
         with closing(db.connect(self.path)) as conn:
+            self.assertEqual(tuple(conn.execute("SELECT count,source FROM days WHERE date='2026-12-15'").fetchone()),
+                             (1, "prior"))
             self.assertEqual(conn.execute("SELECT source FROM days WHERE date=?", (repair.DAY,)).fetchone()[0],
                              "earlier archive")
             self.assertEqual(conn.execute("SELECT name FROM events WHERE date=?", (repair.DAY,)).fetchone()[0],
