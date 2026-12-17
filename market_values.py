@@ -15,6 +15,7 @@ import requests
 
 import database as db
 import intraday
+import shareholders
 from registration import secucode
 from tdx_report_files import download_report
 
@@ -90,6 +91,85 @@ def fetch_valuation(code, day, bucket):
     return None, None, None, None
 
 
+@lru_cache(maxsize=128)
+def fetch_daily_market_caps(day, codes, bucket):
+    securities = {secucode(code): code for code in codes}
+    quoted = ",".join(f'"{symbol}"' for symbol in securities)
+    try:
+        response = requests.get(VALUATION_URL, params={
+            "reportName": "RPT_VALUEANALYSIS_DET", "source": "WEB", "client": "WEB",
+            "pageSize": 100, "pageNumber": 1, "columns": "SECUCODE,TRADE_DATE,CLOSE_PRICE,TOTAL_MARKET_CAP",
+            "filter": f"(SECUCODE in ({quoted}))(TRADE_DATE='{day}')",
+        }, headers=HEADERS, timeout=(3, 6))
+        response.raise_for_status()
+        payload = response.json()
+    except (requests.RequestException, ValueError):
+        return {}
+    result = payload.get("result") if isinstance(payload, dict) and payload.get("success") is True else None
+    rows = result.get("data") if isinstance(result, dict) else None
+    if not isinstance(rows, list):
+        return {}
+    quotes, conflicts = {}, set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        symbol, stamp = row.get("SECUCODE"), row.get("TRADE_DATE")
+        if (not isinstance(symbol, str) or symbol not in securities or not isinstance(stamp, str)
+                or not (stamp == day or stamp.startswith((day + " ", day + "T")))):
+            continue
+        price = positive_number(row.get("CLOSE_PRICE"))
+        total = positive_number(row.get("TOTAL_MARKET_CAP"))
+        if price is not None and total is not None:
+            code = securities[symbol]
+            quote = {"close": price, "total_market_cap": total}
+            if code in quotes and quotes[code] != quote:
+                conflicts.add(code)
+            quotes[code] = quote
+    return {code: quote for code, quote in quotes.items() if code not in conflicts}
+
+
+def date_market_caps(day, codes, *, cache=None, closes=None):
+    """Fetch and cache dated total market caps for the selected codes."""
+    now = db.now_iso()
+    if day > now[:10]:
+        raise ValueError("请选择今天或之前的日期")
+    retain = cache and (day < now[:10] or now[11:16] >= "15:30")
+    revision = "eastmoney-close-v1"
+    quotes, missing = {}, []
+
+    def matched(code, quote):
+        return closes is None or round(quote["close"] * 100) == round(closes[code] * 100)
+
+    for code in sorted(set(codes)):
+        key = f"daily-market-cap:{code}:{day}"
+        stored = cache.get(key, revision) if retain else None
+        quote = json.loads(stored) if stored is not None else None
+        if quote is None and retain and closes is None:
+            # The shareholder panel caches the same dated close with both caps.
+            valuation = cache.get(f"valuation:{code}:{day}", revision)
+            if valuation is not None:
+                price, total, _, _ = json.loads(valuation)
+                quote = {"close": price, "total_market_cap": total}
+        if quote is not None and matched(code, quote):
+            quotes[code] = quote
+        else:
+            missing.append(code)
+    if missing:
+        bucket = int(time.monotonic() // 60)
+        fetched = {code: quote for code, quote in fetch_daily_market_caps(day, tuple(missing), bucket).items()
+                   if matched(code, quote)}
+        quotes.update(fetched)
+        if retain:
+            for code, quote in fetched.items():
+                key = f"daily-market-cap:{code}:{day}"
+                encoded = json.dumps(quote).encode()
+                cache.put(key, revision, encoded, retain=True)
+                if closes is not None and cache.get(key, revision) != encoded:
+                    # The queue must retry if the optional cache was busy or unwritable.
+                    del quotes[code]
+    return {"date": day, "quotes": quotes}
+
+
 def _read_tdx_stats(host, deadline):
     archive = download_report(host, "zhb.zip", deadline, 10 * 1024 * 1024)
     with zipfile.ZipFile(io.BytesIO(archive)) as package:
@@ -97,7 +177,7 @@ def _read_tdx_stats(host, deadline):
         if member.file_size > 10 * 1024 * 1024:
             raise ValueError("Tongdaxin statistics file is too large")
         text = package.read(member).decode("gb18030")
-    rows = {}
+    rows, conflicts = {}, set()
     for line in text.splitlines():
         fields = line.split("|")
         if len(fields) <= 11 or fields[0] not in ("0", "1", "2") or len(fields[1]) != 6 or not fields[1].isascii() or not fields[1].isdigit():
@@ -107,8 +187,14 @@ def _read_tdx_stats(host, deadline):
             shares = positive_number(float(fields[11]))
         except ValueError:
             continue
-        if shares:
-            rows[int(fields[0]), fields[1]] = (day, shares)
+        key = int(fields[0]), fields[1]
+        if not shares or key in conflicts:
+            continue
+        if key in rows and rows[key] != (day, shares):
+            conflicts.add(key)
+            del rows[key]
+        else:
+            rows[key] = day, shares
     if not rows:
         raise ValueError("Tongdaxin statistics contain no valid free-float shares")
     return rows
@@ -162,13 +248,31 @@ def free_float_cap_fields(row, shares):
             "free_float_basis": shares.get("basis", "snapshot"), "free_float_announced_date": shares.get("announced_date")}
 
 
-def collect_free_float_shares(archive_path, day):
+def attach_detail_values(conn, archive_path, day, rows, *, free_float=None):
+    """Use the same dated shares and complete disclosures for all three detail lists."""
+    if not rows:
+        return
+    if free_float is None:
+        previous = conn.execute("SELECT MAX(date) FROM days WHERE date<? AND status='ok'", (day,)).fetchone()[0]
+        free_float = cached_free_float_shares(archive_path, day, previous)
+    holdings = shareholders.top10_float_holdings(conn, [row["code"] for row in rows], day)
+    for row in rows:
+        code = row["code"]
+        if not row.get("suspended"):
+            row.update(free_float_cap_fields(row, free_float["stocks"].get(code)))
+        row.update(holdings.get(code, {}))
+
+
+def collect_free_float_shares(archive_path, day, *, extra_rows=()):
     """Save dated snapshot shares and backfill confirmed closing data from reports."""
     with FREE_FLOAT_COLLECTION_LOCK:
         now = db.now_iso()
         today = now[:10]
         with closing(db.connect(archive_path)) as conn:
-            stocks = [dict(row) for row in conn.execute("SELECT code,close FROM events WHERE date=?", (day,))]
+            stocks_by_code = {row["code"]: dict(row) for row in conn.execute("SELECT code,close FROM events WHERE date=?", (day,))}
+            for row in extra_rows:
+                stocks_by_code.setdefault(row["code"], row)
+            stocks = list(stocks_by_code.values())
             previous = conn.execute("SELECT MAX(date) FROM days WHERE date<? AND status='ok'", (day,)).fetchone()[0]
             confirmed_today = day == today and now[11:16] >= "15:00" and conn.execute(
                 "SELECT 1 FROM days WHERE date=? AND status='ok'", (day,)).fetchone() is not None
@@ -237,16 +341,13 @@ def stock_view(conn, code, day, *, refresh=True, archive_path=None, cache=None):
             historical.put(valuation_key, "eastmoney-close-v1", json.dumps([price, total, circulating, quote_at]).encode(),
                            retain=True)
     result.update(total=total, circulating=circulating, quote_at=quote_at)
-    profile = conn.execute("SELECT report_date,ratio_checked FROM shareholder_profiles WHERE code=? AND scope='float'", (code,)).fetchone()
-    if profile and profile["ratio_checked"] and profile["report_date"] and profile["report_date"] <= day:
-        holders = conn.execute("SELECT holding_ratio FROM stock_shareholders WHERE code=? AND scope='float' AND report_date=?",
-                               (code, profile["report_date"])).fetchall()
-        if len(holders) == 10 and all(row["holding_ratio"] is not None for row in holders):
-            ratio = math.fsum(row["holding_ratio"] for row in holders)
-            if 0 <= ratio <= 100:
-                result.update(actual_circulating_report_date=profile["report_date"], actual_circulating_holding_ratio=ratio)
-                if circulating is not None:
-                    result["actual_circulating"] = circulating * (1 - ratio / 100)
+    holding = shareholders.top10_float_holdings(conn, [code], day).get(code)
+    if holding:
+        ratio = holding["top10_float_holder_ratio"]
+        result.update(actual_circulating_report_date=holding["top10_float_holder_report_date"],
+                      actual_circulating_holding_ratio=ratio)
+        if circulating is not None:
+            result["actual_circulating"] = circulating * (1 - ratio / 100)
     if price and circulating:
         previous = conn.execute("SELECT MAX(date) FROM days WHERE date<? AND status='ok'", (day,)).fetchone()[0]
         shares = cached_free_float_shares(archive_path, day, previous)["stocks"].get(code) if archive_path and str(archive_path) != ":memory:" else None

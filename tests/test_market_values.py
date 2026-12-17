@@ -9,7 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 import unittest
 import json
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zipfile
 import zlib
 
@@ -35,6 +35,9 @@ class MarketValueTests(unittest.TestCase):
                 "0|000001|0|0|invalid|0|0|0|0|0|0|100",
                 "0|000002|0|0|20261124|0|0|0|0|0|0|nan",
                 "0|000003|0|0|20261124|0|0|0|0|0|0|-1"]
+        rows.extend([rows[0], "1|600111|0|0|20261124|0|0|0|0|0|0|100",
+                     "1|600111|0|0|20261124|0|0|0|0|0|0|200", "1|600111|0|0|20261124|0|0|0|0|0|0|100",
+                     "0|002222|0|0|20261124|0|0|0|0|0|0|100", "0|002222|0|0|20261123|0|0|0|0|0|0|100"])
         archive = io.BytesIO()
         with zipfile.ZipFile(archive, "w") as package:
             package.writestr("tdxstat.cfg", "\r\n".join(rows).encode("gb18030"))
@@ -85,6 +88,121 @@ class MarketValueTests(unittest.TestCase):
                 for row in (("2026-11-25", 100), ("2026-11-24", 90000)):
                     snapshot.return_value = {(0, "002578"): row}
                     self.assertIsNone(mv.stock_view(conn, "002578", "2026-11-24")["free_float"])
+
+    def test_broken_and_down_details_share_dated_caps_and_disclosures(self):
+        archive = Path(__file__).parent / "test-data" / ("other-caps-" + uuid4().hex) / "archive.sqlite3"
+        day, code = "2025-11-27", "002786"
+        with closing(db.connect(archive)) as conn:
+            db.save_day(conn, "2025-11-26", [{"code": code, "name": "样本", "boards": 1}], "fixture")
+            db.set_settings(conn, calendar_dates=["2025-11-26", day])
+            holders = [{"code": code, "holder_key": str(i), "holder_name": f"股东{i}", "holder_type": "个人",
+                        "report_date": "2025-09-30", "holding_ratio": 4.371, "holding_shares": 100} for i in range(10)]
+            shareholders.save_batch(conn, [code], {"float": holders})
+        stock = {"date": day, "code": code, "name": "样本", "close": 7.89, "boards": 0, "broken_time": None}
+        stamp = day + "T15:35:00+08:00"
+        with closing(intraday.connect(intraday.store_path(archive))) as minute, minute:
+            minute.execute("INSERT INTO free_float_snapshots VALUES (?,?,?,?)",
+                           ("2025-11-26", json.dumps({code: 30944.77}), "fixture", stamp))
+            minute.execute("INSERT INTO broken_pools VALUES (?,?,?,?,?)",
+                           (day, json.dumps([{**stock, "broken_count": 1}]), "fixture", stamp, "fixture"))
+        cache = QueryCache(archive)
+        cache.put(f"valuation:{code}:{day}", "eastmoney-close-v1", b"[7.89,3910378680,3880785262.5,null]")
+        server = SimpleNamespace(db_path=archive, query_cache=cache)
+        down = {"status": "ok", "records": [{**stock, "boards": 1}], "source": "fixture", "note": ""}
+        with patch("limit_down.snapshot", return_value=down), patch.object(mv, "fetch_daily_market_caps") as fetch:
+            for kind in ("broken", "down"):
+                row, = app.read_api(server, f"/api/date/limit-{kind}?date={day}")["rows"]
+                self.assertAlmostEqual(row["free_float_market_cap"], 7.89 * 30944.77 * 10000)
+                self.assertEqual(row["free_float_date"], "2025-11-26")
+                self.assertAlmostEqual(row["top10_float_holder_ratio"], 43.71)
+            quotes = app.read_api(server, f"/api/date/market-caps?date={day}&codes={code}")["quotes"]
+            self.assertEqual(quotes[code], {"close": 7.89, "total_market_cap": 3910378680})
+            fetch.assert_not_called()
+
+    def test_background_total_caps_retry_an_old_quote_if_the_price_does_not_match(self):
+        day, code = "2026-12-10", "000030"
+        cache = Mock()
+        cache.get.return_value = b'{"close":3.70,"total_market_cap":6200000000}'
+        right_quote = {code: {"close": 3.71, "total_market_cap": 6380498234.95}}
+        with patch.object(db, "now_iso", return_value=day + "T16:00:00+08:00"), \
+                patch.object(mv, "fetch_daily_market_caps", side_effect=[
+                    {code: {"close": 3.69, "total_market_cap": 6290000000}}, right_quote, right_quote,
+                ]):
+            self.assertEqual(mv.date_market_caps(day, [code], cache=cache, closes={code: 3.71})["quotes"], {})
+            cache.put.assert_not_called()
+            self.assertEqual(mv.date_market_caps(day, [code], cache=cache, closes={code: 3.71})["quotes"], {})
+            cache.put.assert_called_once()
+            cache.put.side_effect = lambda key, revision, body, **options: setattr(cache.get, "return_value", body)
+            self.assertEqual(mv.date_market_caps(day, [code], cache=cache, closes={code: 3.71})["quotes"], right_quote)
+
+    def test_date_market_caps_accept_only_requested_security_and_dated_finite_values(self):
+        day = "2026-12-10"
+        base = {"SECUCODE": "000030.SZ", "TRADE_DATE": day + " 00:00:00",
+                "CLOSE_PRICE": 3.71, "TOTAL_MARKET_CAP": 6380498234.95}
+        self.addCleanup(mv.fetch_daily_market_caps.cache_clear)
+        with patch.object(mv.requests, "get") as get:
+            get.return_value.json.return_value = {"success": True, "result": {"data": [
+                base,
+                {**base, "SECUCODE": "002570.SH"},
+                {**base, "SECUCODE": "603027.SH", "TRADE_DATE": "2026-12-09"},
+                {**base, "SECUCODE": "603391.SH", "TOTAL_MARKET_CAP": float("inf")},
+                {**base, "SECUCODE": "600708.SH", "CLOSE_PRICE": True},
+                {**base, "SECUCODE": "002146.SZ"},
+                {**base, "SECUCODE": "002146.SZ", "TOTAL_MARKET_CAP": 4e9},
+                {**base, "SECUCODE": "600001.SH"},
+            ]}}
+            codes = ("000030", "002570", "603027", "603391", "600708", "002146")
+            self.assertEqual(mv.fetch_daily_market_caps(day, codes, -1), {
+                "000030": {"close": 3.71, "total_market_cap": 6380498234.95},
+            })
+            params = get.call_args.kwargs["params"]
+            self.assertIn("(TRADE_DATE='2026-12-10')", params["filter"])
+            self.assertIn('"002570.SZ"', params["filter"])
+            get.assert_called_once()
+
+    def test_daily_market_caps_uses_one_bounded_local_editable_route(self):
+        day = "2026-12-10"
+        path = f"/api/date/market-caps?date={day}&codes="
+        server = SimpleNamespace(db_path=":memory:")
+        codes = [f"{i:06d}" for i in range(1, 102)]
+        self.assertIsNone(app.read_api(SimpleNamespace(read_only=True), path + "000030"))
+        with patch.object(mv, "date_market_caps", return_value={"date": day, "quotes": {}}) as load:
+            for invalid in ("", "12345", "000030,60001x", ",".join(codes)):
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    app.read_api(server, path + invalid)
+            self.assertEqual(app.read_api(server, path + ",".join([*codes[:100], codes[0]])), {"date": day, "quotes": {}})
+            load.assert_called_once_with(day, set(codes[:100]), cache=None)
+
+    def test_daily_market_caps_retries_missing_and_reuses_verified_postclose_cache(self):
+        folder = Path(__file__).parent / "test-data" / ("daily-market-caps-" + uuid4().hex)
+        folder.mkdir(parents=True)
+        archive = folder / "archive.sqlite3"
+        day, code = "2026-12-10", "000030"
+        self.addCleanup(mv.fetch_daily_market_caps.cache_clear)
+        with patch.object(db, "now_iso", return_value=day + "T15:30:00+08:00"), \
+                patch.object(mv.time, "monotonic", return_value=60) as clock, \
+                patch.object(mv.requests, "get") as get:
+            get.return_value.json.side_effect = [
+                {"success": False},
+                {"success": True, "result": {"data": [{
+                    "SECUCODE": code + ".SZ", "TRADE_DATE": day, "CLOSE_PRICE": 3.71,
+                    "TOTAL_MARKET_CAP": 6380498234.95,
+                }]}},
+            ]
+            with self.assertRaises(ValueError):
+                mv.date_market_caps("2026-12-11", [code], cache=QueryCache(archive))
+            missing = {"date": day, "quotes": {}}
+            self.assertEqual(mv.date_market_caps(day, [code], cache=QueryCache(archive)), missing)
+            self.assertEqual(mv.date_market_caps(day, [code], cache=QueryCache(archive)), missing)
+            get.assert_called_once()
+            clock.return_value = 120
+            saved = {"date": day, "quotes": {code: {"close": 3.71, "total_market_cap": 6380498234.95}}}
+            self.assertEqual(mv.date_market_caps(day, [code], cache=QueryCache(archive)), saved)
+            get.reset_mock()
+            clock.return_value = 180
+            mv.fetch_daily_market_caps.cache_clear()
+            self.assertEqual(mv.date_market_caps(day, [code], cache=QueryCache(archive)), saved)
+            get.assert_not_called()
 
     def test_date_cards_read_total_cap_from_original_archived_pool_without_network(self):
         root = Path(__file__).parent / "test-data" / ("pool-cap-" + uuid4().hex)

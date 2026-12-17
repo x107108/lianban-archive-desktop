@@ -655,7 +655,8 @@ def migrate_tier_notes(conn, path):
                 conn.execute("DELETE FROM tier_notes WHERE date=? AND direction=? AND boards=?", (day, direction, boards))
 
 
-def save_tier_note(conn, direction, content, *, first_board_date=None, day=None, boards=None, archive_path=None):
+def save_tier_note(conn, direction, content, *, first_board_date=None, day=None, boards=None, archive_path=None,
+                   original=None):
     if direction not in ("up", "down"):
         raise ValueError("请选择涨停或跌停梯队")
     if not isinstance(content, str):
@@ -667,14 +668,23 @@ def save_tier_note(conn, direction, content, *, first_board_date=None, day=None,
         raise ValueError("梯队备注包含不支持的控制字符")
     if not content.strip():
         content = ""
-    if first_board_date is None:
-        if type(boards) is not int or not 0 <= boards <= 100:
-            raise ValueError("梯队板数应为 0 至 100 的整数")
-        existing = conn.execute("SELECT 1 FROM tier_notes WHERE date=? AND direction=? AND boards=?",
-                                (day, direction, boards)).fetchone()
-        if not existing:
-            first_board_date = legacy_first_board_date(conn, archive_path, day, direction, boards)
     with conn:
+        if original is not None and not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        if first_board_date is None:
+            if type(boards) is not int or not 0 <= boards <= 100:
+                raise ValueError("梯队板数应为 0 至 100 的整数")
+            current = conn.execute("SELECT content FROM tier_notes WHERE date=? AND direction=? AND boards=?",
+                                   (day, direction, boards)).fetchone()
+            # A legacy editor may keep typing after clearing its own row. Never
+            # redirect that edit into the separate first-board review.
+            if not current and original is None:
+                first_board_date = legacy_first_board_date(conn, archive_path, day, direction, boards)
+        elif original is not None:
+            current = conn.execute("SELECT content FROM first_board_notes WHERE first_board_date=? AND direction=?",
+                                   (first_board_date, direction)).fetchone()
+        if original is not None and (current[0] if current else "") != original:
+            raise NoteConflictError("备注已在其他窗口修改，请核对最新内容后再保存")
         if first_board_date is not None:
             if content:
                 conn.execute("INSERT INTO first_board_notes VALUES (?,?,?) ON CONFLICT(first_board_date,direction) "
@@ -780,7 +790,7 @@ def save_stock_note(conn, code, content, revision, *, entry_id=None, occurred_at
             conn.execute("INSERT INTO stock_note_options(entry_id,note_date) VALUES (?,?) "
                          "ON CONFLICT(entry_id) DO UPDATE SET note_date=excluded.note_date", (selected["id"] if selected else entry_id, note_date))
         conn.execute("UPDATE stock_notes SET content=? WHERE code=?", (latest_stock_note_content(conn, code), code))
-    return get_stock_note(conn, code)
+        return get_stock_note(conn, code)
 
 
 def change_stock_note_entry(conn, code, entry_id, revision, action):
@@ -803,7 +813,7 @@ def change_stock_note_entry(conn, code, entry_id, revision, action):
         conn.execute("INSERT INTO stock_note_options(entry_id,deleted_at) VALUES (?,?) "
                      "ON CONFLICT(entry_id) DO UPDATE SET deleted_at=excluded.deleted_at", (entry_id, now_iso() if action == "delete" else None))
         conn.execute("UPDATE stock_notes SET content=? WHERE code=?", (latest_stock_note_content(conn, code), code))
-    return get_stock_note(conn, code)
+        return get_stock_note(conn, code)
 
 
 def get_blacklist(conn):
@@ -1183,7 +1193,7 @@ def limit_down_view(conn, day, snapshot, *, exclude_st=False, exclude_gem=False,
         board_counts.append(group)
         groups.append(group)
     status = snapshot["status"]
-    records_available = status in ("ok", "provisional", "closed") and snapshot.get("records_available", True)
+    records_available = status in ("ok", "provisional", "closed", "partial") and snapshot.get("records_available", True)
     count = len(rows) if records_available else None
     return {"date": day, "data_status": status, "provisional": status == "provisional",
             "coverage_note": snapshot["note"], "source": snapshot["source"],

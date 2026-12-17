@@ -31,6 +31,7 @@ class LocalStorageTests(unittest.TestCase):
         self.patch(app.suspension.Refresher, "maybe_refresh_cycles")
         self.patch(app.live_update, "refresh")
         self.patch(app.live_pool, "refresh")
+        self.patch(app.intraday_backfill.Refresher, "run")
         self.patch(app.leader_refresh.Refresher, "run")
         self.patch(app.closing_speed, "collect")
         self.patch(app.seal_monitor.Refresher, "_run")
@@ -145,6 +146,10 @@ class LocalStorageTests(unittest.TestCase):
             self.assertEqual(self.server.seal_refresher.archive_path, active)
             self.assertEqual(self.server.archive_refresher.path, active)
             self.assertEqual(self.server.leader_refresher.path, active)
+            self.assertEqual(self.server.minute_live_refresher.path, active)
+            self.assertEqual(self.server.minute_backfill_refresher.path, active)
+            self.assertTrue(self.server.minute_live_refresher.live)
+            self.assertFalse(self.server.minute_backfill_refresher.live)
             self.assertEqual(intraday_timeline.cached_seal_times(active, "2026-11-27")["source"], "synthetic")
             self.assertEqual((self.target / "raw" / raw.name).read_text(encoding="utf-8"), "{}")
             self.assertEqual(self.request("/api/stock-note?code=000001")[1]["content"], "原备注")
@@ -155,6 +160,31 @@ class LocalStorageTests(unittest.TestCase):
             status, result = self.request("/api/blacklist", {"code": "600001", "action": "add"})
             self.assertEqual((status, result["total"]), (200, 2))
             self.assertEqual(db.get_blacklist(conn)["total"], 1)
+
+    def test_stale_note_editor_cannot_write_to_another_archive_with_matching_entry_and_revision(self):
+        self.target.mkdir()
+        for path, content in ((self.source, "原目录备注"), (self.target / self.source.name, "新目录备注")):
+            with closing(db.connect(path)) as conn:
+                db.save_day(conn, "2026-12-11", [{"code": "000001", "name": "测试甲", "boards": 1},
+                                                 {"code": "600001", "name": "测试乙", "boards": 1}], "synthetic")
+                db.save_stock_note(conn, "000001", content, 0)
+        old = {"X-Archive-Id": self.request("/api/meta")[1]["storage_id"]}
+        route = "/api/stock-note"
+        original = self.request(route + "?code=000001")[1]
+        payload = {"code": "000001", "entry_id": original["latest_entry_id"],
+                   "revision": original["revision"], "content": "旧窗口输入"}
+        self.assertEqual(self.switch(self.target)["status"], "saved")
+        current = self.request(route + "?code=000001")[1]
+        self.assertEqual((current["latest_entry_id"], current["revision"]), (payload["entry_id"], payload["revision"]))
+        for headers in (old, {}):
+            status, rejected = self.request(route, payload, **headers)
+            self.assertEqual(status, 409)
+            self.assertTrue(rejected["storage_changed"])
+        self.assertEqual(self.request(route + "?code=000001")[1]["content"], "新目录备注")
+        with closing(db.connect(self.source)) as conn:
+            self.assertEqual(db.get_stock_note(conn, "000001")["content"], "原目录备注")
+        fresh = {"X-Archive-Id": self.request("/api/meta")[1]["storage_id"]}
+        self.assertEqual(self.request(route, {**payload, "content": "新窗口输入"}, **fresh)[0], 200)
 
     def test_copied_preferences_follow_the_archive_and_each_folder_keeps_its_changes(self):
         route = "/api/settings/preferences"

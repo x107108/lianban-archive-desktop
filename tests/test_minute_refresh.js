@@ -10,7 +10,8 @@ function $(id) {
 const day = "2026-10-27", previous = "2026-10-26";
 let clock = 100000, active = 0, maxActive = 0, responder;
 const detail = code => ({date: day, stock: {code}, points: [{time: "09:30", price: 11}], fetched_at: `${day}T10:00:00+08:00`});
-const context = vm.createContext({$, Date: {now: () => clock}, URLSearchParams,
+class Clock extends Date { constructor(...args) { super(...(args.length ? args : [`${day}T10:00:00+08:00`])); } static now() { return clock; } }
+const context = vm.createContext({$, Date: Clock, URLSearchParams,
   document: {activeElement: null}, state: {tab: "intraday", intradayDate: day, intradayGeneration: 1,
     minuteCompareCodes: ["600001", "600002", "600003", "600004", "600005"], minuteComparisons: new Map(), minuteCursorSlot: 35,
     meta: {live: {enabled: true, today: day}, capabilities: {edit_tags: true}}},
@@ -22,6 +23,15 @@ const context = vm.createContext({$, Date: {now: () => clock}, URLSearchParams,
 function load(from, to) {vm.runInContext(source.slice(source.indexOf(from), source.indexOf(to)), context);}
 load("async function requestMinuteData", "function recordMinuteData");
 load("async function refreshVisibleMinuteData", "function minuteDisplayPoint");
+load("function minuteDisplayPoint", "function openMinuteMatchPair");
+const intervalDetail = {minute_grid: "tdx_interval_end",
+  auction: {points: [{time: "09:25", price: 11, volume: 200, amount: 2200}]}};
+const firstInterval = {time: "09:31", open_price: 11, price: 11.01, volume: 600, amount: 6604};
+assert.equal(context.minuteDisplayPoint(intervalDetail, firstInterval).volume, 400);
+assert.equal(context.minuteDisplayPoint(intervalDetail, firstInterval).amount, 4404);
+const differentOpen = {...firstInterval, open_price: 11.01};
+assert.equal(context.minuteDisplayPoint(intervalDetail, differentOpen), differentOpen,
+  "keep the actual interval when its opening price cannot verify the auction subtraction");
 function normalResponder(url, channel, options) {
   if (channel === "minute-live-overview") return {date: day, rows: [], dates: [previous, day]};
   if (url === "/api/intraday/collect") return detail(JSON.parse(options.body).code);
@@ -65,23 +75,28 @@ function normalResponder(url, channel, options) {
   // Metadata advances the daily query, while stock history remains based on closes.
   const base = {latest_date: previous, dates: [previous], available_start: previous, available_end: previous, coverage: {records: 1}, archive_updated_at: "close"};
   let nextMeta, dateLoads = [], stockLoads = 0;
+  const replacedDates = [];
   const highlightUpdates = [];
   Object.assign(context, {renderMeta(meta) {meta.query_dates = [...new Set([...meta.dates, ...(meta.live?.dates || [])])].sort();},
+    updateURL({replace}) { if (replace) replacedDates.push($("trade-date").value); },
     loadSiteLinks() {}, updateDateNavigation() {}, renderDateStatus() {}, loadDate: options => dateLoads.push(options), loadStock: () => stockLoads++,
     updateStockCardHighlights: (view, date) => { assert.equal(view, $("date-view")); highlightUpdates.push(date); },
     loadIntraday() {}, loadBlacklist() {}, clearTimeout() {}, setTimeout() {}});
   load("async function refreshMeta", "function updateDateNavigation");
+  load("function dateMarketCapRows", "function applyDateMarketCaps");
   context.state.tab = "date"; context.state.meta = {...base, query_dates: [previous]}; $("trade-date").value = previous;
   nextMeta = {...base, live: {enabled: true, today: day, date: day, dates: [day], fetched_at: "10:00"}};
   responder = () => nextMeta;
   await context.refreshMeta();
   assert.equal($("trade-date").value, day);
+  assert.deepEqual(replacedDates, [day], "reloading after rollover must keep the new session");
   assert.equal(dateLoads.length, 1); assert.equal(dateLoads[0].quiet, true);
   $("trade-date").value = "2026-10-23";
   context.state.dateData = {date: "2026-10-23"};
   nextMeta = {...nextMeta, live: {...nextMeta.live, fetched_at: "10:01"}};
   await context.refreshMeta();
   assert.equal($("trade-date").value, "2026-10-23");
+  assert.deepEqual(replacedDates, [day], "keep the selected historical date in the URL");
   assert.equal(dateLoads.length, 1, "a live tick does not rerender a historical query");
   assert.deepEqual(highlightUpdates, ["2026-10-23"], "a live tick updates the open historical cards in place");
   context.state.tab = "stock";
@@ -148,6 +163,37 @@ function normalResponder(url, channel, options) {
     await context.refreshMeta();
     assert.equal(dateLoads.length, count + 1, "the extra reads stop once rankings are complete");
   }
+
+  const tail = {code: "600001", close: 11};
+  context.state.dateData.daily_leaders = {tail: {rows: [tail]}};
+  context.state.dateLastReadAt = clock;
+  const lastDateLoad = dateLoads.length;
+  clock += 299999;
+  await context.refreshMeta();
+  assert.equal(dateLoads.length, lastDateLoad);
+  clock++;
+  await context.refreshMeta();
+  assert.equal(dateLoads.length, lastDateLoad + 1, "an open date rereads market values filled in the background");
+  tail.total_market_cap = 1.2e9;
+  clock += 300000;
+  await context.refreshMeta();
+  assert.equal(dateLoads.length, lastDateLoad + 1, "stop refreshing when the market value is present");
+
+  load("function getDateQuery()", "async function loadDate(");
+  const recovered = [];
+  const beforeRecovery = nextMeta;
+  nextMeta = {...beforeRecovery, capabilities: {...beforeRecovery.capabilities, limit_down: true}};
+  context.loadDateDown = (query, refresh) => recovered.push([query, refresh]);
+  context.state.dateFailureQuery = String(context.getDateQuery());
+  await context.refreshMeta();
+  assert.equal(dateLoads.length, lastDateLoad + 2, "recover a failed daily list even if the archive revision is unchanged");
+  assert.deepEqual(recovered, [[context.state.dateFailureQuery, true]], "recover the failed limit-down read with the date");
+  nextMeta = beforeRecovery;
+  $("trade-date").value = day;
+  await context.refreshMeta();
+  assert.equal(dateLoads.length, lastDateLoad + 2, "a failed query must not retry on another date");
+  context.state.dateFailureQuery = null;
+  $("trade-date").value = previous;
 
   context.Date = Date;
   context.dateLabel = value => value;

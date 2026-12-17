@@ -13,7 +13,7 @@ context.PersonalPreferences.initialize(false);
 vm.runInContext(source.slice(source.indexOf("function escapeHTML"),source.indexOf("function debounce")),context);
 vm.runInContext(source.slice(source.indexOf("function hideShareholderTooltip"),source.indexOf("function hideStockNoteTooltip")),context);
 vm.runInContext(source.slice(source.indexOf("function shareholderHasAlert"),source.indexOf("function renderStockCard")),context);
-vm.runInContext(source.slice(source.indexOf("function stockCardTagsHTML"),source.indexOf("function codeDigits")),context);
+vm.runInContext(source.slice(source.indexOf("function regionLabels"),source.indexOf("function codeDigits")),context);
 const data={code:"000001",name:"本股<&名称",total:1,profiles:[{scope:"total",report_date:"2026-09-30",fetched_at:"2026-10-29T08:00:00+08:00"},{scope:"float",report_date:"2026-06-30",fetched_at:"2026-10-29T08:00:00+08:00"}],
   own_holders:{total:[
     {name:"本股机构<&",type:"其他",report_date:"2026-09-30",holding_ratio:46.74,holding_shares:180000000},

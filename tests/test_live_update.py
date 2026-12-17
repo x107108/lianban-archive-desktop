@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import database as db
+import live_pool
 import live_update
 import provider
 import registration
@@ -36,11 +37,17 @@ class LiveUpdateTests(unittest.TestCase):
         return provider.DayResult(day, [] if empty else [{**self.row, "date": day, "boards": boards}],
                                   "empty" if empty else "ok", "synthetic", "synthetic.json")
 
-    def run_refresh(self, calendar, responses, now="2026-10-15T16:00:00+08:00"):
+    def run_refresh(self, calendar, responses, now="2026-10-15T16:00:00+08:00", *, calendar_error=None):
+        def fetch_result(day, **kwargs):
+            result = responses[day]
+            if isinstance(result, provider.ProviderError):
+                raise result
+            return result
+
         with patch.object(live_update.db, "connect", return_value=self.conn), \
              patch.object(live_update, "closing", side_effect=nullcontext), \
-             patch.object(provider, "trading_dates", return_value=(calendar, "calendar.json")) as dates, \
-             patch.object(provider, "fetch_day", side_effect=lambda day, **kwargs: responses[day]) as fetch:
+             patch.object(provider, "trading_dates", return_value=(calendar, "calendar.json"), side_effect=calendar_error) as dates, \
+             patch.object(provider, "fetch_day", side_effect=fetch_result) as fetch:
             live_update.refresh(":memory:", now=datetime.fromisoformat(now), stop=self.stop)
         return dates, fetch
 
@@ -94,6 +101,59 @@ class LiveUpdateTests(unittest.TestCase):
         self.assertEqual(meta["missing_dates"], ["2026-10-15"])
         self.assertEqual(db.date_view(self.conn, "2026-10-15")["data_status"], "empty")
         self.assertEqual(meta["coverage"]["status"], "partial")
+
+    def test_pending_session_retries_until_a_confirmed_snapshot_arrives(self):
+        day = "2026-10-15"
+        calendar = ["2026-10-13", day]
+        db.set_settings(self.conn, auto_update_day_checks={"2026-10-13": "2026-10-15T15:25:00+08:00"})
+        for minute, update_status, day_status, result in (
+            (30, "waiting", "empty", self.result(day, empty=True)),
+            (35, "error", "failed", provider.ProviderError("pool unavailable")),
+            (40, "current", "ok", self.result(day)),
+        ):
+            with self.subTest(minute=minute):
+                _, fetch = self.run_refresh(calendar, {day: result}, now=f"2026-10-15T15:{minute}:00+08:00")
+                self.assertEqual([call.args[0] for call in fetch.call_args_list], [day])
+                meta = db.meta(self.conn)
+                self.assertEqual(meta["auto_update_status"], update_status)
+                self.assertEqual(meta["auto_update_pending"], [] if day_status == "ok" else [day])
+                self.assertEqual(db.date_view(self.conn, day)["data_status"], day_status)
+
+    def test_calendar_outage_retries_confirmed_gaps_without_guessing_new_sessions(self):
+        confirmed, gap, target = "2026-10-13", "2026-10-14", "2026-10-15"
+        db.set_settings(self.conn, calendar_dates=[confirmed, gap], calendar_raw_path="cached_calendar.json",
+                        auto_update_day_checks={confirmed: "2026-10-15T15:55:00+08:00"})
+        _, fetch = self.run_refresh([], {gap: self.result(gap)}, calendar_error=provider.ProviderError("calendar offline"))
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], [gap])
+        meta = db.meta(self.conn)
+        self.assertEqual(meta["latest_date"], gap)
+        self.assertEqual(meta["range_end"], gap)
+        self.assertEqual(meta["calendar_dates"], [confirmed, gap])
+        self.assertEqual(meta["calendar_raw_path"], "cached_calendar.json")
+        self.assertEqual(meta["auto_update_expected"], gap)
+        self.assertEqual(meta["auto_update_pending"], [])
+        self.assertEqual(meta["auto_update_status"], "error")
+        self.assertIn("calendar offline", meta["auto_update_error"])
+        self.assertEqual(db.date_view(self.conn, target)["data_status"], "missing")
+
+        _, fetch = self.run_refresh([confirmed, gap, target], {target: self.result(target)}, now="2026-10-15T16:05:00+08:00")
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], [target])
+        self.assertEqual(db.meta(self.conn)["latest_date"], target)
+        self.assertEqual(db.meta(self.conn)["auto_update_status"], "current")
+
+    def test_calendar_outage_uses_live_session_date_but_fetches_a_separate_close(self):
+        day = "2026-10-15"
+        live_pool.save_snapshot(self.conn, self.result(day), now=datetime.fromisoformat(day + "T10:00:00+08:00"))
+        db.set_settings(self.conn, auto_update_day_checks={"2026-10-13": day + "T15:26:00+08:00"})
+        _, fetch = self.run_refresh([], {}, now=day + "T15:29:00+08:00",
+                                    calendar_error=provider.ProviderError("calendar offline"))
+        fetch.assert_not_called()
+        self.assertNotIn(day, db.get_settings(self.conn)["calendar_dates"])
+        _, fetch = self.run_refresh([], {day: self.result(day, boards=2)}, now=day + "T15:30:00+08:00",
+                                    calendar_error=provider.ProviderError("calendar offline"))
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], [day])
+        self.assertEqual(db.meta(self.conn)["latest_date"], day)
+        self.assertEqual(db.date_view(self.conn, day)["rows"][0]["boards"], 2)
 
     def test_before_close_does_not_fetch_today_even_when_calendar_contains_it(self):
         _, fetch = self.run_refresh(["2026-10-13", "2026-10-14"],

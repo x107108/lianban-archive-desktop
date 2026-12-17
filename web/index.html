@@ -7,16 +7,16 @@
   <meta name="description" content="按交易日期查看 A 股涨跌停和板数，按股票检索连板档案。">
   <title>连板档案 · A 股复盘</title>
   <link rel="preload" href="/fonts/NotoSansSC-VF.woff2?v=20261017-1" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/styles.css?v=20261208-release">
-  <link rel="stylesheet" href="/boardui-home.css?v=20261208-release">
+  <link rel="stylesheet" href="/styles.css?v=20261217">
+  <link rel="stylesheet" href="/boardui-home.css?v=20261217">
   <link rel="stylesheet" href="/intraday-compare.css?v=20261201-25">
   <link rel="stylesheet" href="/abnormal.css?v=20261208-release">
   <link rel="stylesheet" href="/trading-calendar.css?v=20261201-34">
   <script src="/ui-theme.js?v=20261208-release" defer></script>
   <script src="/trading-calendar.js?v=20261201-33" defer></script>
-  <script src="/personal-preferences.js?v=20261208-release" defer></script>
+  <script src="/personal-preferences.js?v=20261217" defer></script>
   <script src="/abnormal.js?v=20261208-release" defer></script>
-  <script src="/app.js?v=20261211-leader-recovery" defer></script>
+  <script src="/app.js?v=20261217" defer></script>
   <script src="/intraday-compare.js?v=20261208-release" defer></script>
 </head>
 <body class="boardui-preview">
@@ -60,6 +60,11 @@
 
     <section class="free-notice" id="free-notice" aria-labelledby="free-notice-title"><h2 id="free-notice-title">本人自用网站 · 免责声明</h2><p>本站仅提供数据查询、历史复盘与学习交流工具，所有数据、统计及相关内容仅供参考，不构成任何投资建议或收益承诺。数据可能存在延迟、遗漏或错误，请以官方披露及实际行情为准。历史表现不代表未来收益，投资有风险，请独立判断并自行承担相关风险。</p></section>
     <div class="error-banner page-start" id="error-banner" role="alert" hidden><div><strong>查询暂时未完成</strong><p id="error-message"></p></div><button class="button secondary small" id="retry-button">重新加载</button></div>
+    <div class="coverage-banner page-start" id="preference-status" role="status" hidden>
+      <span class="status-dot" aria-hidden="true"></span>
+      <span id="preference-message" class="text-body-2-regular"></span>
+      <button class="button secondary small" id="retry-preferences" type="button">重试同步</button>
+    </div>
 
     <div id="stock-sticky" class="stock-sticky page-start">
     <section class="panel unified-query" id="search-workspace" aria-label="日期与股票检索">
@@ -78,6 +83,7 @@
 
     <section id="date-view" aria-label="当日涨跌停记录">
       <div class="section-top date-overview-heading"><div><div class="date-status-heading"><h2>交易日概览</h2><span id="date-provisional" hidden>盘中暂定</span></div><p class="section-subtitle" id="date-subtitle">选择交易日，查看涨跌停股票明细。</p></div><div class="date-overview-filters" role="group" aria-label="交易日股票筛选"><label class="hide-st-control"><input type="checkbox" id="exclude-st">隐藏ST</label><label class="hide-st-control"><input type="checkbox" id="exclude-gem">隐藏创业板</label><label class="hide-st-control"><input type="checkbox" id="exclude-star" checked>屏蔽科创板</label><label class="hide-st-control"><input type="checkbox" id="exclude-bse" checked>屏蔽北交所</label></div></div>
+      <div class="panel" id="date-waiting" role="status" hidden></div>
       <div class="date-highlights" id="date-highlights">
       <div class="stats-grid" id="date-stats" aria-label="当日统计">
         <article class="stat-card"><span>涨停家数</span><strong data-stat="total">—</strong><small>当前筛选结果</small></article>
@@ -113,11 +119,22 @@
 
       <div class="panel results-panel" id="date-results-panel">
         <div class="results-heading">
-          <div class="date-detail-tabs" id="date-detail-tabs" role="tablist" aria-label="涨跌停明细">
-            <button type="button" id="date-detail-up" data-date-detail="up" role="tab" aria-selected="true" aria-label="涨停明细" aria-describedby="date-result-count-up" aria-controls="date-detail-panel" tabindex="0">涨停明细<span class="result-count" id="date-result-count-up">—</span></button>
-            <button type="button" id="date-detail-down" data-date-detail="down" role="tab" aria-selected="false" aria-label="跌停明细" aria-describedby="date-result-count-down" aria-controls="date-detail-panel" tabindex="-1">跌停明细<span class="result-count" id="date-result-count-down">—</span></button>
+          <div class="date-detail-tabs" id="date-detail-tabs" role="tablist" aria-label="交易日明细">
+            <button type="button" id="date-detail-up" data-date-detail="up" role="tab" aria-selected="true" aria-label="涨停" aria-describedby="date-result-count-up" aria-controls="date-detail-panel" tabindex="0">涨停<span class="result-count" id="date-result-count-up">—</span></button>
+            <button type="button" id="date-detail-broken" data-date-detail="broken" role="tab" aria-selected="false" aria-label="炸板" aria-describedby="date-result-count-broken" aria-controls="date-detail-panel" tabindex="-1" hidden>炸板<span class="result-count" id="date-result-count-broken">—</span></button>
+            <button type="button" id="date-detail-down" data-date-detail="down" role="tab" aria-selected="false" aria-label="跌停" aria-describedby="date-result-count-down" aria-controls="date-detail-panel" tabindex="-1">跌停<span class="result-count" id="date-result-count-down">—</span></button>
           </div>
-          <div class="grouping-switch" role="group" aria-label="切换布局"><button type="button" data-grouping="industry" aria-pressed="true">按行业</button><button type="button" data-grouping="region" aria-pressed="false">按地区</button><button type="button" data-grouping="pinyin" aria-pressed="false" title="按 4、3、2、1 个连续首字母匹配，股票可在多个匹配组内展示">按拼音</button><button type="button" data-grouping="code" aria-pressed="false" title="比较代码后四位。同位置只差一位时，以 X 标出不同的位置并单独成组。共同的 4 位或 3 位数字也可成组，重复数字按出现次数计。">按代码</button></div>
+          <div class="date-result-switches">
+            <div class="grouping-switch" id="date-grouping-switch" role="group" aria-label="分组方式"><button type="button" data-grouping="industry" aria-pressed="true">按行业</button><button type="button" data-grouping="region" aria-pressed="false">按地区</button><button type="button" data-grouping="pinyin" aria-pressed="false" title="按 4、3、2、1 个连续首字母匹配，股票可在多个匹配组内展示">按拼音</button><button type="button" data-grouping="code" aria-pressed="false" title="代码后四位或后三位只差一位时，以 X 标出不同的位置，例如 877 和 777 归入 X77。后四位中有 4 个或 3 个共同数字也可成组，重复数字按出现次数计。悬停可看完整代码。">按代码</button></div>
+            <div class="grouping-switch" id="industry-layout-switch" role="group" aria-label="股票展示方向">
+              <button type="button" data-industry-layout="vertical" aria-pressed="true" aria-controls="date-table-area">竖向</button>
+              <button type="button" data-industry-layout="horizontal" aria-pressed="false" aria-controls="date-table-area">横向</button>
+            </div>
+            <div class="grouping-switch" id="date-detail-mode-switch" role="group" aria-label="明细展示模式">
+              <button type="button" data-date-detail-mode="detailed" aria-pressed="true" aria-controls="date-table-area">详细</button>
+              <button type="button" data-date-detail-mode="compact" aria-pressed="false" aria-controls="date-table-area">简约</button>
+            </div>
+          </div>
         </div>
         <div id="date-detail-panel" role="tabpanel" aria-labelledby="date-detail-up" tabindex="0">
           <div id="date-table-area" class="table-area" aria-live="polite" aria-busy="true"></div>
@@ -170,7 +187,7 @@
     </section>
 
     <section id="settings-view" aria-label="设置" hidden>
-      <section class="panel storage-panel" aria-labelledby="folder-settings-title">
+      <section class="panel storage-panel" id="folder-settings-panel" aria-labelledby="folder-settings-title">
         <h2 class="storage-heading" id="folder-settings-title">文件夹设置</h2>
         <section class="folder-setting" id="storage-panel" aria-labelledby="storage-title">
           <div class="folder-setting-description">
@@ -194,6 +211,19 @@
               <span class="storage-directory-content"><span class="storage-directory-details"><span class="storage-directory-caption">当前文件夹</span><bdi id="ebk-path"></bdi></span><span class="storage-directory-action">选择文件夹</span></span>
             </button>
             <p id="ebk-status" class="storage-status" role="status"></p>
+          </div>
+        </section>
+      </section>
+      <section class="panel storage-panel" id="search-settings-panel" aria-labelledby="search-settings-title" hidden>
+        <h2 class="storage-heading" id="search-settings-title">检索设置</h2>
+        <section class="folder-setting" aria-labelledby="search-default-sort-title">
+          <div class="folder-setting-description">
+            <h3 id="search-default-sort-title">板块内股票默认排序</h3>
+            <p>适用于按行业查看的涨跌停明细。</p>
+          </div>
+          <div class="grouping-switch" id="search-default-sort" role="group" aria-labelledby="search-default-sort-title">
+            <button type="button" data-search-default-sort="time" aria-pressed="true">按时间排序</button>
+            <button type="button" data-search-default-sort="subgroup" aria-pressed="false">按细分排序</button>
           </div>
         </section>
       </section>
@@ -278,9 +308,12 @@
     <section id="seven-view" class="panel seven-view page-start" aria-labelledby="seven-title" hidden>
       <header class="seven-heading">
         <div><h2 id="seven-title">七板周期</h2><p id="seven-summary" role="status"></p></div>
-        <div id="seven-years" class="seven-years" hidden>
-          <h3>各年七板封住</h3>
-          <dl id="seven-years-list" title="按七板日期归年，同一股票同一年只计一次，随筛选更新"></dl>
+        <div class="seven-locator">
+          <label id="seven-search-label" for="seven-search">定位股票</label>
+          <div class="stock-picker" id="seven-stock-picker">
+            <input type="search" id="seven-search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="seven-suggestions" autocomplete="off" placeholder="名称、代码或首字母" disabled>
+            <ul class="suggestions" id="seven-suggestions" role="listbox" aria-label="匹配的七板周期" hidden></ul>
+          </div>
         </div>
         <div class="seven-filters" role="group" aria-label="七板周期筛选">
           <label class="hide-st-control"><input id="seven-exclude-st" type="checkbox" checked>屏蔽 ST</label>
@@ -288,23 +321,34 @@
           <label class="hide-st-control"><input id="seven-exclude-bse" type="checkbox" checked>屏蔽北交所</label>
         </div>
       </header>
-      <section id="seven-types" class="seven-types" aria-labelledby="seven-types-title" hidden>
-        <div class="seven-types-heading">
-          <h3 id="seven-types-title">首板至七板的板型占比</h3>
-          <p id="seven-types-sample"></p>
+      <div id="seven-year-tabs" class="intraday-tabs" role="tablist" aria-label="首板年份及七板封住家数"
+        title="七板封住家数按首板年份统计，同一股票每年只计一次"></div>
+      <div id="seven-year-panel" role="tabpanel">
+        <div class="seven-display-controls">
+          <div id="seven-display-tabs" class="intraday-tabs" role="tablist" aria-label="七板周期展示方式">
+            <button type="button" id="seven-detailed-tab" role="tab" aria-selected="true" aria-controls="seven-scroll">详细</button>
+            <button type="button" id="seven-compact-tab" role="tab" aria-selected="false" aria-controls="seven-scroll" tabindex="-1">简略</button>
+          </div>
+          <button type="button" id="seven-types-disclosure" class="button secondary small" aria-expanded="false" aria-controls="seven-types" disabled>展开板型占比</button>
         </div>
-        <div class="seven-types-table" role="region" aria-label="首板至七板类型占比" tabindex="0">
-          <table aria-labelledby="seven-types-title">
-            <thead><tr><th scope="col">板型</th><th scope="col">首板</th><th scope="col">2 板</th><th scope="col">3 板</th><th scope="col">4 板</th><th scope="col">5 板</th><th scope="col">6 板</th><th scope="col">7 板</th></tr></thead>
-            <tbody id="seven-types-body"></tbody>
-            <tbody id="seven-types-extra" hidden></tbody>
-          </table>
+        <section id="seven-types" class="seven-types" aria-labelledby="seven-types-title" hidden>
+          <div class="seven-types-heading">
+            <h3 id="seven-types-title">首板至七板的板型占比</h3>
+            <p id="seven-types-sample"></p>
+          </div>
+          <div class="seven-types-table" role="region" aria-label="首板至七板类型占比" tabindex="0">
+            <table aria-labelledby="seven-types-title">
+              <thead><tr><th scope="col">板型</th><th scope="col">首板</th><th scope="col">2 板</th><th scope="col">3 板</th><th scope="col">4 板</th><th scope="col">5 板</th><th scope="col">6 板</th><th scope="col">7 板</th></tr></thead>
+              <tbody id="seven-types-body"></tbody>
+              <tbody id="seven-types-extra" hidden></tbody>
+            </table>
+          </div>
+          <button type="button" id="seven-types-toggle" class="text-button" aria-expanded="false" aria-controls="seven-types-extra">展开收盘破板和待核实</button>
+        </section>
+        <div id="seven-scrollbar" class="seven-scrollbar" role="region" aria-label="横向滚动七板周期" tabindex="0" hidden><div></div></div>
+        <div id="seven-scroll" class="seven-scroll" role="tabpanel" aria-labelledby="seven-detailed-tab" tabindex="0">
+          <div id="seven-runs" aria-busy="false"></div>
         </div>
-        <button type="button" id="seven-types-toggle" class="text-button" aria-expanded="false" aria-controls="seven-types-extra">展开收盘破板和待核实</button>
-      </section>
-      <div id="seven-scrollbar" class="seven-scrollbar" role="region" aria-label="横向滚动分时图" tabindex="0" hidden><div></div></div>
-      <div id="seven-scroll" class="seven-scroll" role="region" aria-label="七板周期分时图" tabindex="0">
-        <div id="seven-runs" aria-busy="false"></div>
       </div>
     </section>
 

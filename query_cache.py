@@ -1,7 +1,9 @@
 """Rebuildable on-disk cache for the local HTTP service."""
+from concurrent.futures import Future
 from contextlib import closing
 from pathlib import Path
 import sqlite3
+from threading import Lock
 import zlib
 
 
@@ -12,10 +14,32 @@ class QueryCache:
     def __init__(self, archive):
         archive = Path(archive).resolve()
         self.path = archive.with_name(archive.name + ".queries.sqlite3")
+        self._inflight = {}
+        self._lock = Lock()
         with closing(sqlite3.connect(self.path)) as conn:
             conn.execute("CREATE TABLE IF NOT EXISTS results (id INTEGER PRIMARY KEY, key TEXT UNIQUE, "
                          "revision TEXT NOT NULL, body BLOB NOT NULL, retained INTEGER NOT NULL)")
             conn.commit()
+
+    def share_inflight(self, key, revision, compute):
+        """Only identical requests wait for each other, never while holding the lock."""
+        token = (key, revision)
+        with self._lock:
+            pending = self._inflight.get(token)
+            if pending is None:
+                self._inflight[token] = future = Future()
+        if pending is not None:
+            return pending.result()
+        try:
+            result = compute()
+            future.set_result(result)
+            return result
+        except BaseException as exc:
+            future.set_exception(exc)
+            raise
+        finally:
+            with self._lock:
+                del self._inflight[token]
 
     def get(self, key, revision):
         try:

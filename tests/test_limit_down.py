@@ -26,8 +26,18 @@ def market_payload(count, when=NOW):
     return {"code": 20000, "data": [{"limit_down_count": count, "timestamp": int(when.replace(second=0).timestamp())}]}
 
 
+def ths_payload(day=DAY, **overrides):
+    stamp = str(history_row(day)["first_limit_down"])
+    data = {"date": day.replace("-", ""), "page": {"total": 1, "page": 1},
+            "limit_up_count": {"today": {"num": 4}}, "limit_down_count": {"today": {"num": 1}},
+            "info": [{"code": "603391", "name": "力聚热能", "change_tag": "LIMIT_DOWN", "latest": 36,
+                      "change_rate": -10, "first_limit_down_time": stamp, "last_limit_down_time": stamp}]}
+    return {"status_code": 0, "data": {**data, **overrides}}
+
+
 class LimitDownTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(limit_down, "_xgb_retry_at", 0))
         limit_down._live.cache_clear()
         self.addCleanup(limit_down._live.cache_clear)
 
@@ -58,6 +68,78 @@ class LimitDownTests(unittest.TestCase):
             with self.subTest(status=status, payload=payload), patch.object(limit_down, "_read", return_value=payload):
                 result = limit_down.snapshot(":memory:", DAY, now=NOW)
                 self.assertEqual((result["status"], result["records"]), (status, []))
+
+    def test_timeout_switches_immediately_skips_disconnected_host_and_recovers_primary(self):
+        with TemporaryDirectory() as folder, patch.object(limit_down, "_read", side_effect=[
+            requests.Timeout(), ths_payload(), ths_payload("2026-11-27"), {"code": 20000, "data": [history_row()]},
+        ]) as fetch, patch.object(limit_down, "monotonic", return_value=100) as clock:
+            archive = Path(folder) / "archive.sqlite3"
+            fallback = limit_down.snapshot(archive, DAY, now=NOW)
+            self.assertEqual((fallback["status"], fallback["source"]), ("partial", limit_down.THS_SOURCE))
+            row, = fallback["records"]
+            self.assertEqual((row["date"], row["close"], row["first_time"], row["boards"]), (DAY, 36, "09:25:00", None))
+            self.assertEqual(limit_down.snapshot(archive, DAY, now=NOW), fallback)
+            self.assertEqual(limit_down.snapshot(archive, "2026-11-27", now=NOW)["source"], limit_down.THS_SOURCE)
+            self.assertEqual([call.args[0] for call in fetch.call_args_list], [provider.POOL_URL, limit_down.THS_URL, limit_down.THS_URL])
+            clock.return_value = 161
+            primary = limit_down.snapshot(archive, DAY, now=NOW)
+            self.assertEqual((primary["status"], primary["records"][0]["boards"]), ("ok", 2))
+            self.assertEqual(limit_down.snapshot(archive, DAY, now=NOW, cache_only=True), primary)
+            self.assertEqual(fetch.call_count, 4)
+
+    def test_backup_rejects_wrong_dates_and_truncated_or_unproven_empty_pools(self):
+        for payload in (ths_payload("2026-11-27"), ths_payload(info=[]),
+                        ths_payload(page={"total": 0, "page": 0}, info=[], limit_up_count={"today": {"num": 0}},
+                                    limit_down_count={"today": {"num": 0}})):
+            with self.subTest(payload=payload), patch.object(limit_down, "_xgb_retry_at", 0), patch.object(
+                limit_down, "_read", side_effect=[requests.ConnectionError(), payload],
+            ) as fetch:
+                result = limit_down.snapshot(":memory:", DAY, now=NOW)
+                self.assertEqual((result["status"], result["records"]), ("failed", []))
+                self.assertEqual(fetch.call_count, 2)
+
+    def test_backup_checks_each_pages_date_and_declared_total(self):
+        template = ths_payload()["data"]["info"][0]
+        counts = {"today": {"num": 201}}
+        first = ths_payload(page={"total": 201, "page": 1}, limit_down_count=counts,
+                            info=[{**template, "code": f"{i:06d}"} for i in range(1, 201)])
+        second = ths_payload(page={"total": 201, "page": 2}, limit_down_count=counts,
+                             info=[{**template, "code": "000201"}])
+        with patch.object(limit_down, "_read", side_effect=[first, second]) as fetch:
+            self.assertEqual(len(limit_down._backup(DAY, NOW.isoformat())["records"]), 201)
+        self.assertEqual([call.args[1]["page"] for call in fetch.call_args_list], [1, 2])
+        second["data"]["date"] = "20261127"
+        with patch.object(limit_down, "_read", side_effect=[first, second]):
+            with self.assertRaises(provider.ProviderError):
+                limit_down._backup(DAY, NOW.isoformat())
+
+    def test_dated_backup_can_confirm_zero_when_the_trading_day_has_limit_ups(self):
+        with patch.object(limit_down, "_read", return_value=ths_payload(
+            page={"total": 0, "page": 0}, info=[], limit_down_count={"today": {"num": 0}},
+        )):
+            result = limit_down._backup(DAY, NOW.isoformat())
+        self.assertEqual((result["status"], result["records"]), ("partial", []))
+
+    def test_intraday_connection_failure_switches_directly_to_ths(self):
+        day = NOW.date().isoformat()
+        with patch.object(limit_down, "_read", side_effect=[requests.ConnectionError(), ths_payload(day)]) as fetch:
+            result = limit_down.snapshot(":memory:", day, now=NOW)
+        self.assertEqual((result["status"], result["source"]), ("provisional", limit_down.THS_SOURCE))
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], [limit_down.MARKET_URL, limit_down.THS_URL])
+
+    def test_intraday_pool_disconnect_also_switches_to_ths(self):
+        day = NOW.date().isoformat()
+        detail = {"rc": 0, "data": {"tc": 1, "qdate": 20261130, "pool": [
+            {"c": "603391", "n": "力聚热能", "p": 36000, "zdp": -10, "days": 2, "lbt": 92500},
+        ]}}
+        with patch.object(limit_down, "_read", side_effect=[
+            market_payload(4), detail, requests.Timeout(), ths_payload(day),
+        ]) as fetch:
+            result = limit_down.snapshot(":memory:", day, now=NOW)
+        self.assertEqual(result["source"], limit_down.THS_SOURCE)
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], [
+            limit_down.MARKET_URL, limit_down.LIVE_URL, provider.POOL_URL, limit_down.THS_URL,
+        ])
 
     def test_intraday_requires_matching_trade_date_and_declared_total(self):
         day = "2026-11-30"
@@ -140,7 +222,7 @@ class LimitDownTests(unittest.TestCase):
         detail = {"rc": 0, "data": {"tc": 1, "qdate": 20261130, "pool": [
             {"c": "002888", "n": "惠威科技", "p": 21420, "zdp": -10.0, "days": 4},
         ]}}
-        with patch.object(limit_down, "_read", side_effect=[market_payload(0), detail, requests.Timeout()]):
+        with patch.object(limit_down, "_read", side_effect=[market_payload(0), detail, requests.Timeout(), ths_payload(DAY)]):
             result = limit_down.snapshot(":memory:", "2026-11-30", now=NOW)
             self.assertEqual(result["source"], limit_down.LIVE_SOURCE)
             self.assertIsNone(result.get("market_count"))
@@ -166,14 +248,12 @@ class LimitDownTests(unittest.TestCase):
             fetch.assert_called_once()
             self.assertEqual(fetch.call_args.args[0], provider.POOL_URL)
 
-    def test_today_retains_verified_market_total_when_closing_archive_is_unavailable(self):
+    def test_today_falls_back_to_ths_when_closing_archive_host_is_unavailable(self):
         day = "2026-11-30"
-        close = NOW.replace(hour=15, minute=0)
-        with patch.object(limit_down, "_read", side_effect=[
-            requests.Timeout("history timeout"), market_payload(0, close), requests.Timeout("detail timeout"),
-        ]):
+        with patch.object(limit_down, "_read", side_effect=[requests.Timeout("history timeout"), ths_payload(day)]) as fetch:
             result = limit_down.snapshot(":memory:", day, now=NOW.replace(hour=15))
-        self.assertEqual((result["status"], result["market_count"]), ("provisional", 0))
+        self.assertEqual((result["status"], result["source"]), ("partial", limit_down.THS_SOURCE))
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], [provider.POOL_URL, limit_down.THS_URL])
 
 
 if __name__ == "__main__":

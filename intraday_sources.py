@@ -1,38 +1,44 @@
-"""Explicit local collection for the complete main-board picker and auctions."""
+"""Explicit local collection for the stock picker, minutes and auctions."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 import hashlib
 import json
 from pathlib import Path
 import threading
 import re
+import sqlite3
 
 import database as db
 import intraday
+import live_pool
 
 AUCTION_URL = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_Bill.GetBillList"
 TENCENT_OPENING_TRADE_URL = "https://web.ifzq.gtimg.cn/appstock/app/dealinfo/getMingxiV2"
 BROKEN_POOL_SOURCE = "选股宝公开破板池（全市场）"
+RETRY_INTERVAL = timedelta(minutes=5)
 _lock = threading.Lock()
 _stock_locks = {}
 _workers = threading.BoundedSemaphore(4)
 
 
-def fetch_json(url, params, raw_dir, label, *, attempts=2):
+def fetch_json(url, params, raw_dir, label, *, attempts=2, fail_fast=False):
     import requests
     referer = ("https://vip.stock.finance.sina.com.cn/" if "sina" in url else
                "https://gu.qq.com/" if url == TENCENT_OPENING_TRADE_URL else "https://quote.eastmoney.com/")
     for attempt in range(attempts):
         try:
-            response = requests.get(url, params=params, timeout=(4, 10), headers={
+            response = requests.get(url, params=params, timeout=(2, 4) if fail_fast else (4, 10), headers={
                 "User-Agent": "Mozilla/5.0", "Referer": referer})
             response.raise_for_status()
             break
         except requests.RequestException:
-            if attempt == attempts - 1:
+            if fail_fast or attempt == attempts - 1:
                 raise
     payload = response.json()
+    if raw_dir is None:
+        # The minute worker persists validated points, not a new copy of the multi-day feed on each tick.
+        return payload, ""
     raw_dir = Path(raw_dir)
     raw_dir.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256(response.content).hexdigest()[:12]
@@ -105,21 +111,30 @@ def collect_broken_pool(archive_path, day):
     with closing(db.connect(archive_path)) as conn:
         if day not in intraday.trading_dates(conn, include_live=True):
             raise ValueError("该日期不在项目已知交易日历中")
-    if not intraday.broken_pool_view(archive_path, day)["needs_collection"]:
-        return intraday.overview(archive_path, day, include_live=True)
-    fetch_broken_pool(archive_path, day)
+        pool = intraday.minute_broken_pool(archive_path, day)
+        if pool["needs_collection"]:
+            if (pool["fetched_at"] or "") < f"{day}T15:00:00":
+                import limit_broken
+                limit_broken.refresh_pool(archive_path, day)
+            else:
+                fetch_broken_pool(archive_path, day)
     return intraday.overview(archive_path, day, include_live=True)
 
 
 def fetch_broken_pool(archive_path, day):
-    """Validate and cache all markets; the main-board picker still filters its own scope."""
+    """Validate and cache all markets; the stock picker filters its own scope."""
     import provider
     raw_dir = Path(archive_path).resolve().parent / "intraday_raw"
-    payload, raw_path = fetch_json(provider.POOL_URL, {"pool_name": "limit_up_broken", "date": day}, raw_dir, f"broken_{day}")
-    if payload.get("code") != 20000 or not isinstance(payload.get("data"), list) or not payload["data"]:
+    # Leave time for the fallback feeds within the page's request timeout.
+    live = db.now_iso() < f"{day}T15:00:00"
+    payload, raw_path = fetch_json(provider.POOL_URL, {"pool_name": "limit_up_broken", "date": day},
+                                   raw_dir, f"broken_{day}", fail_fast=live)
+    if not isinstance(payload, dict) or payload.get("code") != 20000 or not isinstance(payload.get("data"), list) or not payload["data"]:
         raise ValueError("来源暂未提供该日可核验的破板名单，保留已有缓存")
     records = {}
     for item in payload["data"]:
+        if not isinstance(item, dict):
+            raise ValueError("破板来源股票记录无效")
         symbol = str(item.get("symbol", ""))
         if not re.fullmatch(r"\d{6}\.(SS|SH|SZ|BJ)", symbol):
             raise ValueError("破板来源股票代码无效")
@@ -127,7 +142,8 @@ def fetch_broken_pool(archive_path, day):
         first = provider._time_on_day(item["first_limit_up"], "first_limit_up", day) if item.get("first_limit_up") else None
         last = provider._time_on_day(item["last_limit_up"], "last_limit_up", day) if item.get("last_limit_up") else None
         broken = provider._time_on_day(item.get("last_break_limit_up"), "last_break_limit_up", day)
-        if (not name or item.get("limit_up_days") != 0 or item.get("break_limit_up_times", 0) <= 0
+        break_count = provider._positive_integer(item.get("break_limit_up_times"), "break_limit_up_times")
+        if (not name or item.get("limit_up_days") != 0
                 or any(clock and clock > broken for clock in (first, last))):
             raise ValueError("来源未证明该股票触板后未封住，保留已有缓存")
         close = intraday.number(item.get("price"), positive=True)
@@ -138,10 +154,11 @@ def fetch_broken_pool(archive_path, day):
             raise ValueError("破板名单存在重复股票")
         records[code] = {"date": day, "code": code, "name": name, "market": db.market_for(code), "boards": 0,
                          "stock_type": "broken", "close": close, "pct_change": change,
-                         "first_time": first, "broken_time": broken}
+                         "first_time": first, "broken_time": broken, "broken_count": break_count}
     with closing(intraday.connect(intraday.store_path(archive_path))) as conn, conn:
+        stamp = db.now_iso()
         conn.execute("INSERT INTO broken_pools VALUES (?,?,?,?,?) ON CONFLICT(date) DO UPDATE SET stocks_json=excluded.stocks_json,source=excluded.source,fetched_at=excluded.fetched_at,raw_path=excluded.raw_path",
-                     (day, json.dumps(list(records.values()), ensure_ascii=False, allow_nan=False), BROKEN_POOL_SOURCE, db.now_iso(), raw_path))
+                     (day, json.dumps(list(records.values()), ensure_ascii=False, allow_nan=False), BROKEN_POOL_SOURCE, stamp, raw_path))
 
 
 def tencent_reference(payload, symbol, day):
@@ -207,40 +224,129 @@ def fetch_tencent_auction(day, symbol, raw_dir):
     return [{"time": "09:25", "price": price, "volume": volume, "amount": amount}], raw_path
 
 
-def collect_requested(archive_path, day, code, *, force=False):
-    detail = intraday.stock_view(archive_path, day, code, include_live=True)  # validates date, code and membership
+def _stock_lock(archive_path, code):
     key = (str(Path(archive_path).resolve()), code)
     with _lock:
-        stock_lock = _stock_locks.setdefault(key, threading.Lock())
-    with stock_lock, _workers:
-        detail = intraday.stock_view(archive_path, day, code, include_live=True)
+        return _stock_locks.setdefault(key, threading.Lock())
+
+
+def _save_minutes(archive_path, event, *, historical, live_minute):
+    """Fetch one dated series under the shared stock lock, never splice providers."""
+    day, code = event["date"], event["code"]
+    raw_dir = Path(archive_path).resolve().parent / "intraday_raw"
+    if historical:
+        from collect_intraday import fetch_stock
+
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        results, failures = fetch_stock([event], raw_dir, prefer_tencent=True)
+        if failures:
+            raise ValueError(failures[0][1])
+        event, points, source, raw_path = results[0]
+    else:
+        symbol = intraday.stock_symbol(code)
+        payload, raw_path = fetch_json(intraday.TENCENT_URL, {"code": symbol}, None if live_minute else raw_dir,
+                                       f"minute_{day}_{code}")
+        points = intraday.normalize_tencent(payload, event)
+        if not event.get("close"):
+            event["previous_close"], event["reference_basis"] = tencent_reference(payload, symbol, day)
+        source = "腾讯财经分时"
+    with closing(intraday.connect(intraday.store_path(archive_path))) as conn:
+        if not intraday.save_session(conn, event, points, source, raw_path):
+            raise ValueError("采集结果未覆盖已有交易分钟，保留已有数据")
+
+
+def ensure_minutes(archive_path, day, stock, *, stopping=None):
+    """Fill an already validated candidate from a wider pool, without fetching auctions."""
+    from requests import RequestException
+
+    code = stock["code"]
+    with _stock_lock(archive_path, code), _workers:
+        if stopping and stopping.is_set():
+            return None
+        cache_path = intraday.store_path(archive_path)
+        sessions, errors = intraday._cached(archive_path, day=day, code=code, detail=True)
+        session = sessions.get((day, code))
+        if session and session["status"] == "ok":
+            return session
+        checked = session["fetched_at"] if session else ""
+        if errors:
+            with closing(sqlite3.connect(cache_path.as_uri() + "?mode=ro", uri=True)) as conn:
+                checked = max(checked, conn.execute("SELECT checked_at FROM attempts WHERE date=? AND code=?", (day, code)).fetchone()[0])
+        now = datetime.now(db.TZ)
+        historical = day < now.date().isoformat() or now.hour >= 15
+        if historical:
+            if checked >= f"{day}T15:00:00" and now - datetime.fromisoformat(checked).astimezone(db.TZ) < RETRY_INTERVAL:
+                return session
+        elif not live_pool.minute_refresh_due(day, checked, now=now):
+            return session
+        with closing(sqlite3.connect(Path(archive_path).resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            if code in intraday.halted_codes(conn, day):
+                return session
+
+        event = {"code": code, "date": day, "name": stock["name"], "market": db.market_for(code),
+                 "boards": stock.get("boards") or 0}
+        if stock.get("close") and stock.get("pct_change") is not None:
+            event.update(close=stock["close"], pct_change=stock["pct_change"])
+        elif session and historical:
+            event.update(previous_close=session["previous_close"], reference_basis="当日已存分时昨收")
+        try:
+            _save_minutes(archive_path, event, historical=historical, live_minute=not historical)
+        except (KeyError, TypeError, ValueError, OSError, RuntimeError, RequestException) as exc:
+            with closing(intraday.connect(cache_path)) as conn:
+                intraday.save_error(conn, day, code, f"分时补采失败：{type(exc).__name__}: {str(exc)[:160]}")
+            return session
+        return intraday._cached(archive_path, day=day, code=code, detail=True)[0][day, code]
+
+
+def collect_requested(archive_path, day, code, *, force=False, backfill=False, live_minute=False):
+    def read():
+        return intraday.stock_view(archive_path, day, code, include_live=True)
+
+    detail = read()  # validate date, code and membership before locking
+    if detail["status"] == "halted":
+        return detail
+    with _stock_lock(archive_path, code), _workers:
+        detail = read()
+        if live_minute and (not detail["provisional"] or not detail["stock"]["boards"] or detail["status"] == "ok" or
+                            not live_pool.minute_refresh_due(day, detail.get("refresh_checked_at"), on_minute_tick=True)):
+            return detail
+        if backfill and detail["status"] == "ok":
+            return detail
         raw_dir = Path(archive_path).resolve().parent / "intraday_raw"
-        symbol = ("sh" if code.startswith("6") else "sz") + code
-        if not detail["points"] or detail["needs_refresh"] or (force and detail["status"] != "ok"):
+        symbol = intraday.stock_symbol(code)
+        historical = not live_minute and detail["session_ended"]
+        checked_at = detail.get("refresh_checked_at")
+        historical_due = historical and detail["status"] != "ok" and (
+            force or not checked_at or checked_at < f"{day}T15:00:00"
+            or datetime.now(db.TZ) - datetime.fromisoformat(checked_at) >= RETRY_INTERVAL
+        )
+        live_due = not historical and (detail["needs_refresh"] or (force and detail["status"] != "ok"))
+        if backfill or live_minute or historical_due or live_due:
             try:
-                payload, raw_path = fetch_json(intraday.TENCENT_URL, {"code": symbol}, raw_dir, f"mainboard_{code}")
                 event = dict(detail["stock"])
-                points = intraday.normalize_tencent(payload, event)
-                if not event.get("close"):
-                    event["previous_close"], event["reference_basis"] = tencent_reference(payload, symbol, day)
-                with closing(intraday.connect(intraday.store_path(archive_path))) as conn:
-                    intraday.save_session(conn, event, points, "腾讯财经分时", raw_path)
+                if historical and not event.get("close") and detail.get("previous_close"):
+                    event.update(previous_close=detail["previous_close"], reference_basis=detail["reference_basis"])
+                _save_minutes(archive_path, event, historical=backfill or historical and bool(detail["points"]),
+                              live_minute=live_minute)
             except Exception as exc:
                 with closing(intraday.connect(intraday.store_path(archive_path))) as conn:
-                    intraday.save_error(conn, day, code, f"按需采集失败：{type(exc).__name__}: {str(exc)[:160]}")
-            detail = intraday.stock_view(archive_path, day, code, include_live=True)
-        if detail["points"] and (force or detail["auction"]["status"] == "unchecked"):
+                    operation = "自动补采" if backfill else "盘中自动采集" if live_minute else "按需采集"
+                    intraday.save_error(conn, day, code, f"{operation}失败：{type(exc).__name__}: {str(exc)[:160]}")
+            detail = read()
+        if detail["points"] and (force or detail["auction"]["status"] == "unchecked" or detail["auction"].get("retryable")):
             source, raw_path, points = "新浪财经 09:25 撮合记录", "", []
             try:
                 points, raw_path = fetch_auction(day, symbol, raw_dir, detail["points"])
+                status = "match_only" if points else "unavailable"
                 note = "仅含 09:25 实际撮合价量；09:15—09:24 虚拟匹配走势未取得。竞价量从 09:30 累计首柱扣除，避免重复。" if points else "来源未返回该日 09:25 撮合记录；未用 09:30 数据代替。"
             except Exception as exc:
+                status = "failed"
                 note = f"竞价暂不可用：{type(exc).__name__}；未用 09:30 数据代替。"
             with closing(intraday.connect(intraday.store_path(archive_path))) as conn, conn:
                 previous = conn.execute("SELECT status FROM auctions WHERE date=? AND code=?", (day, code)).fetchone()
                 if points or not previous or previous[0] != "match_only":
-                    conn.execute("INSERT OR REPLACE INTO auctions VALUES (?,?,?,?,?,?,?,?)", (day, code, "match_only" if points else "unavailable", json.dumps(points, ensure_ascii=False, allow_nan=False), note, source, db.now_iso(), raw_path))
-        return intraday.stock_view(archive_path, day, code, include_live=True)
+                    conn.execute("INSERT OR REPLACE INTO auctions VALUES (?,?,?,?,?,?,?,?)", (day, code, status, json.dumps(points, ensure_ascii=False, allow_nan=False), note, source, db.now_iso(), raw_path))
+        return read()
 
 
 if __name__ == "__main__":

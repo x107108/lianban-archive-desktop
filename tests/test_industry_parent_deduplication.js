@@ -19,7 +19,8 @@ assert.deepEqual(targetColumns([target]), [['房地产']], 'a leader with only p
 const html = context.renderIndustryColumns([target]);
 assert.equal(cards(html), 1);
 assert.doesNotMatch(html, /data-group-label="独苗"/);
-for (const tag of target.tags) assert.ok(html.includes(`<span class="stock-tag">${tag}</span>`));
+assert.match(html, /<span class="stock-tag stock-sector-tag">房地产<\/span>/);
+assert.match(html, /<span class="stock-tag">珠海国资<\/span>/);
 assert.ok(html.includes('保留备注') && html.includes('blacklisted-stock'), 'deduplication preserves the card information');
 assert.equal(JSON.stringify(target), unchanged, 'presentation cannot rewrite tags, hierarchy or personal records');
 

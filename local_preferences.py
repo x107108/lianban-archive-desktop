@@ -19,6 +19,13 @@ def validate(values):
     for key, value in values.items():
         if key in FILTERS:
             valid = isinstance(value, bool)
+        elif key == "search_default_sort":
+            valid = value in ("time", "subgroup")
+        elif key == "deferred_industry_columns":
+            valid = isinstance(value, dict) and all(
+                re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}/(up|broken|down)", scope)
+                and isinstance(labels, list) and all(isinstance(label, str) and label.strip() for label in labels)
+                for scope, labels in value.items())
         elif key == "relation_height":
             valid = type(value) is int and 600 <= value <= 1600
         elif key in HISTORIES:

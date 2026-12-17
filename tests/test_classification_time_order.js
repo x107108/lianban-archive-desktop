@@ -40,6 +40,7 @@ for (const height of [1, 2]) {
   }
 }
 context.state.grouping = 'industry';
+context.state.searchDefaultSort = 'subgroup';
 context.state.meta.tag_hierarchy = [{name: '颜色', parent: '总类'}, {name: '医药', parent: '总类'}];
 const hierarchy = context.renderIndustryColumns(rows);
 assert.ok(hierarchy.includes('data-child-tag="颜色 / 医药"'), 'identical child cohorts stay merged');

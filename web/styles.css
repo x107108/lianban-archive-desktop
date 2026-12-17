@@ -156,6 +156,23 @@
 .industry-stock-top .stock-name-button{font-size:14px;font-weight:600;height:24px;line-height:24px;color:var(--ink);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
 .industry-stock-top .stock-name-button:hover{color:var(--red)}
 .stock-first-time,.stock-closing-rate{margin-left:auto;flex:none;font:10px var(--mono);font-variant-numeric:tabular-nums;color:#718199;white-space:nowrap}
+.stock-card-board-time{display:grid;flex:none;justify-items:end;gap:2px;margin-inline-start:auto}
+.stock-card-board-time>.stock-first-time{margin-inline-start:0}
+.stock-board-badge[data-stock-board-color] {
+  color: var(--stock-board-text, var(--color-text-secondary));
+  background-color: color-mix(in srgb, var(--stock-board-background, var(--color-background-secondary-default)) 56%, var(--surface));
+  border-color: color-mix(in srgb, currentColor 24%, var(--line));
+}
+.stock-board-badge[data-stock-board-color="2"] { --stock-board-text: var(--color-status-blue-text); --stock-board-background: var(--color-status-blue-background); }
+.stock-board-badge[data-stock-board-color="3"] { --stock-board-text: var(--color-status-purple-text); --stock-board-background: var(--color-status-purple-background); }
+.stock-board-badge[data-stock-board-color="4"] { --stock-board-text: var(--color-status-orange-text); --stock-board-background: var(--color-status-orange-background); }
+.stock-board-badge[data-stock-board-color="5"] {
+  --stock-board-text: color-mix(in srgb, var(--color-status-rose-text) 80%, var(--color-text-primary));
+  --stock-board-background: var(--color-status-rose-background);
+}
+.stock-board-badge[data-stock-board-color="6"] { --stock-board-text: var(--color-status-cyan-text); --stock-board-background: var(--color-status-cyan-background); }
+.stock-board-badge[data-stock-board-color="7"] { --stock-board-text: var(--color-status-lime-text); --stock-board-background: var(--color-status-lime-background); }
+.stock-board-badge[data-stock-board-color="8"] { --stock-board-text: var(--color-status-yellow-text); --stock-board-background: var(--color-status-yellow-background); }
 #tail-leaders .industry-stock-top{flex-wrap:nowrap;align-items:flex-start}
 .date-leader-identity{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;min-width:0;min-height:24px}
 .stock-closing-rate{line-height:24px}
@@ -174,6 +191,15 @@
 .grouping-switch{display:flex;align-items:center;padding:3px;border:1px solid #dce0e7;border-radius:7px;background:#f0f2f6;margin:8px 23px 8px 0;gap:3px}
 .grouping-switch button{border:0;border-radius:4px;background:none;color:#7d8490;font-size:11px;padding:5px 13px;white-space:nowrap}
 .grouping-switch button[aria-pressed=true]{background:white;color:var(--ink);box-shadow:0 1px 3px #29374d10;font-weight:600}
+.date-result-switches{display:flex;flex-wrap:wrap;gap:8px;margin-inline-start:auto}
+.date-result-switches>.grouping-switch{margin:0}
+#date-results-panel .date-result-switches > [hidden] { display: none; }
+
+.date-compact-board.round-opponents {
+  margin-block-start: 0;
+  padding: 12px 16px 16px;
+}
+
 .industry-board-summary{border-top:0;padding-top:12px}
 .multi-tag-note{font-size:10px;color:#878e9b}
 .industry-board{display:block;padding:12px 16px 18px;scroll-snap-type:none;scroll-padding-left:0;overflow-x:auto}
@@ -325,6 +351,48 @@
 .round-cohort-group h5>span{font-size:10px;font-weight:400;color:#8c96a6}
 .round-opponents .round-cohort-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:8px;align-items:stretch}
 .round-cohort-grid button.round-peer{min-width:0;width:100%;margin-top:0}
+.date-compact-board button.round-peer {
+  gap: 4px;
+  background: var(--color-background-primary-default);
+  border-color: var(--color-border-button-default);
+  color: var(--color-text-primary);
+}
+.date-compact-board button.round-peer.blacklisted-stock {
+  background: var(--color-background-secondary-default);
+  box-shadow: inset 3px 0 var(--color-border-button-hover);
+}
+.date-compact-board button.round-peer.latest-limit-up {
+  background: color-mix(in srgb, var(--color-status-orange-background) 28%, var(--color-background-primary-default));
+  box-shadow: inset 3px 0 var(--color-status-orange-text);
+}
+.date-compact-board button.round-peer:enabled:is(:hover, :focus-visible) {
+  background: var(--color-accent-50);
+  border-color: var(--color-accent-200);
+  color: var(--color-accent-700);
+}
+.date-compact-board button.round-peer:focus-visible {
+  outline: 2px solid var(--color-border-focus-ring);
+  outline-offset: 1px;
+}
+.date-compact-board button.round-peer .round-peer-heading strong { color: inherit; }
+.date-compact-board button.round-peer .round-peer-heading small { color: var(--color-text-tertiary); }
+.date-compact-board .date-compact-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  inline-size: 100%;
+}
+.date-compact-board .date-compact-industry { color: var(--color-text-secondary); }
+.date-compact-board .stock-blacklist-badge {
+  margin: 0;
+  font-size: var(--text-caption-2-medium, 11px);
+  line-height: 1.3;
+  font-weight: 500;
+  background: var(--color-background-primary-default);
+  border-color: var(--color-border-button-hover);
+  color: var(--color-text-secondary);
+}
 .competition-round-actions{display:flex;align-items:center;gap:15px;flex-wrap:wrap;margin-top:13px}
 .competition-empty.relation-empty{display:block;min-height:140px;padding:17px 16px;font-size:11px;line-height:1.9;text-align:left;overflow-wrap:anywhere}
 .competition-list{min-width:0;border:1px solid #dfe3e9;border-radius:8px;overflow:hidden;align-self:start}
@@ -811,18 +879,53 @@
 
 .shareholder-filter-partial{font-size:9px;color:#887444;background:#f3eedf;padding:1px 3px;border-radius:3px}
 
-.seven-view { min-width: 0; scroll-margin-top: 70px; }
+.seven-view { min-width: 0; }
+.replay-view { scroll-margin-top: 70px; }
+.replay-tabs { --intraday-tabs-height: 48px; margin-block-end: 16px; }
 .seven-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 16px 20px; }
 .seven-heading { justify-content: space-between; }
 .seven-heading h2 { font-size: 18px; }
 .seven-heading p { margin: 4px 0 0; color: var(--muted, #626d7f); font-size: 12px; }
-.seven-years h3 { font-size: 12px; margin-bottom: 4px; }
-.seven-years dl { display: flex; flex-wrap: wrap; gap: 4px 8px; margin: 0; }
-.seven-years dl > div { display: flex; align-items: baseline; gap: 4px; padding: 3px 7px; background: var(--bg); border-radius: 4px; }
-.seven-years dt, .seven-years small { color: var(--muted); font-size: 10px; }
-.seven-years dd { margin: 0; font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; }
-.seven-years small { margin-inline-start: 2px; font-weight: 400; }
-.seven-filters { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 16px; margin-inline-start: auto; }
+.seven-locator {
+  --hm-border: var(--color-separator-border);
+  --hm-muted: var(--color-text-secondary);
+  --hm-surface: var(--color-background-primary-default);
+  display: flex;
+  align-items: center;
+  align-self: center;
+  gap: 8px;
+  margin-inline-start: auto;
+  max-width: 100%;
+}
+.seven-locator label { flex: none; font-size: 13px; font-weight: 500; }
+#seven-stock-picker { position: relative; width: 260px; min-width: 0; }
+#seven-search {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--hm-border);
+  background: var(--color-background-secondary-default);
+  font-size: 13px;
+}
+#seven-suggestions { top: calc(100% + 6px); z-index: 4; box-shadow: var(--shadow-dropdown); }
+#seven-suggestions [role="option"]:is(:hover, [aria-selected=true]) {
+  background: var(--color-pill-tab-blue-selected-background);
+  color: var(--color-button-ghost-foreground);
+}
+.seven-display-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 16px;
+  padding: 12px var(--seven-gutter, 20px);
+}
+#seven-year-tabs { flex-wrap: wrap; gap: 0 10px; padding-inline: var(--seven-gutter, 20px); }
+#seven-year-tabs > button { gap: 4px; white-space: nowrap; padding-block: 9px 11px; font-size: 13px; }
+#seven-year-tabs .seven-year-count { margin-inline-start: 0; font-variant-numeric: tabular-nums; }
+#seven-year-tabs [aria-selected=true] .seven-year-count { background: var(--color-tab-count-selected-background); color: inherit; }
+#seven-year-tabs > button:is(:hover, [aria-selected=true]) { color: var(--color-button-ghost-foreground); }
+.seven-filters { display: flex; flex-wrap: wrap; align-self: center; gap: 0 16px; }
 .seven-types { padding: 12px 20px 14px; border-top: 1px solid var(--line); }
 .seven-types-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 8px; }
 .seven-types-heading h3 { font-size: 14px; }
@@ -835,6 +938,10 @@
 .seven-types tbody tr:nth-child(-n+2) th { font-weight: 650; color: var(--ink); }
 .seven-types .seven-opened-row > * { border-top: 2px solid var(--line); }
 .seven-types .text-button { margin-top: 8px; }
+#seven-display-tabs {
+  padding: 0;
+  width: fit-content;
+}
 .seven-scrollbar { position: sticky; top: 0; z-index: 2; overflow-x: auto; background: var(--surface); }
 .seven-scrollbar > div { height: 1px; }
 .seven-scroll { container-type: inline-size; overflow-x: auto; scrollbar-width: thin; border-block: 1px solid var(--line); }
@@ -857,7 +964,7 @@
   align-items: flex-start;
   gap: 5px;
   padding: 13px 10px 12px 14px;
-  background: #fff;
+  background: var(--surface);
   border-right: 1px solid var(--line);
 }
 .seven-stock .stock-name-button { font-size: 15px; }
@@ -865,10 +972,12 @@
 .seven-stock .stock-tag { white-space: normal; overflow-wrap: anywhere; }
 .seven-stock .stock-note-row { width: 100%; padding-top: 4px; margin-top: 0; }
 .seven-stock > span, .seven-run time { color: var(--muted, #626d7f); font-size: 11px; font-variant-numeric: tabular-nums; }
+.seven-range > span { display: block; white-space: nowrap; }
+#seven-scroll.is-compact .seven-range > span { display: inline; }
 .seven-outcome { margin-top: 4px; border-radius: 4px; padding: 3px 6px; background: #fcebe6; color: #a63830; font-size: 11px; }
 .seven-outcome.broken { background: #fff0d5; color: #865309; }
 .seven-day + .seven-day { border-left: 1px solid var(--line); }
-.seven-final { background: #faf8f6; }
+.seven-final { background: color-mix(in srgb, var(--color-status-orange-background) 22%, var(--surface)); }
 .seven-day-head, .seven-axis { display: flex; justify-content: space-between; align-items: center; gap: 4px; font-size: 12px; }
 .seven-day-head span { font-variant-numeric: tabular-nums; }
 .seven-up { color: #b13831; }
@@ -881,9 +990,38 @@
 .seven-missing { display: grid; place-items: center; border: 1px dashed var(--line); color: #626d7f; font-size: 11px; }
 .seven-axis { min-height: 14px; color: #626d7f; font-size: 10px; font-variant-numeric: tabular-nums; }
 .seven-opening { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; }
+#seven-scroll.is-compact .seven-run {
+  display: block;
+  width: auto;
+  contain-intrinsic-block-size: auto 44px;
+}
+#seven-scroll.is-compact .seven-stock {
+  position: static;
+  flex-flow: row wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding-block: 8px;
+  padding-inline-end: var(--seven-gutter, 20px);
+  border: 0;
+  background: var(--color-background-secondary-default);
+}
+#seven-scroll.is-compact :is(.seven-outcome, .stock-tags) { margin: 0; }
+#seven-scroll .seven-run.is-located .seven-stock {
+  background: var(--color-pill-tab-blue-selected-background);
+  box-shadow: inset 3px 0 var(--color-accent-600);
+}
+.seven-run.is-located .seven-day { background: color-mix(in srgb, var(--color-accent-500) 6%, var(--surface)); }
+#seven-scroll.is-compact .stock-note-row {
+  width: fit-content;
+  max-width: min(100%, 240px);
+  margin-inline-start: auto;
+  padding: 0;
+  border: 0;
+}
 @media (max-width: 640px) {
   .seven-heading, .seven-types { padding-inline: 12px; }
-  .seven-years { order: 1; flex-basis: 100%; }
+  .seven-locator { width: 100%; }
+  #seven-stock-picker { flex: 1; }
   .seven-scrollbar { top: 59px; }
   .seven-run { --seven-stock-width: 110px; }
   .seven-stock { padding-left: 8px; }

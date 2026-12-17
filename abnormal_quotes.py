@@ -95,7 +95,7 @@ def tencent_series(symbol, start, day):
 
 
 @lru_cache(maxsize=512)
-def fallback_daily(symbol, start, end):
+def fallback_daily(symbol, start, end, *, require_end=True):
     bars = {}
     if symbol == "sh000688":
         response = requests.get(SINA_KLINE_URL, params={"symbol": symbol, "scale": 240, "ma": "no", "datalen": 1023},
@@ -105,7 +105,7 @@ def fallback_daily(symbol, start, end):
             day = valid_day(row["day"])
             if start <= day <= end:
                 bars[day] = Bar(positive(row["close"]), Decimal(row["volume"]) > 0, False, source="新浪财经日线")
-        if not bars:
+        if not bars or (require_end and end not in bars):
             raise ValueError("新浪财经日线缺少对应日期")
         return bars
 
@@ -123,7 +123,7 @@ def fallback_daily(symbol, start, end):
             if status == "1" and Decimal(volume) > 0:
                 previous = Decimal(preclose or "0")
                 bars[day] = Bar(positive(close), True, False, previous if previous > 0 else None, "BaoStock 日线")
-    if not bars:
+    if not bars or (require_end and end not in bars):
         raise ValueError("BaoStock 日线缺少对应日期")
     return bars
 
@@ -131,15 +131,18 @@ def fallback_daily(symbol, start, end):
 def fetch_series(symbol, day):
     selected = date.fromisoformat(day)
     start = (selected - timedelta(days=75)).isoformat()
+    today = selected == datetime.now(TZ).date()
     try:
-        return tencent_series(symbol, start, day)
+        bars, quote = tencent_series(symbol, start, day)
+        if day in bars and (not today or (quote and quote.stamp.date() == selected)):
+            return bars, quote
     except (requests.RequestException, ValueError):
         pass
 
     try:
-        today = selected == datetime.now(TZ).date()
+        # For live quotes the previous calendar day can be a weekend or holiday.
         end = (selected - timedelta(days=1)).isoformat() if today else day
-        bars = fallback_daily(symbol, start, end).copy()
+        bars = fallback_daily(symbol, start, end, require_end=not today).copy()
         quote = None
         if today:
             response = requests.get(QUOTE_URL + symbol, timeout=(4, 8))

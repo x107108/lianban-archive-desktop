@@ -155,25 +155,33 @@ def view(archive_path, *, exclude_st=True, exclude_gem=True, exclude_bse=True, i
     cached = closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) if path.is_file() else nullcontext()
     with closing(db.connect(archive_path)) as archive, cached as cache:
         runs, unchecked = archive_runs(archive, cache)
-        yearly_sealed = {run["date"][:4]: set() for run in runs}
+        yearly_sealed = {first["date"][:4]: set() for run in runs if (first := run["days"][0])}
         runs = [run for run in runs
                 if (not exclude_st or not db.is_st_name(run["name"]))
                 and (not exclude_gem or not run["code"].startswith(("300", "301")))
                 and (not exclude_bse or db.market_for(run["code"]) != "北交所")]
         db.enrich_industries(archive, runs)
         board_types = [dict.fromkeys(("one_price", "t_shape", "intraday", "broken", "unknown", "opened"), 0) for _ in range(7)]
+        board_types_by_year = {year: [counts.copy() for counts in board_types] for year in yearly_sealed}
         tables = {r[0] for r in cache.execute("SELECT name FROM sqlite_master WHERE type='table'")} if cache else set()
         openings = {row[:2]: row[2:] for row in cache.execute(
             "SELECT date,code,open_price,previous_close,close,source FROM seven_openings")} if "seven_openings" in tables else {}
         for run in runs:
-            if run["outcome"] != "broken":
-                yearly_sealed[run["date"][:4]].add(run["code"])
+            run["initials"] = db.stock_initials(run["name"])
+            summaries = [board_types]
+            if first := run["days"][0]:
+                year = first["date"][:4]
+                summaries.append(board_types_by_year[year])
+                if run["outcome"] != "broken":
+                    yearly_sealed[year].add(run["code"])
             for board, day in enumerate(run["days"]):
                 if board < 7:
                     kind = board_type(day, broken=board == 6 and run["outcome"] == "broken")
-                    board_types[board][kind] += 1
-                    if kind == "broken" or (day and (day.get("open_times") or 0) > 0):
-                        board_types[board]["opened"] += 1
+                    opened = kind == "broken" or (day and (day.get("open_times") or 0) > 0)
+                    for summary in summaries:
+                        summary[board][kind] += 1
+                        if opened:
+                            summary[board]["opened"] += 1
                 if day is None:
                     continue
                 key = (day["date"], run["code"])
@@ -196,7 +204,8 @@ def view(archive_path, *, exclude_st=True, exclude_gem=True, exclude_bse=True, i
                     day["pct_change"] = round((day["points"][-1][1] / day["previous_close"] - 1) * 100, 2)
             if not include_notes:
                 run.pop("note")
-    return {"rows": runs, "total": len(runs), "board_types": board_types, "unchecked_dates": len(unchecked),
+    return {"rows": runs, "total": len(runs), "board_types": board_types, "board_types_by_year": board_types_by_year,
+            "unchecked_dates": len(unchecked),
             "yearly_sealed": {year: len(codes) for year, codes in yearly_sealed.items()}}
 
 

@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timedelta
 from decimal import Decimal
+from itertools import islice, product
 import json
 import sqlite3
 from threading import Lock, Thread
@@ -16,8 +17,29 @@ from public_market import a_share_symbol
 
 SOURCE = "东方财富日度目录 · 通达信、腾讯财经分时及已核验分时档案"
 SCOPE = "all_a_shares"
+SCHEDULE_FIELDS = ("scope", "status", "catalog_as_of", "fetched_at", "attempts")
 
-def cached(archive_path, day):
+
+def _fill_from_minutes(archive_path, day, stocks):
+    """Reuse complete same-day sessions only for missing members of this day's directory."""
+    missing = [code for code, row in stocks.items() if "start_price" not in row]
+    if not missing:
+        return
+    path = intraday.store_path(archive_path)
+    # Keep the daily caches' connection lifecycle so an empty WAL does not invalidate ETags.
+    with closing(sqlite3.connect(path)) as conn:
+        for code, source, tail in conn.execute(
+            "SELECT code,source,json_extract(points_json,'$[#-2]','$[#-1]') FROM sessions "
+            "WHERE date=? AND status='ok' AND code IN (SELECT value FROM json_each(?))",
+            (day, json.dumps(missing)),
+        ):
+            start, close = json.loads(tail)
+            if start and start["time"] == "14:59" and close["time"] == "15:00":
+                stocks[code].update(start_price=start["price"], close=close["price"], source=source)
+                stocks[code].pop("error", None)
+
+
+def cached(archive_path, day, *, include_minutes=False):
     path = intraday.store_path(archive_path)
     if not path.is_file():
         return None
@@ -26,7 +48,16 @@ def cached(archive_path, day):
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='closing_speed_days'").fetchone():
             return None
         row = conn.execute("SELECT payload FROM closing_speed_days WHERE date=?", (day,)).fetchone()
-    return json.loads(row[0]) if row else None
+    if not row:
+        return None
+    snapshot = json.loads(row[0])
+    if include_minutes and snapshot["status"] != "ok" and snapshot.get("stocks"):
+        stocks = snapshot["stocks"]
+        _fill_from_minutes(archive_path, day, stocks)
+        if snapshot["status"] == "partial" and not snapshot.get("scope_pending") and all(
+                "start_price" in stock for stock in stocks.values()):
+            snapshot["status"] = "ok"
+    return snapshot
 
 
 def save(archive_path, day, payload):
@@ -36,34 +67,20 @@ def save(archive_path, day, payload):
                      (day, json.dumps(payload, ensure_ascii=False, allow_nan=False)))
 
 
-def cached_minute_prices(archive_path, day):
-    sessions, _ = intraday._cached(archive_path, day=day, detail=True)
-    cached_points = {}
-    for (_, code), session in sessions.items():
-        if session["status"] != "ok":
-            continue
-        prices = {point["time"]: point["price"] for point in json.loads(session["points_json"])
-                  if point["time"] in ("14:59", "15:00")}
-        if len(prices) == 2:
-            cached_points[code] = {"start_price": prices["14:59"], "close": prices["15:00"]}
-    return cached_points
+def stock_members(snapshot):
+    return [row for row in snapshot.get("stocks", {}).values()
+            if (symbol := a_share_symbol(row["code"])) and row.get("symbol", symbol) == symbol]
 
 
-def view(conn, archive_path, day, *, exclude_st=False, exclude_gem=False, exclude_star=False, exclude_bse=False):
-    now = datetime.now(db.TZ)
-    waiting = day == now.date().isoformat() and now.hour * 60 + now.minute < 900
-    snapshot = {} if waiting else cached(archive_path, day) or {}
-    status = "waiting" if waiting else snapshot.get("status", "missing")
-    legacy = bool(snapshot) and snapshot.get("scope") != SCOPE
-    if legacy:
-        status = "partial"
-    members = [row for row in snapshot.get("stocks", {}).values()
-               if (symbol := a_share_symbol(row["code"])) and row.get("symbol", symbol) == symbol
-               and (not exclude_st or not db.is_st_name(row["name"]))
-               and (not exclude_gem or db.market_for(row["code"]) != "创业板")
-               and (not exclude_star or db.market_for(row["code"]) != "科创板")
-               and (not exclude_bse or not symbol.startswith("bj"))]
-    ready = [row for row in members if "start_price" in row]
+def matches_filters(row, exclude_st, exclude_gem, exclude_star, exclude_bse):
+    market = db.market_for(row["code"])
+    return ((not exclude_st or not db.is_st_name(row["name"]))
+            and (not exclude_gem or market != "创业板")
+            and (not exclude_star or market != "科创板")
+            and (not exclude_bse or market != "北交所"))
+
+
+def rank(day, ready):
     ranked = []
     for row in ready:
         close = row["close"]
@@ -72,7 +89,32 @@ def view(conn, archive_path, day, *, exclude_st=False, exclude_gem=False, exclud
             ranked.append({"code": row["code"], "name": row["name"], "date": day, "close": close,
                            "market": db.market_for(row["code"]), "closing_speed_pct": float(rate)})
     ranked.sort(key=lambda row: (-row["closing_speed_pct"], row["code"]))
-    rows = ranked[:3]
+    return ranked
+
+
+def market_value_rows(archive_path, day):
+    """Return the possible displayed leaders across the existing exclusion filters."""
+    snapshot = cached(archive_path, day, include_minutes=True) or {}
+    ranked = rank(day, (row for row in stock_members(snapshot) if "start_price" in row))
+    candidates = {}
+    for filters in product((False, True), repeat=4):
+        leaders = (row for row in ranked if matches_filters(row, *filters))
+        for row in islice(leaders, 3):
+            candidates[row["code"]] = {"code": row["code"], "close": row["close"]}
+    return list(candidates.values())
+
+
+def view(conn, archive_path, day, *, exclude_st=False, exclude_gem=False, exclude_star=False, exclude_bse=False):
+    now = datetime.now(db.TZ)
+    waiting = day == now.date().isoformat() and now.hour * 60 + now.minute < 900
+    snapshot = {} if waiting else cached(archive_path, day, include_minutes=True) or {}
+    status = "waiting" if waiting else snapshot.get("status", "missing")
+    legacy = bool(snapshot) and snapshot.get("scope") != SCOPE
+    if legacy:
+        status = "partial"
+    members = [row for row in stock_members(snapshot) if matches_filters(row, exclude_st, exclude_gem, exclude_star, exclude_bse)]
+    ready = [row for row in members if "start_price" in row]
+    rows = rank(day, ready)[:3]
     if rows:
         codes = [row["code"] for row in rows]
         placeholders = ",".join("?" for _ in codes)
@@ -85,8 +127,9 @@ def view(conn, archive_path, day, *, exclude_st=False, exclude_gem=False, exclud
             row.update(daily.get(code, {}), name=row["name"], close=row["close"], archived=code in archived, blacklisted=code in blacklisted)
             row["initials"] = db.stock_initials(row["name"])
         db.enrich_industries(conn, rows, as_of=day)
+    sources = dict.fromkeys(row.get("source", SOURCE) for row in ready)
     return {"rows": rows, "status": status, "covered": len(ready), "total": len(members),
-            "missing": len(members) - len(ready), "source": SOURCE, "error": snapshot.get("error", ""),
+            "missing": len(members) - len(ready), "source": "、".join(sources) or SOURCE, "error": snapshot.get("error", ""),
             "scope_pending": legacy or snapshot.get("scope_pending", False),
             "needs_collection": status == "collecting" or (legacy or status == "missing") and day in intraday.trading_dates(conn, include_live=True)}
 
@@ -109,9 +152,7 @@ def collect(archive_path, day):
             members = public_market.stock_directory(day)
             stocks = {code: {**stocks.get(code, {}), **row} for code, row in members.items()}
             payload.update(stocks=stocks, scope_pending=False, catalog_as_of=day)
-        for code, prices in cached_minute_prices(archive_path, day).items():
-            if code in stocks and "start_price" not in stocks[code]:
-                stocks[code].update(prices)
+        _fill_from_minutes(archive_path, day, stocks)
         save(archive_path, day, payload)
 
         def fetch(row):
@@ -127,6 +168,10 @@ def collect(archive_path, day):
                 result["error"] = str(exc)[:160]
             return result
 
+        with closing(db.connect(archive_path)) as conn:
+            for code in intraday.halted_codes(conn, day):
+                if code in stocks and "start_price" not in stocks[code]:
+                    del stocks[code]
         pending = [row for row in stocks.values() if "start_price" not in row]
         payload["outside_source_window"] = False
         if pending:
@@ -161,7 +206,8 @@ class Collector:
         self.lock = Lock()
         self.thread = None
         self.day = None
-        self.settled_day = None
+        self.schedule_from = None
+        self.scheduled_snapshots = None
         self.last_update = None
 
     def wait(self):
@@ -170,36 +216,59 @@ class Collector:
 
     def check_scheduled(self):
         """Called by the server minute clock, including its first tick after startup."""
-        now = datetime.now(db.TZ)
-        cutoff = (now.date() if now.hour >= 15 else now.date() - timedelta(days=1)).isoformat()
-        if self.settled_day == cutoff:
-            return
-        with closing(db.connect(self.archive_path)) as conn:
-            dates = intraday.trading_dates(conn, include_live=True)
-        day = next((date for date in dates if date <= cutoff), None)
-        if not day or day == self.settled_day:
-            return
         with self.lock:
             if self.thread and self.thread.is_alive():
                 return
-            snapshot = cached(self.archive_path, day)
-            if snapshot and snapshot.get("scope") == SCOPE:
-                status = snapshot["status"]
-                attempts = snapshot.get("attempts", 1)
-                if status == "ok" or (status == "partial" and attempts >= 3 and
-                                      any("start_price" in row for row in snapshot["stocks"].values())):
-                    self.settled_day = day
+            now = datetime.now(db.TZ)
+            cutoff = (now.date() if now.hour >= 15 else now.date() - timedelta(days=1)).isoformat()
+            with closing(db.connect(self.archive_path)) as conn:
+                dates = [day for day in intraday.trading_dates(conn, include_live=True) if day <= cutoff]
+                if not dates:
                     return
-                if status in ("partial", "error") and snapshot.get("fetched_at"):
-                    delay = (5, 15, 60)[min(attempts, 3) - 1]
-                    if now < datetime.fromisoformat(snapshot["fetched_at"]) + timedelta(minutes=delay):
-                        return
-            self._launch(day)
+                if self.schedule_from is None:
+                    stored = conn.execute("SELECT value FROM settings WHERE key='closing_speed_schedule_from'").fetchone()
+                    self.schedule_from = json.loads(stored[0]) if stored else dates[min(1, len(dates) - 1)]
+                    if not stored:
+                        db.set_settings(conn, closing_speed_schedule_from=self.schedule_from)
+            if self.scheduled_snapshots is None:
+                self.scheduled_snapshots = {}
+                path = intraday.store_path(self.archive_path)
+                if path.is_file():
+                    with closing(sqlite3.connect(path)) as conn:
+                        conn.row_factory = sqlite3.Row
+                        if conn.execute("SELECT 1 FROM sqlite_master WHERE name='closing_speed_days'").fetchone():
+                            fields = ",".join(f"json_extract(payload,'$.{field}') AS {field}" for field in SCHEDULE_FIELDS)
+                            self.scheduled_snapshots = {row["date"]: dict(row) for row in conn.execute(
+                                "SELECT date," + fields + " FROM closing_speed_days")}
+            latest = dates[0]
+            if latest not in self.scheduled_snapshots:
+                self._launch(latest)
+                return
+            pending = []
+            for day in set(dates).union(day for day in self.scheduled_snapshots if day <= cutoff):
+                snapshot = self.scheduled_snapshots.get(day, {})
+                fetched_at = snapshot.get("fetched_at") or ""
+                same_day_scan = snapshot.get("catalog_as_of") == day or fetched_at[:10] == day
+                if day < self.schedule_from and not same_day_scan:
+                    continue
+                status = snapshot.get("status") if snapshot.get("scope") == SCOPE else None
+                if status == "ok":
+                    continue
+                due = datetime.fromisoformat(day).replace(tzinfo=db.TZ)
+                if status in ("partial", "error") and fetched_at:
+                    delay = (5, 15, 60)[min(snapshot.get("attempts") or 1, 3) - 1]
+                    due = datetime.fromisoformat(fetched_at) + timedelta(minutes=delay)
+                if due <= now:
+                    pending.append((due, day))
+            if pending:
+                self._launch(latest if any(day == latest for _, day in pending) else min(pending)[1])
 
     def _launch(self, day):
         # Both the minute clock and the HTTP route hold the same lock here.
         def run():
             collect(self.archive_path, day)
+            if self.scheduled_snapshots is not None and (snapshot := cached(self.archive_path, day)):
+                self.scheduled_snapshots[day] = {field: snapshot.get(field) for field in SCHEDULE_FIELDS}
             self.last_update = {"date": day, "fetched_at": db.now_iso()}
 
         self.day = day

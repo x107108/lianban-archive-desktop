@@ -50,23 +50,34 @@ def refresh(path=db.DEFAULT_DB, *, now=None, stop=None):
 
         # Bound each calendar request below its 1,000-bar response limit, even
         # when a new installation needs to catch up several years.
-        fresh_days, raw_paths = set(), []
+        fresh_days, calendar_raw_path, errors = set(), None, []
         cursor = datetime.fromisoformat(start).date()
         finish = datetime.fromisoformat(end).date()
         while cursor <= finish:
             if stop and stop.is_set():
                 return
             chunk_end = min(cursor + timedelta(days=365), finish)
-            days, raw = trading_dates(cursor.isoformat(), chunk_end.isoformat(), raw_dir=raw_dir)
+            try:
+                days, calendar_raw_path = trading_dates(cursor.isoformat(), chunk_end.isoformat(), raw_dir=raw_dir)
+            except ProviderError as exc:
+                errors.append(f"辅助交易日历暂不可用（{exc}）")
+                # Verified intraday pools establish session dates only. Fetch
+                # the closing records separately, subject to the usual cutoff.
+                fresh_days.update(row[0] for row in conn.execute(
+                    "SELECT date FROM live_pools WHERE date BETWEEN ? AND ?", (cursor.isoformat(), end)))
+                break
             fresh_days.update(days)
-            raw_paths.append(raw)
             cursor = chunk_end + timedelta(days=1)
         calendar = sorted(set(settings.get("calendar_dates") or []) | fresh_days)
-        db.set_settings(conn, range_end=max(settings["range_end"], end),
-                        calendar_dates=calendar, calendar_source=CALENDAR_SOURCE,
-                        calendar_url=CALENDAR_URL, calendar_raw_path=raw_paths[-1],
-                        source=SUMMARY_SOURCE, source_url=POOL_URL, scope_note=SCOPE_NOTE, method_note=METHOD_NOTE)
         expected = [day for day in calendar if settings["range_start"] <= day <= end]
+        # A calendar outage cannot turn unverified days into gaps. Keep retrying
+        # already confirmed sessions without advancing the archive past them.
+        verified_end = max(expected, default=settings["range_end"]) if errors else end
+        calendar_metadata = ({"calendar_source": CALENDAR_SOURCE, "calendar_url": CALENDAR_URL,
+                              "calendar_raw_path": calendar_raw_path} if calendar_raw_path else {})
+        db.set_settings(conn, range_end=max(settings["range_end"], verified_end), calendar_dates=calendar,
+                        source=SUMMARY_SOURCE, source_url=POOL_URL, scope_note=SCOPE_NOTE, method_note=METHOD_NOTE,
+                        **calendar_metadata)
         statuses = {r["date"]: dict(r) for r in conn.execute("SELECT date,status,fetched_at,source FROM days")}
         # Retry every known gap. Recheck recent successful snapshots hourly for
         # source corrections, without rewriting unchanged facts or tag overrides.
@@ -92,7 +103,6 @@ def refresh(path=db.DEFAULT_DB, *, now=None, stop=None):
         candidates.reverse()
         # CLS supplies one latest pool, so try it only for the newest unresolved past session.
         cls_day = next((day for day in candidates if day < today and statuses.get(day, {}).get("status") != "ok"), None)
-        errors = []
         for index, day in enumerate(candidates):
             if stop and stop.is_set():
                 return

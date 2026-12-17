@@ -194,6 +194,30 @@ class Refresher(MetadataRefresher):
         super().__init__(path, prefix="shareholder", refresh_callback=refresh)
 
 
+def top10_float_holdings(conn, codes, day):
+    """Sum complete local float-holder snapshots for the selected trade day."""
+    codes = list(dict.fromkeys(codes))
+    if not codes:
+        return {}
+    placeholders = ",".join("?" for _ in codes)
+    grouped = {}
+    for code, report_date, ratio in conn.execute(f"""
+        SELECT p.code, p.report_date, h.holding_ratio
+        FROM shareholder_profiles p JOIN stock_shareholders h
+            ON h.code=p.code AND h.scope=p.scope AND h.report_date=p.report_date
+        WHERE p.scope='float' AND p.ratio_checked AND p.report_date<>'' AND p.report_date<=?
+            AND p.code IN ({placeholders})
+        """, (day, *codes)):
+        grouped.setdefault((code, report_date), []).append(ratio)
+    result = {}
+    for (code, report_date), ratios in grouped.items():
+        if len(ratios) == 10 and None not in ratios:
+            ratio = math.fsum(ratios)
+            if 0 <= ratio <= 100:
+                result[code] = {"top10_float_holder_ratio": ratio, "top10_float_holder_report_date": report_date}
+    return result
+
+
 def limit_ups_on_date(conn, day=None, *, include_live=True, now=None):
     current = (now or datetime.now(db.TZ)).astimezone(db.TZ)
     day = day or current.date().isoformat()

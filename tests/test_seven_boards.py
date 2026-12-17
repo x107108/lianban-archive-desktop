@@ -93,7 +93,11 @@ class SevenBoardTests(unittest.TestCase):
         self.assertEqual((days[-1]["interval"], days[-1]["points"]), (5, prices))
         self.assertEqual(data["board_types"][6]["broken"], 1)
         self.assertEqual(data["board_types"][6]["opened"], 1)
-        self.assertEqual(data["yearly_sealed"], {"2026": 2})
+        self.assertEqual(data["yearly_sealed"], {"2026": 1})
+        self.assertEqual(data["board_types"][0]["unknown"], 3)
+        yearly = data["board_types_by_year"]["2026"]
+        self.assertEqual(yearly[0]["unknown"], 2)
+        self.assertEqual(yearly[6], {"one_price": 0, "t_shape": 0, "intraday": 0, "broken": 1, "unknown": 1, "opened": 1})
 
     def test_one_response_includes_the_whole_archive(self):
         path = Path(__file__).parent / "test-data" / ("seven-" + uuid4().hex) / "archive.sqlite3"
@@ -104,6 +108,23 @@ class SevenBoardTests(unittest.TestCase):
         data = app.read_api(SimpleNamespace(db_path=path), "/api/seven-boards")
         self.assertEqual(data["total"], 13)
         self.assertEqual([row["date"] for row in data["rows"]], ["2026-10-21"] + ["2026-10-20"] * 12)
+        self.assertEqual(data["board_types"][6]["unknown"], 13)
+        self.assertEqual(data["yearly_sealed"], {})
+        self.assertEqual(data["board_types_by_year"], {})
+
+    def test_missing_first_board_keeps_cycle_only_in_overall_counts(self):
+        path = Path(__file__).parent / "test-data" / ("seven-" + uuid4().hex) / "archive.sqlite3"
+        dates = ["2025-12-31", "2026-01-05", "2026-01-06", "2026-01-07", "2026-01-08", "2026-01-09"]
+        with closing(db.connect(path)) as archive:
+            for boards, day in enumerate(dates, 2):
+                db.save_day(archive, day, [{"code": "600001", "name": "示例", "boards": boards,
+                                            "first_time": "10:00:00"}], "synthetic")
+        data = app.read_api(SimpleNamespace(db_path=path), "/api/seven-boards")
+        self.assertEqual(data["total"], 1)
+        self.assertIsNone(data["rows"][0]["days"][0])
+        self.assertEqual([counts["intraday"] for counts in data["board_types"]], [0] + [1] * 6)
+        self.assertEqual(data["yearly_sealed"], {})
+        self.assertEqual(data["board_types_by_year"], {})
 
     def test_verified_halt_keeps_stock_whose_source_heights_all_stay_below_six(self):
         path = Path(__file__).parent / "test-data" / ("seven-" + uuid4().hex) / "archive.sqlite3"
@@ -119,16 +140,37 @@ class SevenBoardTests(unittest.TestCase):
         self.assertEqual(data["total"], 1)
         self.assertEqual([day["boards"] for day in data["rows"][0]["days"]], list(range(1, 8)))
 
-    def test_yearly_seal_counts_deduplicate_within_year_and_follow_filters(self):
+    def test_yearly_counts_follow_first_board_across_new_year_and_deduplicate_only_sealed_codes(self):
         path = Path(__file__).parent / "test-data" / ("seven-" + uuid4().hex) / "archive.sqlite3"
-        normal = {"code": "600001", "name": "示例", "boards": 7}
-        st = {"code": "600002", "name": "ST示例", "boards": 7, "open_times": 1}
+        normal = {"code": "600001", "name": "示例", "first_time": "10:00:00", "open_times": 0}
+        st = {"code": "600002", "name": "ST示例", "first_time": "09:25:00", "open_times": 1}
+        cycles = [
+            (["2024-12-16", "2024-12-17", "2024-12-18", "2024-12-19", "2024-12-20", "2024-12-23", "2024-12-24"], [st]),
+            (["2025-12-25", "2025-12-26", "2025-12-29", "2025-12-30", "2025-12-31", "2026-01-05", "2026-01-06"], [normal]),
+            (["2026-01-08", "2026-01-09", "2026-01-12", "2026-01-13", "2026-01-14", "2026-01-15", "2026-01-16"], [normal, st]),
+            (["2026-10-13", "2026-10-14", "2026-10-15", "2026-10-16", "2026-10-19", "2026-10-20", "2026-10-21"], [normal]),
+        ]
         with closing(db.connect(path)) as archive:
-            for day, stocks in (("2025-10-21", [normal]), ("2026-02-20", [normal, st]), ("2026-10-21", [normal])):
-                db.save_day(archive, day, stocks, "synthetic")
+            for dates, stocks in cycles:
+                for boards, day in enumerate(dates, 1):
+                    db.save_day(archive, day, [{**stock, "boards": boards} for stock in stocks], "synthetic")
         server = SimpleNamespace(db_path=path)
-        self.assertEqual(app.read_api(server, "/api/seven-boards")["yearly_sealed"], {"2025": 1, "2026": 1})
-        self.assertEqual(app.read_api(server, "/api/seven-boards?exclude_st=0")["yearly_sealed"], {"2025": 1, "2026": 2})
+        data = app.read_api(server, "/api/seven-boards")
+        self.assertEqual(data["total"], 3)
+        cross_year = data["rows"][-1]
+        self.assertEqual(cross_year["initials"], "SL")
+        self.assertEqual((cross_year["days"][0]["date"], cross_year["date"]), ("2025-12-25", "2026-01-06"))
+        self.assertEqual(data["yearly_sealed"], {"2024": 0, "2025": 1, "2026": 1})
+        yearly = data["board_types_by_year"]
+        self.assertEqual(len(yearly["2024"]), 7)
+        self.assertTrue(all(not any(counts.values()) for counts in yearly["2024"]))
+        self.assertEqual([counts["intraday"] for counts in yearly["2025"]], [1] * 7)
+        self.assertEqual([counts["intraday"] for counts in yearly["2026"]], [2] * 7)
+        self.assertEqual([counts["intraday"] for counts in data["board_types"]], [3] * 7)
+        with_st = app.read_api(server, "/api/seven-boards?exclude_st=0")
+        self.assertEqual(with_st["yearly_sealed"], {"2024": 1, "2025": 1, "2026": 2})
+        self.assertEqual(with_st["board_types_by_year"]["2024"][6]["opened"], 1)
+        self.assertEqual(with_st["board_types_by_year"]["2026"][6]["t_shape"], 1)
 
     def test_default_filters_and_board_types_share_the_same_cohort(self):
         path = Path(__file__).parent / "test-data" / ("seven-" + uuid4().hex) / "archive.sqlite3"
@@ -137,6 +179,9 @@ class SevenBoardTests(unittest.TestCase):
                   ("600005", "*ST示例", "09:25:00", 0), ("301001", "创业板示例", "09:25:00", 1),
                   ("920871", "北交所示例", "09:25:00", 0), ("836871", "历史代码示例", "09:30:00", 1)]
         with closing(db.connect(path)) as archive:
+            for boards, day in enumerate((13, 14, 15, 16, 19, 20), 1):
+                db.save_day(archive, f"2026-10-{day}", [{"code": code, "name": name, "boards": boards}
+                                                        for code, name, *_ in stocks], "synthetic")
             db.save_day(archive, "2026-10-21",
                         [{"code": code, "name": name, "boards": 7, "first_time": first_time, "open_times": opens}
                          for code, name, first_time, opens in stocks], "synthetic")
@@ -145,14 +190,17 @@ class SevenBoardTests(unittest.TestCase):
         self.assertEqual(data["total"], 4)
         self.assertEqual(data["board_types"][0]["unknown"], 4)
         self.assertEqual(data["board_types"][6], {"one_price": 1, "t_shape": 1, "intraday": 1, "broken": 0, "unknown": 1, "opened": 2})
+        self.assertEqual(data["board_types_by_year"], {"2026": data["board_types"]})
         self.assertEqual(app.read_api(server, "/api/seven-boards?exclude_st=0")["board_types"][6]["one_price"], 2)
         self.assertEqual(app.read_api(server, "/api/seven-boards?exclude_gem=0")["board_types"][6]["t_shape"], 2)
         all_rows = app.read_api(server, "/api/seven-boards?exclude_st=0&exclude_gem=0")
         self.assertEqual(len(all_rows["rows"]), 6)
+        self.assertEqual(all_rows["board_types_by_year"], {"2026": all_rows["board_types"]})
         self.assertTrue(all(sum(counts.values()) - counts["opened"] == 6 for counts in all_rows["board_types"]))
         with_bse = app.read_api(server, "/api/seven-boards?exclude_bse=0")
         self.assertEqual({row["code"] for row in with_bse["rows"]} - {row["code"] for row in data["rows"]}, {"920871", "836871"})
         self.assertEqual(with_bse["yearly_sealed"], {"2026": 6})
+        self.assertEqual(with_bse["board_types_by_year"], {"2026": with_bse["board_types"]})
         self.assertEqual(with_bse["board_types"][6]["one_price"], 2)
         self.assertEqual(with_bse["board_types"][6]["t_shape"], 2)
         self.assertNotEqual(app.seven_query_key("exclude_bse=0"), app.seven_query_key(""))

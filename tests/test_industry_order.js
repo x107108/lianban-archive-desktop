@@ -50,6 +50,11 @@ assert.deepEqual(headers(context.renderIndustryColumns(tie)).slice(0, 2), ["领�
   "global tag order is only a stable fallback for equal daily heights and counts");
 
 const day = "2026-10-22";
+const preferences = new Map();
+context.PersonalPreferences = {
+  read: key => preferences.get(key),
+  write: (key, value) => preferences.set(key, JSON.parse(JSON.stringify(value))),
+};
 context.state.meta.capabilities = {manage_tags: true};
 const board = {scrollLeft: 0, focus(options) {this.focusOptions = options;}};
 context.$ = id => id === "trade-date" ? {value: day} : {querySelector: () => board};
@@ -57,7 +62,7 @@ context.window = {scrollX: 0, scrollY: 640, scrollTo(position) {this.restored = 
 context.updateIndustryNavigation = () => {};
 let ordered;
 context.renderDateDetails = () => {ordered = context.renderIndustryColumns(rows, counts, {day});};
-const toggleDeferred = label => context.toggleDeferredIndustryColumn({dataset: {deferIndustry: context.industryColumnKey([label])},
+const toggleDeferred = (...labels) => context.toggleDeferredIndustryColumn({dataset: {deferIndustry: context.industryColumnKey(labels)},
   closest: () => ({scrollLeft: 280}), matches: () => true});
 const normal = headers(full).slice(0, expected.length);
 const tiers = [5, 3, 2, 1];
@@ -88,7 +93,9 @@ for (const height of tiers) {
   assert.match(priorityButton(ordered, height, "领涨甲"), /恢复<\/button>$/, "the earlier deferred column retains its state after another column moves past it");
   assert.match(priorityButton(ordered, height, "领涨乙"), /恢复<\/button>$/);
 }
-assert.equal(context.renderIndustryColumns(rows, counts, {day}), ordered, "a refresh keeps the order and button states for this date");
+assert.deepEqual(preferences.get("deferred_industry_columns"), {[`${day}/up`]: ["领涨甲", "领涨乙"]});
+context.state = {grouping: "industry", meta: context.state.meta};
+assert.equal(context.renderIndustryColumns(rows, counts, {day}), ordered, "a fresh page restores the order and button states for this date");
 const previousDay = context.renderIndustryColumns(rows, counts, {day: "2026-10-21"});
 const down = context.renderIndustryColumns(rows, counts, {day, limitDown: true});
 for (const otherView of [previousDay, down]) {
@@ -106,9 +113,56 @@ toggleDeferred("领涨乙");
 assert.equal(ordered, initialOrder, "restoring all deferred columns recovers the original display and button states");
 assert.equal(context.industryColumnKey(["甲", "乙"]), context.industryColumnKey(["乙", "甲"]));
 
+const merged = [stock(1, ["中央国资", "汽车"]), stock(1, ["中央国资", "汽车"]), stock(1, ["能源"]), stock(1, ["能源"])];
+const split = [...merged, stock(1, ["中央国资"])];
+const labelsFor = list => headers(context.renderIndustryColumns(list, null, {day}));
+toggleDeferred("中央国资");
+assert.deepEqual(labelsFor(merged), ["能源", "中央国资 / 汽车"]);
+assert.match(context.renderIndustryColumns(merged, null, {day}), /aria-label="恢复中央国资 \/ 汽车的原排序"/);
+assert.equal(labelsFor(split).at(-1), "中央国资");
+toggleDeferred("汽车", "中央国资");
+assert.deepEqual(preferences.get("deferred_industry_columns"), {}, "restoring the merged column clears its saved labels");
+toggleDeferred("汽车", "中央国资");
+assert.deepEqual(labelsFor(split), ["能源", "中央国资", "汽车"], "both deferred sectors stay behind the rest after a split");
+toggleDeferred("中央国资");
+assert.deepEqual(labelsFor(split), ["中央国资", "能源", "汽车"]);
+toggleDeferred("汽车");
+
+const brokenRows = [leaderA, shared, leaderB, stock(0, [])].map((row, index) => ({
+  ...row, stock_type: "broken", boards: 0, broken_time: ["10:30", "09:40", "11:00", "10:00"][index],
+}));
+const renderBroken = (date = day) => context.renderIndustryColumns(brokenRows, null, {day: date, limitBroken: true});
+context.state.dateDetail = "broken";
+context.renderDateDetails = () => {ordered = renderBroken();};
+const brokenInitial = renderBroken();
+const brokenLabels = headers(brokenInitial);
+assert.deepEqual(brokenLabels, ["领涨乙", "领涨甲", "独苗"]);
+assert.match(brokenInitial, /data-add-sector-tag="领涨乙"[^>]*>.*?添加<\/button><button[^>]+aria-label="将领涨乙移到最右侧"/);
+assert.doesNotMatch(brokenInitial.split('data-group-label="独苗"')[1], /data-add-sector-tag|data-defer-industry/);
+assert.doesNotMatch(brokenInitial, /data-board-height|data-industry-sort/);
+toggleDeferred("领涨乙");
+assert.deepEqual(headers(ordered), ["领涨甲", "独苗", "领涨乙"]);
+assert.match(ordered, /aria-label="恢复领涨乙的原排序"/);
+const moved = ordered.split('data-group-label="领涨乙"')[1];
+assert.deepEqual([...moved.matchAll(/data-card-code="([^"]+)"/g)].map(match => match[1]), [shared.code, leaderB.code],
+  "置后不改变板块内的炸板时间顺序");
+assert.equal(renderBroken(), ordered, "刷新仍保留当天炸板页签的置后顺序");
+assert.equal(renderBroken("2026-10-21"), brokenInitial);
+assert.equal(context.renderIndustryColumns(rows, counts, {day}), initialOrder);
+assert.equal(context.renderIndustryColumns(rows, counts, {day, limitDown: true}), down);
+toggleDeferred("领涨乙");
+assert.equal(ordered, brokenInitial);
+context.state.meta.capabilities.manage_tags = false;
+assert.doesNotMatch(renderBroken(), /data-add-sector-tag|data-defer-industry/);
+context.state.meta.capabilities.manage_tags = true;
+for (const grouping of ["region", "code", "pinyin"]) {
+  context.state.grouping = grouping;
+  assert.doesNotMatch(renderBroken(), /data-add-sector-tag|data-defer-industry/);
+}
+
 context.state.grouping = "region";
 const regions = [{...leaderA, registered_province: "上海"}, {...shared, registered_province: "北京"}];
-assert.deepEqual(headers(context.renderIndustryColumns(regions, counts)).slice(0, 2), ["上海", "北京"],
-  "region mode uses its own stocks rather than concept-tag context");
+assert.deepEqual(headers(context.renderIndustryColumns(regions, counts)), ["北京", "上海"],
+  "region mode orders provinces by pinyin even when a later province has the higher board");
 assert.doesNotMatch(context.renderIndustryColumns(regions, counts, {day}), /data-defer-industry/);
 console.log("Daily industry leader hierarchy, follower counts and alignment, first-board-only priority, board filters and stable ties: passed.");

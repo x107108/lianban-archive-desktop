@@ -5,7 +5,7 @@ const context = vm.createContext({
   renderStockNote: () => '', canEditTags: () => false, renderShareholderIcon: () => ''
 });
 vm.runInContext(source.slice(source.indexOf('function escapeHTML'), source.indexOf('function debounce')), context);
-vm.runInContext(source.slice(source.indexOf('function stockCardTagsHTML'), source.indexOf('function codeDigits')), context);
+vm.runInContext(source.slice(source.indexOf('function regionLabels'), source.indexOf('function codeDigits')), context);
 vm.runInContext(source.slice(source.indexOf('function renderStockCard'), source.indexOf('function renderSuspensionNote')), context);
 const stock = {code: '600001', name: '测试股份'};
 assert.ok(!context.renderStockCard(stock).includes('疑似横单'));

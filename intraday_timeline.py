@@ -15,6 +15,7 @@ import intraday
 import leader_auctions
 import live_pool
 import market_values
+import provider
 
 SEAL_KINDS = ("seal", "relock", "last_seal")
 
@@ -27,10 +28,31 @@ def cached_seal_times(archive_path, day):
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='seal_times'").fetchone():
             return None
         row = conn.execute("SELECT stocks_json,source,fetched_at,raw_path FROM seal_times WHERE date=?", (day,)).fetchone()
-    return {"stocks": json.loads(row[0]), "source": row[1], "fetched_at": row[2], "raw_path": row[3]} if row else None
+    if not row:
+        return None
+    stocks_json, source, fetched_at, raw_path = row
+    stocks = json.loads(stocks_json)
+    fields = ("total_market_cap", "open_times")
+    if source == provider.EASTMONEY_SEAL_SOURCE and raw_path and any(
+        stock.get(field) is None for stock in stocks.values() for field in fields
+    ):
+        # Older cache rows omitted these fields from the saved response.
+        raw = path.parent / "raw" / Path(raw_path).name
+        try:
+            records = provider.normalize_eastmoney_seal_times(json.loads(raw.read_text(encoding="utf-8")), day, str(raw))
+        except (OSError, ValueError, provider.ProviderError):
+            records = []
+        for record in records:
+            stock = stocks.get(record["code"])
+            if not stock or not stock.get("close") or cents(stock["close"]) != cents(record["close"]):
+                continue
+            for field in fields:
+                if stock.get(field) is None and record.get(field) is not None:
+                    stock[field] = record[field]
+    return {"stocks": stocks, "source": source, "fetched_at": fetched_at, "raw_path": raw_path}
 
 
-def collect_seal_times(archive_path, day, *, force=False, details=False):
+def collect_seal_times(archive_path, day, *, force=False, details=False, after_close=False):
     """Supplement source clocks for confirmed and provisional pools."""
     intraday.validate_day(day)
     now = datetime.now(db.TZ)
@@ -48,7 +70,6 @@ def collect_seal_times(archive_path, day, *, force=False, details=False):
     needs_details = details and cached and any("total_market_cap" not in row for row in cached["stocks"].values())
     if fresh and not needs_details:
         return {"date": day, "count": len(cached["stocks"]), "cached": True}
-    import provider
     raw_dir = intraday.store_path(archive_path).parent / "raw"
     raw_path = raw_dir / Path(cached["raw_path"]).name if cached and cached["raw_path"] else None
     result = backup = source_error = None
@@ -72,6 +93,10 @@ def collect_seal_times(archive_path, day, *, force=False, details=False):
     missing = {code for code, stock in pool.items() if stock["close"] and seal_second(stock["first_time"]) is None
                and not any(matches_clock_price(stock, row) and seal_second(row.get("first_time")) is not None
                            for row in (saved.get(code), primary.get(code)))}
+    if after_close:
+        missing.update(code for code, stock in pool.items() if stock["close"] and seal_second(stock["last_time"]) is None
+                       and not any(matches_clock_price(stock, row) and seal_second(row.get("last_time")) is not None
+                                   for row in (saved.get(code), primary.get(code))))
     supplements = {}
     if missing or not primary:
         try:
@@ -106,9 +131,19 @@ def collect_seal_times(archive_path, day, *, force=False, details=False):
             fallback = code in supplements
             clocks = {key: row.get(key) for key in ("close", "first_time", "last_time", "open_times", "total_market_cap")}
             clocks["clock_source"] = backup.source if fallback else result.source
+            if fallback:
+                preferred = primary.get(code) or previous
+                if (matches_clock_price(row, preferred) and seal_second(preferred.get("first_time")) is not None
+                        and seal_second(preferred.get("last_time")) is None):
+                    clocks.update(first_time=preferred["first_time"], clock_source=preferred.get("clock_source", result.source if result else backup.source))
+                    if clocks.get("last_time") and clocks["first_time"] > clocks["last_time"]:
+                        clocks["last_time"] = None
             if matches_clock_price(row, previous):
                 known_first = seal_second(previous.get("first_time"))
                 if fallback and known_first is not None:
+                    if (after_close and not previous.get("last_time") and clocks.get("last_time")
+                            and previous["first_time"] <= clocks["last_time"]):
+                        previous["last_time"] = clocks["last_time"]
                     continue
                 if seal_second(clocks["first_time"]) is None and known_first is not None:
                     clocks["clock_source"] = previous["clock_source"]
@@ -126,16 +161,24 @@ def collect_seal_times(archive_path, day, *, force=False, details=False):
     return {"date": day, "count": len(stocks), "cached": False}
 
 
-def leader_auction_candidates(archive_path, day, *, supplement_times=False):
+def leader_auction_candidates(archive_path, day, *, supplement_times=False, after_close=False):
     with closing(db.connect(archive_path)) as conn:
         snapshot = live_pool.snapshot(conn, day)
         rows = snapshot["records"] if snapshot else [dict(row) for row in conn.execute(
             "SELECT code,close,first_time,last_time FROM events WHERE date=?", (day,))]
     coverage = enrich_seal_times(archive_path, day, rows)
-    if supplement_times and coverage["missing"]:
+    def missing_clocks():
+        if not after_close:
+            return coverage["missing"]
+        return sum(seal_second(row.get("first_time")) is None or seal_second(row.get("last_time")) is None for row in rows)
+
+    if supplement_times and missing_clocks():
         from provider import ProviderError
         try:
-            collect_seal_times(archive_path, day, force=True)
+            if after_close:
+                collect_seal_times(archive_path, day, force=True, after_close=True)
+            else:
+                collect_seal_times(archive_path, day, force=True)
         except (ValueError, ProviderError) as exc:
             logging.warning("%s 早盘换手板自动采集 %s 封板时间暂未补齐：%s", db.now_iso(), day, exc)
         else:
@@ -145,7 +188,7 @@ def leader_auction_candidates(archive_path, day, *, supplement_times=False):
         second = seal_second(row.get("first_time"))
         if second is not None and 34200 <= second <= 41400 and row.get("close"):
             candidates.append((second, row["code"]))
-    return [code for _, code in sorted(candidates)], coverage["missing"]
+    return [code for _, code in sorted(candidates)], missing_clocks()
 
 
 def collect_leader_auctions(archive_path, day, *, retry=False):

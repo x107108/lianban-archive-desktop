@@ -57,6 +57,31 @@ class LocalPreferenceTests(unittest.TestCase):
         self.assertEqual(self.request({"storage_id": first["storage_id"], "values": filters})[0], 200)
         self.assertEqual(self.request()[1]["values"], filters)
 
+    def test_deferred_industries_round_trip_by_date_and_list(self):
+        _, first = self.request()
+        key = "deferred_industry_columns"
+        order = {"2026-12-14/up": ["中央国资", "汽车"], "2026-12-14/broken": ["能源"],
+                 "2026-12-11/down": ["消费"]}
+        body = {"storage_id": first["storage_id"], "values": {key: order}}
+        self.assertEqual(self.request(body)[0], 200)
+        for invalid in (["汽车"], {"2026-12-14/other": ["汽车"]}, {"2026-12-14/up": [1]}, {"up": ["能源"]}):
+            self.assertEqual(self.request({**body, "values": {key: invalid}})[0], 400)
+        self.assertEqual(self.request()[1]["values"][key], order)
+        self.assertEqual(self.request({**body, "values": {key: {}}})[0], 200)
+        self.assertEqual(self.request()[1]["values"][key], {})
+
+    def test_search_default_sort_is_optional_and_validated(self):
+        _, first = self.request()
+        self.assertNotIn("search_default_sort", first["values"])
+        for mode in ("subgroup", "time"):
+            values = {"search_default_sort": mode}
+            self.assertEqual(self.request({"storage_id": first["storage_id"], "values": values})[0], 200)
+            self.assertEqual(self.request()[1]["values"], values)
+        for invalid in ("unknown", ["time"], {"sort": "time"}, True, None):
+            values = {"search_default_sort": invalid}
+            self.assertEqual(self.request({"storage_id": first["storage_id"], "values": values})[0], 400)
+        self.assertEqual(self.request()[1]["values"], {"search_default_sort": "time"})
+
     def test_validates_before_saving_and_refuses_stale_or_external_writes(self):
         _, state = self.request()
         body = {"storage_id": state["storage_id"], "values": {"relation_height": 800}}

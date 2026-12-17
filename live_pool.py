@@ -25,10 +25,13 @@ def next_check_at(now=None):
     return current.replace(second=0, microsecond=0) + timedelta(minutes=1)
 
 
-def minute_refresh_due(day, fetched_at, *, now=None):
+def minute_refresh_due(day, fetched_at, *, now=None, on_minute_tick=False):
     current = (now or datetime.now(db.TZ)).astimezone(db.TZ)
     if day != current.date().isoformat() or current.weekday() >= 5:
         return False
+    if on_minute_tick:
+        minute = current.replace(second=0, microsecond=0)
+        return polling_time(current) and (not fetched_at or datetime.fromisoformat(fetched_at) < minute)
     # Catch up the final bar even when the service is reopened after 15:30.
     if current.time() >= time(15) and (not fetched_at or datetime.fromisoformat(fetched_at).astimezone(db.TZ).time() < time(15)):
         return True
@@ -87,6 +90,14 @@ def metadata(conn, *, now=None, include_limit_ups=False):
               "checked_at": settings.get("live_update_checked_at"), "count": len(pool["records"]) if pool else None,
               "note": NOTE, "error": settings.get("live_update_error"),
               "stale": bool(pool and current - datetime.fromisoformat(pool["fetched_at"]) > timedelta(minutes=3))}
+    # Allow a search before there is evidence of a trading session. Keep
+    # this date out of the market calendar, minute charts and closing archive.
+    if current.weekday() < 5 and latest != today:
+        news_at = current.replace(hour=9, minute=0, second=0, microsecond=0)
+        if current < news_at:
+            result["news_opens_in_ms"] = int((news_at - current).total_seconds() * 1000) + 1
+        elif not conn.execute("SELECT 1 FROM days WHERE date=? AND status='ok'", (today,)).fetchone():
+            result["news_date"] = today
     if include_limit_ups:
         result["limit_ups"] = [{"code": row["code"], "boards": row["boards"]} for row in pool["records"] if row.get("boards")] if pool else []
     return result
@@ -100,27 +111,37 @@ def refresh(path=db.DEFAULT_DB, *, now=None):
     today = current.date().isoformat()
     with closing(db.connect(path)) as conn:
         settings = db.get_settings(conn)
-        if not polling_time(current):
+        if not polling_time(current) or conn.execute("SELECT 1 FROM days WHERE date=? AND status='ok'", (today,)).fetchone():
             # An idle heartbeat carries no new quote and invalidates cached history.
             if settings.get("live_update_status") != "paused":
                 db.set_settings(conn, live_update_status="paused", live_update_checked_at=checked_at)
             return
         raw_dir = Path(path).resolve().parent / "raw"
+        calendar_error = None
         try:
             # An index's first daily bar can arrive after 09:30. Cache positive
             # evidence for the day; retry a negative result on the next minute.
             if settings.get("live_calendar_date") != today or not settings.get("live_is_trading_day"):
-                dates, _ = trading_dates((current.date() - timedelta(days=14)).isoformat(), today, raw_dir=raw_dir)
-                db.set_settings(conn, live_calendar_date=today, live_is_trading_day=today in dates)
-            else:
-                dates = [today] if settings.get("live_is_trading_day") else []
-            if today not in dates or conn.execute("SELECT 1 FROM days WHERE date=? AND status='ok'", (today,)).fetchone():
-                db.set_settings(conn, live_update_status="paused", live_update_checked_at=checked_at)
-                return
+                try:
+                    dates, _ = trading_dates((current.date() - timedelta(days=14)).isoformat(), today, raw_dir=raw_dir)
+                except ProviderError as exc:
+                    # A nonempty pool with every record dated today can independently confirm the session.
+                    calendar_error = str(exc)
+                else:
+                    db.set_settings(conn, live_calendar_date=today, live_is_trading_day=today in dates)
+                    if today not in dates:
+                        db.set_settings(conn, live_update_status="paused", live_update_checked_at=checked_at, live_update_error=None)
+                        return
             result = fetch_live_day(today, raw_dir=raw_dir, now=current)
-            saved = save_snapshot(conn, result, now=current)
+            # Use the response time, not the beginning of a possibly delayed poll.
+            saved = save_snapshot(conn, result, now=now)
+            if calendar_error is not None:
+                if not saved:
+                    raise ProviderError(f"辅助交易日历暂不可用（{calendar_error}），盘中池尚未确认当日行情")
+                db.set_settings(conn, live_calendar_date=today, live_is_trading_day=True)
             db.set_settings(conn, live_update_status="current" if saved else "waiting",
                             live_update_checked_at=checked_at, live_update_error=None)
+            return today if saved else None
         except (ProviderError, ValueError) as exc:
             db.set_settings(conn, live_update_status="error", live_update_checked_at=checked_at, live_update_error=str(exc))
 

@@ -113,7 +113,8 @@ result.querySelector = () => null;
   assert.match(firstBoard.marker, /title="最新交易日 2026.11.24 涨停 · 2 板">11.24 涨停<\/span>/);
   assert.match(result.innerHTML, /data-stock-detail-link href="\?date=2026-07-28&amp;code=000001" target="_blank" rel="noopener noreferrer"/);
   assert.ok(!result.innerHTML.includes("data-stock-code=") && !result.innerHTML.includes("data-edit-stock-"), "modal links bypass in-page navigation and cards are read-only");
-  for (const text of ["测试&lt;&amp;股", "新能源 / 光伏", "黑名单", "stock-bond-badge", "江苏", ">YB</span>", rows[2].note]) {
+  assert.doesNotMatch(result.innerHTML, />黑名单</);
+  for (const text of ["测试&lt;&amp;股", "新能源 / 光伏", "blacklisted-stock", "stock-bond-badge", "江苏", ">YB</span>", rows[2].note]) {
     assert.ok(result.innerHTML.includes(text), `complete card metadata: ${text.slice(0, 25)}`);
   }
   assert.equal(JSON.stringify(rows), before, "sorting does not mutate stored records");

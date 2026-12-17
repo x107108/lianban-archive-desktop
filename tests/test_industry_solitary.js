@@ -87,5 +87,5 @@ const privateParent = [stock('000041', 1, ['银行', '共同']), stock('000042',
 assert.deepEqual(headers(context.renderIndustryColumns(privateParent)), ['共同'], 'a private parent sector also cannot bypass first-board deduplication');
 assert.equal(JSON.stringify(chutianRows), chutianBefore, 'deduplication never rewrites original stock tags or facts');
 context.state.grouping = "region";
-assert.deepEqual(headers(context.renderIndustryColumns(rows)), [6, 5, 1].map(() => "北京"), "region categories do not inherit solitary-tag rules");
+assert.deepEqual(headers(context.renderIndustryColumns(rows)), ["北京"], "the province contains all board heights outside the solitary-tag rules");
 console.log("Solitary industry category: complete-stock tag union, any-shared-tag exclusion, pre-display classification, full-day filters, final placement and regrouping: passed.");

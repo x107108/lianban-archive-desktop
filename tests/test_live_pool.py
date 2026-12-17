@@ -153,6 +153,83 @@ class LivePoolTests(unittest.TestCase):
             resumed.refresh()
             self.assertEqual(attempt.call_count, 6)
 
+    def test_post_close_gaps_remain_scheduled_across_service_restart_and_new_sessions(self):
+        older = "2026-10-23"
+        with closing(db.connect(self.path)) as conn:
+            db.save_day(conn, older, [{**self.row, "date": older}], provider.SOURCE)
+            db.set_settings(conn, calendar_dates=[older, self.previous, self.day])
+        worker = leader_refresh.Refresher(self.path)
+        with patch.object(worker, "collect_closing_day", side_effect=lambda day, confirmed: day != older) as collect, \
+                patch.object(leader_refresh, "monotonic", return_value=0) as timer:
+            worker.refresh_closing(self.previous)
+            self.assertEqual([call.args for call in collect.call_args_list], [(self.previous, True), (older, True)])
+            timer.return_value = 299
+            worker.refresh_closing(self.previous)
+            self.assertEqual(collect.call_count, 2)
+
+        with closing(db.connect(self.path)) as conn:
+            db.save_day(conn, self.day, [self.row], provider.SOURCE)
+        restarted = leader_refresh.Refresher(self.path)
+        with patch.object(restarted, "collect_closing_day", return_value=True) as collect:
+            restarted.refresh_closing(self.day)
+            self.assertEqual([call.args for call in collect.call_args_list], [(self.day, True), (older, True)])
+            restarted.refresh_closing(self.day)
+            self.assertEqual(collect.call_count, 2)
+
+    def test_post_close_retry_retains_completed_sources_and_continues_after_one_fails(self):
+        worker = leader_refresh.Refresher(self.path)
+        with patch.object(leader_refresh.limit_down, "snapshot", return_value={"status": "ok"}) as down, \
+                patch.object(intraday, "broken_pool_view", return_value={"fetched_at": None}) as broken, \
+                patch.object(leader_refresh.intraday_sources, "fetch_broken_pool", side_effect=ValueError("not ready")) as fetch, \
+                patch.object(intraday_timeline, "leader_auction_candidates", return_value=([], 0)), \
+                patch.object(leader_refresh, "closing_market_values", return_value=True) as values, \
+                patch.object(leader_refresh.closing_speed, "cached", return_value={"scope": "all_a_shares", "status": "ok"}), \
+                self.assertLogs(level="WARNING"):
+            self.assertFalse(worker.collect_closing_day(self.previous, True))
+            fetch.assert_called_once_with(self.path, self.previous)
+            values.assert_called_once_with(self.path, self.previous, None)
+            broken.return_value = {"fetched_at": self.previous + "T15:35:00+08:00"}
+            self.assertTrue(worker.collect_closing_day(self.previous, True))
+            self.assertEqual(fetch.call_count, 1)
+            self.assertFalse(worker.collect_closing_day(self.previous, False))
+            self.assertEqual(down.call_count, 3)
+
+    def test_post_close_clock_collection_can_fill_missing_last_seal_from_dated_fallback(self):
+        with closing(db.connect(self.path)) as conn:
+            db.save_day(conn, self.previous, [{**self.row, "date": self.previous, "last_time": None}], provider.SOURCE)
+        fallback = provider.DayResult(self.previous, [{**self.row, "date": self.previous}], "ok", "", "", provider.EASTMONEY_SEAL_SOURCE)
+        with patch.object(provider, "_historical_day", side_effect=provider.ProviderError("unavailable")), \
+                patch.object(provider, "fetch_eastmoney_seal_times", return_value=fallback) as eastmoney:
+            self.assertEqual(intraday_timeline.leader_auction_candidates(self.path, self.previous, supplement_times=True, after_close=True),
+                             (["600001"], 0))
+        eastmoney.assert_called_once()
+
+    def test_search_date_opens_for_news_at_0900_without_confirming_a_session(self):
+        before = Clock.fromisoformat(self.day + "T00:59:42+00:00")
+        opening = Clock.fromisoformat(self.day + "T01:00:00+00:00")
+        with closing(db.connect(self.path)) as conn:
+            early = live_pool.metadata(conn, now=before)
+            self.assertNotIn("news_date", early)
+            self.assertAlmostEqual(early["news_opens_in_ms"], 18000, delta=1)
+            weekend = Clock.fromisoformat("2026-10-31T09:00:00+08:00")
+            self.assertNotIn("news_date", live_pool.metadata(conn, now=weekend))
+        with patch.object(Clock, "now", return_value=opening):
+            meta = app.read_api(SimpleNamespace(db_path=self.path), "/api/meta")
+            self.assertEqual(meta["live"]["news_date"], self.day)
+            self.assertEqual(meta["live"]["dates"], [])
+            self.assertIsNone(meta["live"]["date"])
+            self.assertFalse(meta["live"]["polling"])
+            self.assertNotIn(self.day, meta["minute_dates"])
+            self.assertEqual(meta["dates"], [self.previous])
+            self.assertEqual(meta["latest_date"], self.previous)
+        with patch.object(provider, "trading_dates") as calendar, patch.object(provider, "fetch_live_day") as fetch:
+            live_pool.refresh(self.path, now=opening)
+            calendar.assert_not_called()
+            fetch.assert_not_called()
+        self.save()
+        with closing(db.connect(self.path)) as conn:
+            self.assertNotIn("news_date", live_pool.metadata(conn))
+
     def test_snapshot_replaces_opened_stocks_without_entering_history_or_changing_edits(self):
         with closing(db.connect(self.path)) as conn:
             before = db.meta(conn)
@@ -265,11 +342,29 @@ class LivePoolTests(unittest.TestCase):
             self.assertEqual(meta["error"], "offline")
             self.assertEqual(meta["fetched_at"], self.now.isoformat(timespec="seconds"))
 
-    def test_calendar_failure_retries_instead_of_marking_holiday(self):
-        with patch.object(provider, "trading_dates", side_effect=provider.ProviderError("calendar offline")):
-            live_pool.refresh(self.path, now=self.now)
+    def test_verified_live_pool_confirms_session_during_calendar_outage(self):
+        with patch.object(provider, "trading_dates", side_effect=provider.ProviderError("calendar offline")), \
+                patch.object(provider, "fetch_live_day", return_value=self.result()):
+            self.assertEqual(live_pool.refresh(self.path, now=self.now), self.day)
         with closing(db.connect(self.path)) as conn:
-            self.assertNotIn("live_calendar_date", db.get_settings(conn))
+            meta = live_pool.metadata(conn)
+            self.assertTrue(meta["polling"])
+            self.assertEqual(meta["date"], self.day)
+            self.assertEqual(meta["count"], 1)
+            self.assertIsNone(meta["error"])
+            self.assertEqual(db.meta(conn)["latest_date"], self.previous)
+        calendar, fetch = self.run_refresh()
+        calendar.assert_not_called()
+        fetch.assert_called_once()
+
+    def test_calendar_failure_retries_instead_of_marking_holiday(self):
+        for result in [self.result([]), self.result([{**self.row, "date": self.previous}])]:
+            with patch.object(provider, "trading_dates", side_effect=provider.ProviderError("calendar offline")), \
+                    patch.object(provider, "fetch_live_day", return_value=result):
+                self.assertIsNone(live_pool.refresh(self.path, now=self.now))
+            with closing(db.connect(self.path)) as conn:
+                self.assertNotIn("live_calendar_date", db.get_settings(conn))
+                self.assertEqual(live_pool.metadata(conn)["dates"], [])
         calendar, fetch = self.run_refresh()
         calendar.assert_called_once()
         fetch.assert_called_once()

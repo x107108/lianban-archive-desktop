@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing
-from datetime import date, datetime
+from datetime import date, datetime, time
 import json
 import math
 from pathlib import Path
@@ -69,6 +69,9 @@ def connect(path):
         CREATE TABLE IF NOT EXISTS broken_pools (
             date TEXT PRIMARY KEY, stocks_json TEXT NOT NULL, source TEXT NOT NULL,
             fetched_at TEXT NOT NULL, raw_path TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS broken_detail_fallbacks (
+            date TEXT PRIMARY KEY, stocks_json TEXT NOT NULL, source TEXT NOT NULL, fetched_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS seven_minutes (
             date TEXT NOT NULL, code TEXT NOT NULL, previous_close REAL NOT NULL,
@@ -176,9 +179,13 @@ def normalize_eastmoney(payload, event):
     return points
 
 
+def stock_symbol(code):
+    prefix = "sh" if code.startswith("6") else "bj" if code.startswith(("4", "8", "92")) else "sz"
+    return prefix + code
+
+
 def normalize_tencent(payload, event):
-    prefix = "sh" if event["code"].startswith("6") else "bj" if event["code"].startswith(("4", "8", "92")) else "sz"
-    symbol = prefix + event["code"]
+    symbol = stock_symbol(event["code"])
     if not isinstance(payload, dict) or payload.get("code") != 0 or symbol not in payload.get("data", {}):
         raise ValueError("腾讯返回状态或股票代码不一致")
     days = payload["data"][symbol].get("data", [])
@@ -209,8 +216,11 @@ def save_session(conn, event, points, source, raw_path):
     prior = conn.execute("SELECT status,points_json FROM sessions WHERE date=? AND code=?", (event["date"], event["code"])).fetchone()
     if prior and prior["status"] == "ok" and status != "ok":
         return False
-    if prior and not {p["time"] for p in json.loads(prior["points_json"])}.issubset({p["time"] for p in points}):
-        return False
+    # A complete session can label the lunch boundary 11:30 instead of 13:00.
+    if prior and (status != "ok" or prior["status"] == "ok"):
+        prior_times = {p["time"] for p in json.loads(prior["points_json"])}
+        if not prior_times.issubset({p["time"] for p in points}):
+            return False
     with conn:
         conn.execute("""INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(date,code) DO UPDATE SET
             source=excluded.source,status=excluded.status,note=excluded.note,fetched_at=excluded.fetched_at,
@@ -277,7 +287,11 @@ def auction_view(archive_path, day, code):
             return missing
         result = dict(row)
         result["points"] = json.loads(result.pop("points_json"))
-        result.pop("raw_path", None)
+        # Older versions used "unavailable" for both a verified empty response
+        # and a failed request. Only a completed request saves the raw response.
+        raw = result.pop("raw_path", None)
+        if result["status"] == "failed" or (result["status"] == "unavailable" and result["fetched_at"] and not raw):
+            result.update(status="unavailable", retryable=True)
         return result
 
 
@@ -291,20 +305,46 @@ def trading_dates(conn, *, include_live=False):
     return sorted((day for day in known if isinstance(day, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) and day <= today), reverse=True)
 
 
-def broken_pool_view(archive_path, day):
+def broken_pool_view(archive_path, day, *, include_fallback=False):
     result = {"rows": [], "source": None, "fetched_at": None, "needs_collection": bool(day)}
     path = store_path(archive_path)
     if not day or not path.is_file():
         return result
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
         conn.row_factory = sqlite3.Row
-        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='broken_pools'").fetchone():
-            return result
-        row = conn.execute("SELECT * FROM broken_pools WHERE date=?", (day,)).fetchone()
+        tables = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE name IN ('broken_pools','broken_detail_fallbacks')")}
+        row = None
+        if "broken_pools" in tables:
+            row = conn.execute("SELECT * FROM broken_pools WHERE date=?", (day,)).fetchone()
+        # Only search and minute views can use a fallback. A verified primary close always wins.
+        close = f"{day}T15:00:00"
+        if include_fallback and "broken_detail_fallbacks" in tables and (not row or row["fetched_at"] < close):
+            backup = conn.execute("SELECT * FROM broken_detail_fallbacks WHERE date=?", (day,)).fetchone()
+            if backup and (not row or backup["fetched_at"] > row["fetched_at"]):
+                row = backup
     if row:
-        result.update(rows=json.loads(row["stocks_json"]), source=row["source"], fetched_at=row["fetched_at"],
-                      needs_collection=live_pool.minute_refresh_due(day, row["fetched_at"]))
+        stamp = row["fetched_at"]
+        now = db.now_iso()
+        due = live_pool.minute_refresh_due(day, stamp, now=datetime.fromisoformat(now))
+        result.update(rows=json.loads(row["stocks_json"]), source=row["source"], fetched_at=stamp,
+                      needs_collection=due or (include_fallback and stamp < close <= now))
     return result
+
+
+def minute_broken_pool(archive_path, day):
+    """Match search without treating a pre-close quote as a verified close."""
+    pool = broken_pool_view(archive_path, day, include_fallback=True)
+    if day and (pool["fetched_at"] or "") < f"{day}T15:00:00" <= db.now_iso():
+        for row in pool["rows"]:
+            row["close"] = row["pct_change"] = None
+    return pool
+
+
+def halted_codes(conn, day):
+    return {row[0] for row in conn.execute(
+        "SELECT code FROM suspension_records WHERE date=? AND full_day=1 "
+        "UNION SELECT code FROM verified_suspension_days WHERE date=?", (day, day))}
 
 
 def overview(archive_path, day=None, *, include_live=False):
@@ -329,9 +369,10 @@ def overview(archive_path, day=None, *, include_live=False):
         rows = [r for r in members.values() if not db.is_st_name(r["name"])]
         for start in range(0, len(rows), 250):
             db.enrich_industries(conn, rows[start:start + 250])
+        halted = halted_codes(conn, selected)
         pool = conn.execute("SELECT status,source FROM days WHERE date=?", (selected,)).fetchone()
     sessions, errors = _cached(archive_path, day=selected) if selected else ({}, {})
-    broken = broken_pool_view(archive_path, selected)
+    broken = minute_broken_pool(archive_path, selected)
     broken_stocks = {row["code"]: row for row in broken["rows"]}
     for row in rows:
         if not row["boards"] and row["code"] in broken_stocks:
@@ -339,9 +380,11 @@ def overview(archive_path, day=None, *, include_live=False):
         row["stock_type"] = "limit_up" if row["boards"] else "broken" if row["code"] in broken_stocks else "mainboard"
         cached = sessions.get((selected, row["code"]))
         row["initials"] = db.stock_initials(row["name"])
-        row.update(status=cached["status"] if cached else "missing", point_count=cached["point_count"] if cached else 0,
+        row.update(status="halted" if row["code"] in halted else cached["status"] if cached else "missing",
+                   point_count=cached["point_count"] if cached else 0,
                    source=cached["source"] if cached else None, error=errors.get((selected, row["code"]), ""))
     return {"date": selected, "dates": dates, "rows": rows, "total": len(rows),
+            "halted": sum(r["status"] == "halted" for r in rows),
             "ready": sum(r["status"] == "ok" for r in rows), "partial": sum(r["status"] == "partial" for r in rows),
             "missing": sum(r["status"] == "missing" for r in rows), "scope_note": SCOPE if universe else "主板目录尚未同步，当前仅展示本地已收录的非 ST 主板个股。",
             "provisional": bool(snapshot),
@@ -377,12 +420,13 @@ def stock_view(archive_path, day, code, *, include_live=False, cached_match=Fals
             row = dict(row)
             if not cached_match and db.is_st_name(row["name"]):
                 raise ValueError("分时数据已剔除 ST、*ST 股票")
+            halted = code in halted_codes(conn, day)
             db.enrich_industries(conn, [row])
             row["initials"] = db.stock_initials(row["name"])
             row["blacklisted"] = conn.execute("SELECT 1 FROM stock_blacklist WHERE code=?", (code,)).fetchone() is not None
     if row is None:
         raise ValueError("该股票不在沪深主板目录或本地分时档案中")
-    broken = next((stock for stock in broken_pool_view(archive_path, day)["rows"] if stock["code"] == code), None)
+    broken = next((stock for stock in minute_broken_pool(archive_path, day)["rows"] if stock["code"] == code), None)
     if not row["boards"] and broken:
         row.update(broken)
     row["stock_type"] = "limit_up" if row["boards"] else "broken" if broken else "mainboard"
@@ -395,20 +439,29 @@ def stock_view(archive_path, day, code, *, include_live=False, cached_match=Fals
         result.update(status=cached["status"], points=json.loads(cached["points_json"]), note=cached["note"],
                       previous_close=cached["previous_close"], source=cached["source"], fetched_at=cached["fetched_at"])
     result["reference_basis"] = "当日收盘价和涨幅推算"
-    if cached:
+    if cached or errors:
         path = store_path(archive_path)
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
             attempt = conn.execute("SELECT checked_at FROM attempts WHERE date=? AND code=?", (day, code)).fetchone()
-            result["refresh_checked_at"] = max(result["fetched_at"], attempt[0]) if attempt else result["fetched_at"]
-            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='session_context'").fetchone():
+            result["refresh_checked_at"] = max(result.get("fetched_at", ""), attempt[0] if attempt else "")
+            if cached and conn.execute("SELECT 1 FROM sqlite_master WHERE name='session_context'").fetchone():
                 context = conn.execute("SELECT reference_basis FROM session_context WHERE date=? AND code=?", (day, code)).fetchone()
                 if context:
                     result["reference_basis"] = context[0]
     result["auction"] = auction_view(archive_path, day, code)
-    result["needs_collection"] = not cached_match and (not result["points"] or result["auction"]["status"] == "unchecked")
+    current = datetime.now(db.TZ)
+    today = current.date().isoformat()
+    ended = day < today or (day == today and current.time() >= time(15))
+    result["session_ended"] = ended
+    result["needs_collection"] = not cached_match and (
+        not result["points"] or result["auction"]["status"] == "unchecked" or result["auction"].get("retryable", False)
+        or (ended and result["status"] == "partial")
+    )
     result["refresh_error"] = errors.get((day, code))
     result["needs_refresh"] = not cached_match and include_live and live_pool.minute_refresh_due(day, result.get("refresh_checked_at"))
     result["provisional"] = bool(snapshot)
-    if include_live and day == datetime.now(db.TZ).date().isoformat() and live_pool.polling_time() and result["points"]:
+    if halted:
+        result.update(status="halted", points=[], note="该股票当日全天停牌", needs_collection=False, needs_refresh=False)
+    if include_live and day == today and not ended and live_pool.polling_time(current) and result["points"]:
         result["note"] = f"盘中分钟数据，当前已缓存 {len(result['points'])} 个交易分钟；尚未收盘。"
     return result

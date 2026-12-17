@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 from threading import Lock
+from time import monotonic
 
 import requests
 
@@ -18,7 +19,10 @@ MARKET_SOURCE = "选股宝全市场跌停统计"
 LIVE_SOURCE = "东方财富公开跌停池"
 MARKET_URL = "https://flash-api.xuangubao.cn/api/market_indicator/line"
 LIVE_URL = "https://push2ex.eastmoney.com/getTopicDTPool"
+THS_URL = "https://data.10jqka.com.cn/dataapi/limit_up/lower_limit_pool"
+THS_SOURCE = "同花顺公开跌停池"
 _WRITE_LOCK = Lock()
+_xgb_retry_at = 0
 
 
 def _read(url, params, referer):
@@ -26,6 +30,21 @@ def _read(url, params, referer):
                             timeout=(3, 6))
     response.raise_for_status()
     return response.json()
+
+
+def _xgb(url, params):
+    # All three XGB reads share a host. Don't wait on it again for each date or field.
+    global _xgb_retry_at
+    if monotonic() < _xgb_retry_at:
+        raise requests.ConnectionError("选股宝暂时无法连接")
+    try:
+        return _read(url, params, "https://xuangubao.cn/")
+    except (requests.ConnectionError, requests.Timeout, requests.HTTPError) as exc:
+        if not isinstance(exc, requests.HTTPError) or (
+            exc.response is not None and (exc.response.status_code == 429 or exc.response.status_code >= 500)
+        ):
+            _xgb_retry_at = monotonic() + 60
+        raise
 
 
 def _streak(value, field):
@@ -78,7 +97,7 @@ def _result(status, records=None, *, source=None, fetched_at=None, note=None):
 
 
 def _history(day, checked_at):
-    payload = _read(provider.POOL_URL, {"pool_name": "limit_down", "date": day}, "https://xuangubao.cn/")
+    payload = _xgb(provider.POOL_URL, {"pool_name": "limit_down", "date": day})
     if not isinstance(payload, dict) or payload.get("code") != 20000 or "data" not in payload:
         raise provider.ProviderError("选股宝跌停池响应无效")
     for field in ("date", "trade_date", "qdate"):
@@ -92,9 +111,61 @@ def _history(day, checked_at):
     return _result("ok", _rows(raw, day, live=False), source=HISTORY_SOURCE, fetched_at=checked_at)
 
 
+def _backup(day, checked_at, *, live=False):
+    compact = day.replace("-", "")
+    rows = {}
+    page, total = 1, None
+    while total is None or len(rows) < total:
+        payload = _read(THS_URL, {"date": compact, "page": page, "limit": 200, "filter": "HS,GEM2STAR,ST",
+                                  "field": "latest,change_rate,first_limit_down_time,last_limit_down_time"},
+                        "https://data.10jqka.com.cn/limit_up/")
+        if not isinstance(payload, dict):
+            raise provider.ProviderError("同花顺跌停池响应无效")
+        data = payload.get("data")
+        if payload.get("status_code") != 0 or not isinstance(data, dict) or str(data.get("date")) != compact:
+            raise provider.ProviderError("同花顺跌停池未返回所选交易日")
+        info, paging = data.get("info"), data.get("page")
+        if not isinstance(info, list) or not isinstance(paging, dict):
+            raise provider.ProviderError("同花顺跌停名单缺失")
+        if total is None:
+            total = paging.get("total")
+        try:
+            count = data["limit_down_count"]["today"]["num"]
+            up_count = data["limit_up_count"]["today"]["num"] if not total else None
+        except (KeyError, TypeError) as exc:
+            raise provider.ProviderError("同花顺缺少可核验的涨跌停统计") from exc
+        if (type(total) is not int or not 0 <= total <= 10000 or paging.get("total") != total
+                or type(count) is not int or count != total
+                or len(info) != min(200, total - len(rows)) or total and paging.get("page") != page):
+            raise provider.ProviderError("同花顺跌停池未返回完整名单")
+        # Non-trading dates can echo the requested date with two empty pools.
+        if not total and (type(up_count) is not int or up_count <= 0):
+            raise provider.ProviderError("同花顺无法核实该日为零家跌停")
+        for item in info:
+            if not isinstance(item, dict) or item.get("change_tag") != "LIMIT_DOWN":
+                raise provider.ProviderError("同花顺跌停标记无效")
+            code, name = item.get("code"), item.get("name")
+            if (not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code) or code in rows
+                    or not isinstance(name, str) or not name.strip()):
+                raise provider.ProviderError("同花顺跌停股票无效或重复")
+            first_stamp, last_stamp = item.get("first_limit_down_time"), item.get("last_limit_down_time")
+            first = provider._time_on_day(first_stamp, "首次跌停", day) if first_stamp else None
+            last = provider._time_on_day(last_stamp, "末次跌停", day) if last_stamp else None
+            price = provider._number(item.get("latest"), "跌停价")
+            change = provider._number(item.get("change_rate"), "跌幅")
+            if (first and last and first > last) or price <= 0 or not -100 < change < 0:
+                raise provider.ProviderError("同花顺跌停时间或行情无效")
+            rows[code] = {"date": day, "code": code, "name": "".join(name.split()), "market": market_for(code),
+                          "industry": None, "boards": None, "close": price, "pct_change": change,
+                          "first_time": first, "last_time": last}
+        page += 1
+    return _result("provisional" if live else "partial", list(rows.values()), source=THS_SOURCE,
+                   fetched_at=checked_at, note="备用来源：同花顺沪深跌停池，含 ST，不含北交所。连续跌停板数待核实。")
+
+
 def _market_count(day, checked_minute):
     try:
-        payload = _read(MARKET_URL, {"fields": "limit_down_count", "date": day}, "https://xuangubao.cn/")
+        payload = _xgb(MARKET_URL, {"fields": "limit_down_count", "date": day})
         rows = payload.get("data") if isinstance(payload, dict) and payload.get("code") == 20000 else None
         if not isinstance(rows, list) or not rows or not isinstance(rows[-1], dict):
             return None
@@ -132,7 +203,7 @@ def _live_details(day, checked_minute):
 
 def _fill_live_first_times(detail, day, checked_minute):
     try:
-        payload = _read(provider.POOL_URL, {"pool_name": "limit_down"}, "https://xuangubao.cn/")
+        payload = _xgb(provider.POOL_URL, {"pool_name": "limit_down"})
     except (requests.RequestException, ValueError, OSError):
         return
     raw = payload.get("data") if isinstance(payload, dict) and payload.get("code") == 20000 else None
@@ -166,14 +237,24 @@ def _fill_live_first_times(detail, day, checked_minute):
 
 
 @lru_cache(maxsize=8)
-def _live(day, checked_minute):
+def _live(day, checked_minute, *, try_backup=True):
     market = _market_count(day, checked_minute)
+    if try_backup and monotonic() < _xgb_retry_at:
+        try:
+            return _backup(day, checked_minute, live=True)
+        except (requests.RequestException, provider.ProviderError, OSError, ValueError):
+            try_backup = False  # Eastmoney remains available for the verified current date.
     try:
         detail = _live_details(day, checked_minute)
     except (requests.RequestException, provider.ProviderError, ValueError):
         detail = _result("failed", note="跌停数据暂时无法获取，请稍后重试。")
     if detail["records"]:
         _fill_live_first_times(detail, day, checked_minute)
+        if try_backup and monotonic() < _xgb_retry_at:
+            try:
+                return _backup(day, checked_minute, live=True)
+            except (requests.RequestException, provider.ProviderError, OSError, ValueError):
+                pass  # Retain the detail already verified for this trading date.
     if market is None or market[0] < len(detail["records"]):
         return detail
     total, observed = market
@@ -196,32 +277,50 @@ def snapshot(archive_path, day, *, include_live=True, now=None, cache_only=False
     if target.weekday() >= 5:
         return _result("closed", note="该日期休市。")
     cache = None if str(archive_path) == ":memory:" else Path(archive_path).resolve().parent / "raw" / "limit_down" / f"{day}.json"
+    saved = None
     try:
         if cache and cache.is_file():
-            return json.loads(cache.read_text(encoding="utf-8"))
+            saved = json.loads(cache.read_text(encoding="utf-8"))
+            if cache_only or saved["status"] != "partial" or monotonic() < _xgb_retry_at:
+                return saved
         if cache_only:
             return _result("missing")
         if target < today or current.time() >= CLOSE_READY:
+            checked_at = current.isoformat(timespec="seconds")
             try:
-                result = _history(day, current.isoformat(timespec="seconds"))
+                result = _history(day, checked_at)
+            except (requests.ConnectionError, requests.Timeout, requests.HTTPError):
+                if saved:
+                    return saved
+                try:
+                    result = _backup(day, checked_at)
+                except (requests.RequestException, provider.ProviderError, OSError, ValueError):
+                    if target < today or not include_live:
+                        raise
+                    result = _result("failed")
             except (requests.RequestException, provider.ProviderError, ValueError):
+                if saved:
+                    return saved
                 if target < today or not include_live:
                     raise
                 result = _result("failed")
-            if result["status"] == "ok":
+            if result["status"] in ("ok", "partial"):
                 if cache:
                     with _WRITE_LOCK:
-                        if not cache.is_file():
+                        previous = json.loads(cache.read_text(encoding="utf-8")) if cache.is_file() else None
+                        if not previous or result["status"] == "ok" and previous["status"] == "partial":
                             cache.parent.mkdir(parents=True, exist_ok=True)
                             temporary = cache.with_suffix(".tmp")
                             temporary.write_text(json.dumps(result, ensure_ascii=False, allow_nan=False), encoding="utf-8")
                             temporary.replace(cache)
                 return result
+            if saved:
+                return saved
             if target < today or not include_live:
                 return result
         if not include_live or current.time() < time(9, 30):
             return _result("missing", note="该交易日的跌停资料尚未就绪。")
         checked_minute = current.replace(second=0, microsecond=0).isoformat(timespec="seconds")
-        return _live(day, checked_minute)
+        return _live(day, checked_minute, try_backup=current.time() < CLOSE_READY)
     except (requests.RequestException, provider.ProviderError, OSError, ValueError):
         return _result("failed", note="跌停数据暂时无法获取，请稍后重试。")

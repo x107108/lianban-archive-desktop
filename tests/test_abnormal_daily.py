@@ -36,7 +36,7 @@ class AbnormalDailyTests(unittest.TestCase):
             db.set_settings(conn, calendar_dates=[OLDER, *EARLIER], live_calendar_date=TODAY, live_is_trading_day=True)
             for day in (OLDER, *EARLIER):
                 db.save_day(conn, day, [], "fixture")
-        confirmed = patch.object(abnormal_daily.abnormal_events, "fetch_confirmed_report", side_effect=report)
+        confirmed = patch.object(abnormal_daily.abnormal_events, "fetch_confirmed_report", side_effect=lambda day, **options: report(day))
         monitor = patch.object(abnormal_daily.abnormal_feed, "fetch_monitor", return_value=[WATCH_ROW])
         self.fetch_confirmed = confirmed.start()
         self.fetch_monitor = monitor.start()
@@ -76,6 +76,79 @@ class AbnormalDailyTests(unittest.TestCase):
         with closing(db.connect(self.path)) as conn:
             dates = conn.execute("SELECT date FROM abnormal_daily_snapshots WHERE kind='monitor' ORDER BY date").fetchall()
         self.assertEqual([row[0] for row in dates], ["2026-12-05", "2026-12-06"])
+
+    def test_partial_report_retries_only_missing_sources_after_recent_window_rolls(self):
+        day = EARLIER[0]
+        main, star, shenzhen = abnormal_daily.abnormal_events.CONFIRMED_SOURCES
+        previous = report(day)["events"][0]
+        recovered = {**previous, "code": "600123", "name": "测试样本", "exchange": "SSE"}
+
+        def fetch(date, *, sources):
+            if date != day:
+                return report(date)
+            if shenzhen in sources:
+                return {"events": [previous], "unavailable_sources": [main, star]}
+            if main in sources:
+                return {"events": [recovered], "unavailable_sources": [star]}
+            return {"events": [], "unavailable_sources": []}
+
+        self.fetch_confirmed.side_effect = fetch
+        with closing(db.connect(self.path)) as conn:
+            db.save_day(conn, TODAY, [], "fixture")
+        self.refresh(f"{TODAY}T09:00:00+08:00")
+        self.refresh(f"{TODAY}T09:10:00+08:00")
+        def requested():
+            return [call.kwargs["sources"] for call in self.fetch_confirmed.call_args_list if call.args == (day,)]
+
+        self.assertEqual(requested(), [[main, star, shenzhen]])
+
+        self.refresh(f"{NEXT}T00:05:00+08:00")
+        self.assertEqual(self.fetch_monitor.call_count, 1, "only previous disclosure attempts continue before 09:00")
+        self.assertNotIn(TODAY, [call.args[0] for call in self.fetch_confirmed.call_args_list])
+        with closing(db.connect(self.path)) as conn:
+            self.assertNotIn(day, abnormal_daily.recent_sessions(conn, NEXT))
+            partial = abnormal_daily.snapshots(conn, [day], NEXT, query_date=day)
+        self.assertEqual(partial["confirmed"], [previous, recovered])
+        self.assertEqual(partial["unavailable_sources"], [star])
+        self.assertEqual(requested(), [[main, star, shenzhen], [main, star]])
+
+        self.refresh(f"{NEXT}T00:20:00+08:00")
+        self.refresh(f"{NEXT}T10:00:00+08:00")
+        with closing(db.connect(self.path)) as conn:
+            saved = abnormal_daily.snapshots(conn, [day], NEXT, query_date=day)
+        self.assertEqual(saved["confirmed"], [previous, recovered])
+        self.assertEqual(saved["unavailable_sources"], [])
+        self.assertEqual(requested(), [[main, star, shenzhen], [main, star], [star]])
+        self.assertEqual(self.fetch_monitor.call_count, 2)
+
+    def test_interrupted_disclosures_stay_pending_and_recover_in_bounded_batches(self):
+        dates = [f"2026-11-{day:02d}" for day in (5, 6, 9, 10, 11, 12, 13, 16)]
+        with closing(db.connect(self.path)) as conn, conn:
+            conn.executemany("INSERT INTO abnormal_daily_snapshots(date,kind) VALUES (?,'confirmed')", [(day,) for day in dates])
+        self.refresh(f"{TODAY}T09:00:00+08:00")
+        self.assertCountEqual([call.args[0] for call in self.fetch_confirmed.call_args_list], EARLIER)
+
+        self.fetch_confirmed.side_effect = OSError("disclosures unavailable")
+        self.fetch_confirmed.reset_mock()
+        self.refresh(f"{TODAY}T09:05:00+08:00")
+        attempted = [call.args[0] for call in self.fetch_confirmed.call_args_list]
+        self.assertEqual(attempted, list(reversed(dates))[:5])
+        with closing(db.connect(self.path)) as conn:
+            failed = abnormal_daily.snapshots(conn, attempted, TODAY, query_date=attempted[0])
+        self.assertEqual(failed["disclosure_missing_dates"], attempted)
+        self.assertEqual(failed["confirmed"], [])
+
+        self.fetch_confirmed.side_effect = lambda day, **options: report(day)
+        self.fetch_confirmed.reset_mock()
+        self.refresh(f"{TODAY}T09:10:00+08:00")
+        self.assertCountEqual([call.args[0] for call in self.fetch_confirmed.call_args_list], set(dates) - set(attempted))
+        self.fetch_confirmed.reset_mock()
+        self.refresh(f"{TODAY}T09:20:00+08:00")
+        self.assertCountEqual([call.args[0] for call in self.fetch_confirmed.call_args_list], attempted)
+        with closing(db.connect(self.path)) as conn:
+            saved = abnormal_daily.snapshots(conn, dates, TODAY, query_date=dates[-1])
+        self.assertEqual(saved["disclosure_missing_dates"], [])
+        self.assertCountEqual(saved["confirmed"], [report(day)["events"][0] for day in dates])
 
     def test_page_refresh_reads_persisted_exchange_and_monitor_snapshots_only(self):
         with closing(db.connect(self.path)) as conn:
@@ -146,14 +219,15 @@ class AbnormalDailyTests(unittest.TestCase):
         with closing(db.connect(self.path)) as conn:
             db.save_day(conn, TODAY, [], "fixture")
             db.save_day(conn, NEXT, [], "fixture")
-        self.fetch_monitor.side_effect = [[WATCH_ROW], OSError("monitor source unavailable")]
+        recovered_row = {**WATCH_ROW, "name": "恢复后的名单"}
+        self.fetch_monitor.side_effect = [[WATCH_ROW], OSError("monitor source unavailable"), [recovered_row]]
         self.refresh(f"{TODAY}T09:05:00+08:00")
         self.refresh(f"{NEXT}T09:05:00+08:00")
-        self.refresh(f"{NEXT}T10:00:00+08:00")
+        self.refresh(f"{NEXT}T09:15:00+08:00")
         self.assertEqual(self.fetch_monitor.call_count, 2)
         self.assertCountEqual([call.args[0] for call in self.fetch_confirmed.call_args_list], [*EARLIER, TODAY])
         with patch.object(abnormal, "_candidates", return_value=[]), \
-             patch.object(db, "now_iso", return_value=f"{NEXT}T10:05:00+08:00"):
+             patch.object(db, "now_iso", return_value=f"{NEXT}T09:15:00+08:00"):
             saved = abnormal.overview(self.path, NEXT, refresh=True)
             historic = abnormal.overview(self.path, TODAY, refresh=True)
         self.assertEqual(saved["monitor"]["snapshot_date"], TODAY)
@@ -161,4 +235,23 @@ class AbnormalDailyTests(unittest.TestCase):
         self.assertFalse(saved["monitor"]["pending"])
         self.assertTrue(saved["monitor"]["unavailable"])
         self.assertFalse(historic["monitor"]["unavailable"])
-        self.assertEqual(self.fetch_monitor.call_count, 2)
+        self.refresh(f"{NEXT}T09:20:00+08:00")
+        self.refresh(f"{NEXT}T10:00:00+08:00")
+        self.assertEqual(self.fetch_monitor.call_count, 3)
+        with closing(db.connect(self.path)) as conn:
+            latest = abnormal_daily.snapshots(conn, [], NEXT, query_date=NEXT)["monitor"]
+            historic = abnormal_daily.snapshots(conn, [], NEXT, query_date=TODAY)["monitor"]
+        self.assertEqual(latest["rows"], [recovered_row])
+        self.assertEqual(latest["snapshot_date"], NEXT)
+        self.assertFalse(latest["unavailable"])
+        self.assertEqual(historic["rows"], [WATCH_ROW])
+
+
+class AbnormalDisclosureFeedTests(unittest.TestCase):
+    def test_exchange_subset_skips_successful_feeds(self):
+        events = abnormal_daily.abnormal_events
+        with patch.object(events, "_sse", return_value=[]) as shanghai, patch.object(events, "_szse") as shenzhen:
+            result = events.fetch_confirmed_report(PRIOR, sources=["上交所科创板"])
+        shanghai.assert_called_once_with(PRIOR, star=True)
+        shenzhen.assert_not_called()
+        self.assertEqual(result, {"events": [], "unavailable_sources": []})

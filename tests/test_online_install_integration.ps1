@@ -96,8 +96,10 @@ try {
     $code=$day.rows[0].code
     $tag=Invoke-RestMethod ($first.Website+'/api/stock-tags?code='+$code)
     $note=Invoke-RestMethod ($first.Website+'/api/stock-note?code='+$code)
-    $null=Invoke-RestMethod ($first.Website+'/api/stock-tags') -Method Post -ContentType 'application/json' -Body (@{code=$code;tags=@('installer test tag');revision=$tag.revision}|ConvertTo-Json)
-    $null=Invoke-RestMethod ($first.Website+'/api/stock-note') -Method Post -ContentType 'application/json' -Body (@{code=$code;content='online installer integration note';revision=$note.revision}|ConvertTo-Json)
+    $archiveHeaders=@{}
+    if ($metadata.PSObject.Properties['storage_id']) { $archiveHeaders['X-Archive-Id']=$metadata.storage_id }
+    $null=Invoke-RestMethod ($first.Website+'/api/stock-tags') -Method Post -Headers $archiveHeaders -ContentType 'application/json' -Body (@{code=$code;tags=@('installer test tag');revision=$tag.revision}|ConvertTo-Json)
+    $null=Invoke-RestMethod ($first.Website+'/api/stock-note') -Method Post -Headers $archiveHeaders -ContentType 'application/json' -Body (@{code=$code;content='online installer integration note';revision=$note.revision}|ConvertTo-Json)
     $null=Invoke-RestMethod ($first.Website+'/api/blacklist') -Method Post -ContentType 'application/json' -Body (@{code=$code;action='add'}|ConvertTo-Json)
     $repeat=Install-LianbanOnline -InstallDir $integrationBase -NoBrowser -Port $WebsitePort
     Assert-Integration ($repeat.Reused -and $repeat.InstallFolder -eq $first.InstallFolder) 'Repeat install must reuse the same copy.'

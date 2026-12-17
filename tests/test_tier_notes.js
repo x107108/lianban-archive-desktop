@@ -27,7 +27,7 @@ function setup() {
       assert.equal(options.method, "POST");
       const payload = JSON.parse(options.body);
       return new Promise(resolve => requests.push({
-        payload, respond(ok = true) {
+        payload, headers: options.headers, respond(ok = true) {
           resolve({ok, json: async () => ok ? payload : {error: "写入失败"}});
         },
       }));
@@ -164,8 +164,29 @@ test("typing again during a slow save sends the latest text after the first resp
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(requests.length, 2);
   assert.equal(requests[1].payload.content, "随后补充");
+  assert.equal(requests[1].payload.original, "初稿");
   requests[1].respond();
   await saving;
   assert.equal(state.dateData.first_board_notes[firstDay], "随后补充");
   assert.equal(state.tierNoteDrafts.size, 0);
+});
+
+test("first-board and legacy notes compare the text that was originally opened", async () => {
+  const {state, handlers, requests, errors, expireTimers} = setup();
+  state.meta.storage_id = "local-archive";
+  const legacyKey = day + "/up/2";
+  for (const tierNote of [sharedKey, legacyKey]) {
+    handlers.input({target: {dataset: {tierNote}, value: "新内容", defaultValue: "原文字"}});
+  }
+  const pending = expireTimers();
+  assert.equal(requests.length, 2);
+  for (const request of requests) {
+    assert.equal(request.payload.original, "原文字");
+    assert.equal(request.headers["X-Archive-Id"], "local-archive");
+    request.respond(false);
+  }
+  await pending;
+  assert.equal(errors.length, 2);
+  assert.equal(state.tierNoteDrafts.get(sharedKey).content, "新内容");
+  assert.equal(state.tierNoteDrafts.get(legacyKey).content, "新内容");
 });

@@ -1,9 +1,11 @@
 """Browser query caches must skip repeated work and observe committed local edits."""
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
 import io
 import json
 from datetime import datetime
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -196,6 +198,63 @@ class LocalQueryCacheTests(unittest.TestCase):
         brief["sector_similarity"] = sector["sector_similarity"]
         self.assertEqual(brief, full)
         self.assertEqual(self.request("/api/date/sector?" + query, result["headers"]["ETag"])["status"], 304)
+
+    def test_tier_note_preserves_content_when_another_window_already_saved(self):
+        path = "/api/tier-note"
+        payload = {"first_board_date": "2026-10-13", "direction": "up", "content": "第一条", "original": ""}
+        self.assertEqual(self.request(path, payload=payload)["status"], 200)
+        self.assertEqual(self.request(path, payload={**payload, "content": "旧窗口输入"})["status"], 409)
+        self.assertEqual(self.request(path, payload={**payload, "original": 1})["status"], 400)
+        self.assertEqual(self.conn.execute("SELECT content FROM first_board_notes").fetchone()[0], "第一条")
+        status = self.request(path, payload={**payload, "content": "已核实", "original": "第一条"})["status"]
+        self.assertEqual(status, 200)
+
+    def test_concurrent_sector_reads_share_only_the_same_filters_and_revision(self):
+        self.server.query_cache = QueryCache(self.path)
+        route = "/api/date/sector?date=2026-10-13&exclude_st=1"
+        started, joined, release = Event(), Event(), Event()
+        date_pool = db.date_pool
+
+        class ObservedFuture(Future):
+            def result(self):
+                joined.set()
+                return super().result(timeout=5)
+
+        def pause_first_read(*args, **kwargs):
+            pool = date_pool(*args, **kwargs)
+            if not started.is_set():
+                started.set()
+                self.assertTrue(release.wait(5))
+            return pool
+
+        with patch("query_cache.Future", ObservedFuture), patch.object(db, "date_pool", side_effect=pause_first_read) as read, \
+                ThreadPoolExecutor(max_workers=3) as workers:
+            first = workers.submit(app.read_api, self.server, route)
+            try:
+                self.assertTrue(started.wait(5))
+                same = workers.submit(app.read_api, self.server, "/api/date/sector?exclude_st=1&date=2026-10-13")
+                self.assertTrue(joined.wait(5))
+                other = workers.submit(app.read_api, self.server, route + "&exclude_gem=1")
+                self.assertEqual(other.result(timeout=5)["data_status"], "ok")
+                db.save_day(self.conn, "2026-10-13", [], "correction")
+                updated = workers.submit(app.read_api, self.server, route).result(timeout=5)
+                self.assertEqual(updated["sector_similarity"]["pool_total"], 0)
+            finally:
+                release.set()
+            self.assertEqual(first.result(), same.result())
+            self.assertEqual(first.result()["sector_similarity"]["pool_total"], 1)
+            self.assertEqual(app.read_api(self.server, route), updated)
+            self.assertEqual(read.call_count, 3, "a stale completion must not replace the new cache entry")
+
+    def test_failed_sector_reads_are_retryable(self):
+        self.server.query_cache = QueryCache(self.path)
+        route = "/api/date/sector?date=2026-10-13"
+        failed = {"date": "2026-10-13", "data_status": "failed", "provisional": False, "sector_similarity": None}
+        with patch.object(db, "date_pool", side_effect=[RuntimeError("temporary"), failed]):
+            with self.assertRaisesRegex(RuntimeError, "temporary"):
+                app.read_api(self.server, route)
+            self.assertEqual(app.read_api(self.server, route), failed)
+        self.assertEqual(app.read_api(self.server, route)["data_status"], "ok")
 
     def test_bse_filter_isolates_date_cache_and_historical_sector_counts(self):
         self.server.query_cache = QueryCache(self.path)

@@ -48,9 +48,10 @@ assert.equal(occurrences(regressionSelected,"600668"),2);
 const blocked=context.renderStockCard({...regressionRows[4],blacklisted:true});
 const bondCard=context.renderStockCard({...regressionRows[4],blacklisted:true,has_convertible_bond:true});
 assert.ok(bondCard.includes('<span class="stock-blacklist-badge stock-bond-badge" aria-label="可转债正股" title="可转债正股">债</span>'),"bond status uses the existing passive blacklist badge styling");
-assert.ok(bondCard.indexOf('data-shareholder-code=') < bondCard.indexOf('stock-bond-badge') && bondCard.indexOf('stock-bond-badge') < bondCard.indexOf('>黑名单</span>'),"bond badge sits after shareholders and before blacklist");
+assert.ok(bondCard.indexOf('data-shareholder-code=') < bondCard.indexOf('stock-bond-badge') && !bondCard.includes('>黑名单</span>'),"bond badge remains after shareholders without a blacklist label");
 assert.ok(!blocked.includes('stock-bond-badge') && !context.renderStockCard({...regressionRows[4],has_convertible_bond:false}).includes('stock-bond-badge'),"non-bond and unknown stocks do not receive the badge");
-assert.ok(blocked.includes("blacklisted-stock") && blocked.includes('class="stock-blacklist-badge">黑名单'));
+assert.ok(blocked.includes("blacklisted-stock") && !blocked.includes('stock-blacklist-badge'));
+assert.doesNotMatch(full, /data-strong-alert=/);
 assert.ok(!context.renderStockCard(regressionRows[4]).includes("blacklisted-stock"));
 context.state.latestLimitUps=new Map([["600802",1]]);
 const latestBlocked=context.renderStockCard({...regressionRows[4],date:"2026-10-14",blacklisted:true});
@@ -73,16 +74,16 @@ const pinyinBefore = JSON.stringify(pinyinRows);
 const pinyinHTML = context.renderIndustryColumns(pinyinRows);
 const headings = [...pinyinHTML.matchAll(/data-group-label="([^"]+)"/g)].map(match=>match[1]);
 const expectedGroups = ["CCJG","CCJ","CJG","CC","CJ","HY","JG","C","F","G","H","J","N","S","W","X","Y","Z","#"];
-assert.deepEqual(headings.slice(0,expectedGroups.length),expectedGroups,"all matching tokens, including middle letters, sort by 4/3/2/1 length and then alphabetically");
-const cellHTML = (html,token,height=1)=>html.split(`data-board-height="${height}"`)[1].split(`data-group-label="${token}"`)[1].split('<section class="matrix-cell')[0];
+assert.deepEqual(headings,expectedGroups,"all matching tokens, including middle letters, sort by 4/3/2/1 length and then alphabetically");
+const cellHTML = (html, token) => html.split(`data-group-label="${token}"`)[1].split('<section class="matrix-cell')[0];
 for(const token of ["HY","H","Y"]){
   const cell = cellHTML(pinyinHTML,token);
   for(const code of ["002949","002724"]) assert.equal(occurrences(cell,code),1,"华阳国际 and 海洋王 both appear once in each HY, H and Y group");
   assert.ok(cell.includes('>HYGJ</span>') && cell.includes('>HYW</span>'),"cards retain their complete initials in every group");
-  assert.equal(occurrences(cellHTML(pinyinHTML,token,2),"000005"),1,"the same token also matches inside a longer name on another board row");
+  assert.equal(occurrences(cell,"000005"),1,"the same group includes a matching longer name at a different board height");
 }
 assert.equal(occurrences(cellHTML(pinyinHTML,"C"),"000003"),1,"two C letters in a name cannot duplicate its card within the C group");
-assert.equal(occurrences(cellHTML(pinyinHTML,"X",2),"000005"),1,"repeated X letters also deduplicate within a group");
+assert.equal(occurrences(cellHTML(pinyinHTML,"X"),"000005"),1,"repeated X letters also deduplicate within a group");
 assert.equal(occurrences(pinyinHTML,"600802"),4,"FJSN participates in F, J, S and N groups");
 assert.equal(occurrences(pinyinHTML,"002949"),5,"HYGJ participates in HY, H, Y, G and J groups");
 assert.equal(occurrences(pinyinHTML,"002724"),4,"HYW participates in HY, H, Y and W groups");
@@ -91,10 +92,10 @@ for(const row of pinyinRows) assert.ok(occurrences(pinyinHTML,row.code)>0,"no un
 assert.ok(pinyinHTML.includes('--matrix-columns:19') && pinyinHTML.includes('<strong>7</strong> 只股票'),"unique-stock totals remain separate from cross-group appearances");
 assert.ok(pinyinHTML.includes('同一股票可跨组展示'));
 assert.ok(pinyinHTML.includes('title="股票名称首字母：FJSN">FJSN'));
-assert.ok(pinyinHTML.includes("按拼音分组分列"));
+assert.ok(pinyinHTML.includes("按拼音分组"));
 assert.equal(context.renderIndustryColumns([...pinyinRows].reverse()).split('<div class="board-comparison"')[1],pinyinHTML.split('<div class="board-comparison"')[1],"input order cannot change groups or card order");
 const jCell = cellHTML(pinyinHTML,"J");
-assert.deepEqual([...jCell.matchAll(/data-card-code="([^"]+)"/g)].map(match => match[1]), ["000003", "002949", "600802"], "missing first-limit times use stable stock-code order instead of letter-match position");
+assert.deepEqual([...jCell.matchAll(/data-card-code="([^"]+)"/g)].map(match => match[1]), ["000004", "000003", "002949", "600802"], "higher boards come first and same-height missing times use stable stock-code order");
 const selectedPinyin = context.renderIndustryColumns(pinyinRows.filter(row=>row.boards===1));
 for(const token of ["HY","H","Y"]) for(const code of ["002949","002724"]) assert.equal(occurrences(cellHTML(selectedPinyin,token),code),1,"board filtering retains overlapping memberships");
 assert.equal(occurrences(selectedPinyin,"000005"),0,"another height's stock must remain filtered out");
@@ -112,17 +113,32 @@ const codeRows = [stock("001234",1,["甲","乙"]),stock("001235",2,["甲"]),
   stock("601234",1,[]),stock("603451",2,[]),stock("600001",1,[])];
 const codeBefore = JSON.stringify(codeRows);
 const codeHTML = context.renderIndustryColumns(codeRows);
-const codeGroups = [...new Set([...codeHTML.matchAll(/data-group-label="([^"]+)"/g)].map(match=>match[1]))];
-assert.deepEqual(codeGroups,["0001","1234","123X","345X","000","001","123","124","134","135","234","345","未匹配"],"four-digit groups precede same-position matches and ordinary three-digit groups");
-assert.ok(codeHTML.includes("按代码分组分列") && codeHTML.includes("代码后四位 · X 表示可不同的一位"));
+const codeGroups = [...codeHTML.matchAll(/data-group-label="([^"]+)"/g)].map(match=>match[1]);
+assert.deepEqual(codeGroups,["0001","1234","123X","345X","000","001","123","124","134","135","234","345","23X","45X","未匹配"],"each suffix length lists shared digits before single-position differences");
+assert.ok(codeHTML.includes("按代码分组") && codeHTML.includes("代码后四位或后三位 · X 表示不同的一位"));
 assert.ok(codeHTML.includes('<strong>8</strong> 只股票'),"cross-group duplicates do not inflate the stock total");
+const displayedStockCodes = html => [...html.matchAll(/<span\b[^>]*class="row-stock-code"[^>]*>(\d+)<\/span>/g)].map(match => match[1]);
+const fullCodeHint = /title="[^"]*600001[^"]*"[^>]*>0001<\/span>/;
+for (const layout of ["vertical", "horizontal"]) {
+  context.state.industryLayout = layout;
+  const groups = context.renderIndustryColumns(codeRows);
+  const codes = displayedStockCodes(groups);
+  assert.equal(codes.length, codeRows.reduce((sum, row) => sum + occurrences(groups, row.code), 0));
+  assert.ok(codes.every(code => /^\d{4}$/.test(code)), `${layout} code grouping shows suffixes only`);
+  assert.match(groups, fullCodeHint, "a leading-zero suffix keeps the full code in the hover hint");
+  assert.match(groups, /data-card-code="600001"[\s\S]*?data-stock-code="600001"/, "card identity and archive action retain the full code");
+}
+delete context.state.industryLayout;
+assert.deepEqual(displayedStockCodes(context.renderStockCard(codeRows[0])), ["001234"], "ordinary cards do not inherit the code group display mode");
+assert.deepEqual(displayedStockCodes(regional).sort(), rows.map(row => row.code).sort(), "region groups still display full codes");
+assert.ok(displayedStockCodes(pinyinHTML).some(code => code === "002949"), "pinyin groups still display full codes");
 for (const token of ["1234","123","234"]) {
   assert.equal(occurrences(cellHTML(codeHTML,token),"001234"),1);
   assert.equal(occurrences(cellHTML(codeHTML,token),"601234"),1,"market prefixes do not affect suffix matching");
 }
-assert.equal(occurrences(cellHTML(codeHTML,"123",2),"001235"),1);
+assert.equal(occurrences(cellHTML(codeHTML,"123"),"001235"),1);
 assert.equal(occurrences(cellHTML(codeHTML,"345"),"123450"),1);
-assert.equal(occurrences(cellHTML(codeHTML,"345",2),"603451"),1,"three-digit matches can start inside the final four digits");
+assert.equal(occurrences(cellHTML(codeHTML,"345"),"603451"),1,"three-digit matches can start inside the final four digits");
 assert.equal(occurrences(cellHTML(codeHTML,"001"),"001234"),0,"a match in the discarded prefix must not create membership");
 for (const token of ["0001","000","001"]) assert.equal(occurrences(cellHTML(codeHTML,token),"000001"),1,"leading zeros remain meaningful and do not duplicate cards");
 assert.equal(occurrences(codeHTML,"999999"),1,"self-repetition cannot create multi-stock numeric matches");
@@ -134,8 +150,8 @@ assert.deepEqual([...shortOnlyHTML.matchAll(/data-group-label="([^"]+)"/g)].map(
 for (const row of shortOnlyRows) assert.equal(occurrences(shortOnlyHTML,row.code),1);
 assert.equal(context.renderIndustryColumns([...codeRows].reverse()).split('<div class="board-comparison"')[1],codeHTML.split('<div class="board-comparison"')[1]);
 const codeSelected=context.renderIndustryColumns(codeRows.filter(row=>row.boards===2));
-assert.equal(occurrences(cellHTML(codeSelected,"135",2),"001235"),1);
-assert.equal(occurrences(cellHTML(codeSelected,"135",2),"603451"),1,"a filtered cohort still matches non-adjacent shared digits");
+assert.equal(occurrences(cellHTML(codeSelected,"135"),"001235"),1);
+assert.equal(occurrences(cellHTML(codeSelected,"135"),"603451"),1,"a filtered cohort still matches non-adjacent shared digits");
 assert.equal(occurrences(codeSelected,"001234"),0);
 assert.equal(JSON.stringify(codeRows),codeBefore,"numeric grouping does not change codes, tags or archive facts");
 assert.equal(context.codeDigits({code:"000001"}),"0001");
@@ -156,16 +172,28 @@ const changes = [["009234","X234"],["001934","1X34"],["001294","12X4"],["001239"
 const positionHTML = context.renderIndustryColumns([stock("001234",1,[]), ...changes.map(([code])=>stock(code,2,[]))]);
 for (const [code, token] of changes) {
   assert.equal(occurrences(cellHTML(positionHTML,token),"001234"),1);
-  assert.equal(occurrences(cellHTML(positionHTML,token,2),code),1,"any of the four positions may vary across board heights");
+  assert.equal(occurrences(cellHTML(positionHTML,token),code),1,"any of the four positions may vary across board heights");
 }
 const identicalHTML = context.renderIndustryColumns([stock("001234",1,[]),stock("601234",1,[])]);
 assert.doesNotMatch(identicalHTML,/data-group-label="[0-9]*X[0-9]*"/,"identical suffixes do not create a group for a differing position");
+const sameLastThree = context.renderIndustryColumns([stock("600877",2,[]),stock("601877",1,[])]);
+assert.deepEqual([...sameLastThree.matchAll(/data-group-label="([^"]*X[^"]*)"/g)].map(match=>match[1]),["X877"],
+  "a difference outside the last three digits cannot produce a three-digit wildcard");
+const lastThree = [["601777","X77"],["602807","8X7"],["603879","87X"]];
+const lastThreeHTML = context.renderIndustryColumns([stock("600877",2,[]), ...lastThree.map(([code])=>stock(code,1,[]))]);
+for (const [code, token] of lastThree) {
+  const cell = cellHTML(lastThreeHTML,token);
+  assert.equal(occurrences(cell,"600877"),1);
+  assert.equal(occurrences(cell,code),1,"any of the last three positions may vary independently of the fourth");
+}
+const leadingZero = context.renderIndustryColumns([stock("600017",1,[]),stock("601027",2,[])]);
+assert.match(leadingZero,/data-group-label="0X7"/);
 
 const anagramRows = [stock("001234",1,[]),stock("004321",2,[])];
 const anagramHTML = context.renderIndustryColumns(anagramRows);
 for (const token of ["1234","123","124","134","234"]) {
   assert.equal(occurrences(cellHTML(anagramHTML,token),"001234"),1);
-  assert.equal(occurrences(cellHTML(anagramHTML,token,2),"004321"),1,"1234 and 4321 share both the four-digit and three-digit groups");
+  assert.equal(occurrences(cellHTML(anagramHTML,token),"004321"),1,"1234 and 4321 share both the four-digit and three-digit groups");
 }
 const overlapRows = [stock("001234",1,[]),stock("001245",1,[]),stock("001456",1,[])];
 const overlapHTML = context.renderIndustryColumns(overlapRows);
@@ -198,6 +226,7 @@ assert.match(pairedCard, />FJSN<\/span><span class="stock-market-cap"><span titl
 assert.doesNotMatch(context.renderStockCard({...pinyinRows[0],registered_province:null}), /stock-region-tag/);
 assert.ok(!context.renderStockCard(pinyinRows[0]).includes("stock-market-cap"),"unavailable market caps leave the existing line intact");
 assert.ok(!metadata.includes("stock-blacklist-badge"),"blacklist status stays out of the metadata line");
-assert.ok(metadataCard.includes('class="stock-blacklist-badge">黑名单'),"blacklist status remains visible on the card");
+assert.match(metadataCard, /blacklisted-stock/);
+assert.doesNotMatch(metadataCard, />黑名单</);
 assert.ok(context.renderStockCard(stock("000000",1,[])).includes('title="股票名称首字母：暂未获取">—</span>'),"missing initials keep their metadata position without inventing a name");
 console.log("Cross-height tags, pinyin overlaps, final-four-digit code multiset groups with multiplicity and three/four-digit overlaps, deduplication and card metadata: passed.");

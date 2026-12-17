@@ -3,7 +3,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
 const source=fs.readFileSync(path.join(__dirname,'../web/app.js'),'utf8');
 const elements=new Map();
 function $(id){if(!elements.has(id))elements.set(id,{innerHTML:'',textContent:'',hidden:false,value:'',classList:{toggle(){}},setAttribute(){},removeAttribute(){},querySelectorAll:()=>[]});return elements.get(id);}
-const context=vm.createContext({$,canManageTags:()=>true,hideStockNoteTooltip(){},state:{grouping:'industry',meta:{latest_date:'2026-10-27',tag_order:['机器人','机械','人形','仿生','汽车'],
+const context=vm.createContext({$,canManageTags:()=>true,hideStockNoteTooltip(){},state:{grouping:'industry',searchDefaultSort:'subgroup',meta:{latest_date:'2026-10-27',tag_order:['机器人','机械','人形','仿生','汽车'],
   tag_hierarchy:[{name:'机器人',parent:''},{name:'机械',parent:'机器人'},{name:'人形',parent:'机械'},{name:'仿生',parent:'机器人'}]}}});
 vm.runInContext(source.slice(source.indexOf('function escapeHTML'),source.indexOf('function debounce')),context);
 vm.runInContext(source.slice(source.indexOf('function stockTags'),source.indexOf('function renderTagEditor')),context);
@@ -22,7 +22,7 @@ assert.deepEqual(headers,['机器人','独苗','机器人','独苗'],'all height
 assert.ok(html.includes('data-child-tag="人形"')&&html.includes('data-child-tag="仿生"'));
 assert.ok(!html.includes('直接归属')&&!html.includes('间接归属'));
 const rootSection=html.split('data-child-tag="机器人">')[1].split('</section>')[0];
-assert.ok(rootSection.startsWith('<header>')&&rootSection.split('</header>')[0].includes('<span>机器人</span>'), 'root-only memberships have a subgroup header named after their parent');
+assert.match(rootSection, /^<header class="matrix-stock-subgroup" title="机器人">[\s\S]*?<span>机器人<\/span>[\s\S]*?<\/header><ul class="industry-stock-list" role="list">/, 'root-only memberships retain a separate subgroup title');
 assert.ok(rootSection.includes('<small>1 只</small>')&&rootSection.includes('data-card-code="000003"'), 'the parent subgroup keeps its own count and stock cards');
 assert.ok(context.renderHierarchyStockGroups([rows[2]],'机器人',false).includes('data-child-tag="机器人"><header>'), 'a parent-only visible list retains its parent subgroup heading');
 const descendantCard=context.renderStockCard(rows[0]);

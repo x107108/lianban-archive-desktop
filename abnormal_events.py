@@ -16,6 +16,7 @@ SSE_MAIN_HISTORY = "https://www.sse.com.cn/disclosure/diclosure/public/inquiryda
 SSE_STAR_HISTORY = "https://www.sse.com.cn/disclosure/diclosure/public/inquirydatatib/index.shtml"
 SZSE_API = "https://www.szse.cn/api/report/ShowReport/data"
 SZSE_PAGE = "https://www.szse.cn/www/disclosure/deal/public/index.html"
+CONFIRMED_SOURCES = ("上交所主板", "上交所科创板", "深交所")
 SSE_MAIN_TYPES = ("Z3", "Z4", "Z5", "Z6", "Z7", "Z8")
 SSE_STAR_TYPES = ("7", "8", "9", "10", "11", "12")
 SEVERE_RULES = ("same_up", "same_down", "10_up", "10_down", "30_up", "30_down")
@@ -197,18 +198,15 @@ def severe_dates(code: str, start: str, end: str) -> dict[str, tuple[str, ...]]:
     return {rule: tuple(sorted(days)) for rule, days in result.items()}
 
 
-def fetch_confirmed_report(day: str) -> dict:
-    """Return disclosures for one exact date and mark unreachable exchange sources."""
+def fetch_confirmed_report(day: str, *, sources=CONFIRMED_SOURCES) -> dict:
+    """Read the requested official feeds for one exact date."""
     if date.fromisoformat(day).isoformat() != day:
         raise ValueError("交易日期格式应为 YYYY-MM-DD")
 
     result = {"events": [], "unavailable_sources": []}
+    feeds = dict(zip(CONFIRMED_SOURCES, ((_sse, {}), (_sse, {"star": True}), (_szse, {}))))
     with ThreadPoolExecutor(max_workers=3) as pool:
-        jobs = {
-            "上交所主板": pool.submit(_sse, day),
-            "上交所科创板": pool.submit(_sse, day, star=True),
-            "深交所": pool.submit(_szse, day),
-        }
+        jobs = {source: pool.submit(fetch, day, **options) for source, (fetch, options) in feeds.items() if source in sources}
         for source, job in jobs.items():
             try:
                 result["events"].extend(job.result())

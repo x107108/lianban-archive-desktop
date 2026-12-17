@@ -323,7 +323,7 @@ def _cls_day(day: str, raw_dir: Path, *, attempts=3) -> DayResult:
 
 
 def fetch_eastmoney_seal_times(day: str, raw_dir: Path) -> DayResult:
-    """Get only date-verified clock evidence for an existing limit-up pool."""
+    """Get date-verified seal times and available total market caps."""
     compact = valid_day(day).replace("-", "")
     response = _get(EASTMONEY_SEAL_URL, {
         "ut": "7eea3edcaed734bea9cbfc24409ed989", "dpt": "wz.ztzt",
@@ -334,8 +334,13 @@ def fetch_eastmoney_seal_times(day: str, raw_dir: Path) -> DayResult:
         payload = response.json()
     except ValueError as exc:
         raise ProviderError("东方财富封板时间响应不是有效 JSON", raw_path) from exc
+    rows = normalize_eastmoney_seal_times(payload, day, raw_path)
+    return DayResult(day, rows, "ok" if rows else "empty", "", raw_path, EASTMONEY_SEAL_SOURCE)
+
+
+def normalize_eastmoney_seal_times(payload, day: str, raw_path: str) -> list[dict]:
     data = payload.get("data") if isinstance(payload, dict) and type(payload.get("rc")) is int and payload["rc"] == 0 else None
-    if not isinstance(data, dict) or str(data.get("qdate")) != compact:
+    if not isinstance(data, dict) or str(data.get("qdate")) != day.replace("-", ""):
         raise ProviderError("东方财富封板时间缺少可核验的所选交易日", raw_path)
     pool, count = data.get("pool"), data.get("tc")
     if not isinstance(pool, list) or type(count) is not int or count != len(pool):
@@ -361,8 +366,18 @@ def fetch_eastmoney_seal_times(day: str, raw_dir: Path) -> DayResult:
             raise ProviderError("东方财富涨停价必须大于零", raw_path)
         first, last = session_clock(item.get("fbt")), session_clock(item.get("lbt"))
         if first is not None and last is not None and first <= last:
-            rows.append({"code": code, "close": price, "first_time": first, "last_time": last})
-    return DayResult(day, rows, "ok" if rows else "empty", "", raw_path, EASTMONEY_SEAL_SOURCE)
+            row = {"code": code, "close": price, "first_time": first, "last_time": last}
+            try:
+                total_cap = _number(item.get("tshare"), "东方财富总市值", optional=True)
+            except ProviderError:
+                total_cap = None
+            if total_cap is not None and total_cap > 0:
+                row["total_market_cap"] = total_cap
+            open_times = item.get("zbc")
+            if type(open_times) is int and open_times >= 0:
+                row["open_times"] = open_times
+            rows.append(row)
+    return rows
 
 
 def fetch_day(day: str, raw_dir: Path = RAW_DIR, *, now=None, allow_historical_cls=True) -> DayResult:

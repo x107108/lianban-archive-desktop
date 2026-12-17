@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict'), fs = require('node:fs'), vm = require('node:vm');
 const source = fs.readFileSync(require('node:path').join(__dirname, '../web/app.js'), 'utf8');
 const context = vm.createContext({canManageTags: () => context.state.meta.capabilities?.manage_tags !== false,
-  state: {grouping: 'industry', meta: {latest_date: '2026-10-30',
+  state: {grouping: 'industry', searchDefaultSort: 'subgroup', meta: {latest_date: '2026-10-30',
     tag_order: ['有色金属', '跨境', '芯片', '黄金', '参股长鑫', '其他子标签'],
     tag_hierarchy: [{name: '有色金属', parent: ''}, {name: '黄金', parent: '有色金属'},
       {name: '芯片', parent: ''}, {name: '参股长鑫', parent: '芯片'}, {name: '其他子标签', parent: '芯片'}]}}});
@@ -21,7 +21,7 @@ for (const tag of ['有色金属', '跨境', '芯片', '黄金', '参股长鑫']
   assert.ok(html.includes(`data-add-sector-tag="${tag}"`), `merged ${tag} retains its own add-stocks action`);
 }
 assert.ok(html.includes('有色金属 / </small>') && html.includes('芯片 / </small>'), 'child headings retain their different parent paths');
-for (const tag of singleton.tags) assert.ok(html.includes(`<span class="stock-tag">${tag}</span>`));
+for (const tag of singleton.tags) assert.ok(html.includes(`<span class="stock-tag stock-sector-tag">${tag}</span>`));
 assert.ok(html.includes('保留备注') && html.includes('上 <strong>0</strong> 下 <strong>0</strong> · 未知 <strong>1</strong>'));
 assert.equal(JSON.stringify({rows, counts, meta: context.state.meta}), before, 'the merge changes presentation only');
 

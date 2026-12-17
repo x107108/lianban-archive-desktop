@@ -71,6 +71,31 @@ class AbnormalQuoteTests(unittest.TestCase):
         self.assertFalse(quotes.can_measure("123273"))
         self.assertFalse(quotes.can_measure("920162"))
 
+    def test_primary_without_selected_session_uses_dated_backup_for_stock_and_index(self):
+        for symbol in ("sz002771", "sz399107"):
+            complete, _ = series(symbol, "2026-11-30")
+            incomplete, quote = series(symbol, "2026-11-27")
+            with self.subTest(symbol=symbol), patch.object(quotes, "datetime", wraps=datetime) as clock, \
+                 patch.object(quotes, "tencent_series", side_effect=[(incomplete, quote), (complete, quote)]), \
+                 patch.object(quotes, "fallback_daily", return_value=complete) as fallback:
+                clock.now.return_value = STAMP
+                self.assertEqual(quotes.fetch_series(symbol, "2026-11-30"), (complete, None))
+                self.assertEqual(fallback.call_args.args[-1], "2026-11-30")
+                self.assertEqual(quotes.fetch_series(symbol, "2026-11-30"), (complete, quote))
+                fallback.assert_called_once()
+
+    def test_missing_session_is_not_cached_by_daily_fallback(self):
+        rows = [{"day": "2026-11-27", "close": "2000", "volume": "123"}]
+        response = SimpleNamespace(json=lambda: rows, raise_for_status=lambda: None)
+        self.addCleanup(quotes.fallback_daily.cache_clear)
+        with patch.object(quotes.requests, "get", return_value=response) as request:
+            args = ("sh000688", "2026-11-01", "2026-11-30")
+            with self.assertRaises(ValueError):
+                quotes.fallback_daily(*args)
+            rows.append({"day": "2026-11-30", "close": "2010", "volume": "234"})
+            self.assertEqual(quotes.fallback_daily(*args)["2026-11-30"].close, 2010)
+            self.assertEqual(request.call_count, 2)
+
     def test_blocked_kline_uses_historical_source_and_independent_dated_quote(self):
         fields = [""] * 49
         for index, value in {1: "真视通", 2: "002771", 3: "19.66", 4: "21.84", 30: "20261201114000",
@@ -81,7 +106,7 @@ class AbnormalQuoteTests(unittest.TestCase):
         response = SimpleNamespace(content=body, raise_for_status=lambda: None)
         with patch.object(quotes, "datetime", wraps=datetime) as clock, \
              patch.object(quotes, "tencent_series", side_effect=requests.HTTPError("501")), \
-             patch.object(quotes, "fallback_daily", side_effect=lambda *args: {"2026-11-30": daily}) as fallback, \
+             patch.object(quotes, "fallback_daily", return_value={"2026-11-30": daily}) as fallback, \
              patch.object(quotes.requests, "get", return_value=response) as request:
             clock.now.return_value = STAMP
             bars, snapshot = quotes.fetch_series("sz002771", "2026-12-01")

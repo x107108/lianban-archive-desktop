@@ -332,5 +332,100 @@ class IntradayTests(unittest.TestCase):
         self.assertEqual(detail["auction"]["status"], "unavailable")
 
 
+    def test_old_auction_timeout_retries_but_a_verified_empty_response_does_not_loop(self):
+        day, code = "2026-10-21", "600001"
+        with closing(minute.connect(minute.store_path(self.path))) as conn, conn:
+            minute.save_session(conn, event(), complete_points(), "synthetic", "existing.json")
+            conn.execute("INSERT INTO auctions VALUES (?,?,?,?,?,?,?,?)",
+                         (day, code, "unavailable", "[]", "竞价暂不可用：ReadTimeout", "新浪财经", db.now_iso(), ""))
+        self.assertTrue(minute.stock_view(self.path, day, code)["needs_collection"])
+        with patch.object(sources, "fetch_json", return_value=([], "empty.json")) as fetch:
+            detail = sources.collect_requested(self.path, day, code)
+            self.assertFalse(detail["needs_collection"])
+            self.assertEqual(detail["auction"]["points"], [])
+            sources.collect_requested(self.path, day, code)
+            fetch.assert_called_once()
+
+    def test_halted_stock_is_not_counted_or_collected_as_missing(self):
+        day, code = "2026-10-21", "000002"
+        sources.save_catalog(self.path, [{"code": code, "name": "停牌样例"}], 1)
+        with closing(db.connect(self.path)) as conn, conn:
+            conn.execute("INSERT INTO verified_suspension_days VALUES (?,?,?,?)", (day, code, "测试", db.now_iso()))
+        with patch("collect_intraday.fetch_stock") as fetch:
+            result = sources.collect_requested(self.path, day, code)
+            self.assertEqual((result["status"], result["needs_collection"]), ("halted", False))
+            self.assertIsNone(sources.ensure_minutes(self.path, day, result["stock"]))
+            fetch.assert_not_called()
+        overview = minute.overview(self.path, day)
+        self.assertEqual((overview["halted"], overview["missing"]), (1, 1))
+
+    def test_viewed_historical_non_limit_stock_upgrades_its_partial_session(self):
+        day, code = "2026-10-21", "002786"
+        sources.save_catalog(self.path, [{"code": code, "name": "非涨停股"}], 1)
+        partial = {"date": day, "code": code, "boards": 0, "previous_close": 10, "reference_basis": "已核实的昨收"}
+        with closing(minute.connect(minute.store_path(self.path))) as conn, conn:
+            with patch.object(db, "now_iso", return_value=f"{day}T09:54:00+08:00"):
+                minute.save_session(conn, partial, complete_points()[:25], "腾讯财经分时", "partial.json")
+            conn.execute("INSERT INTO auctions VALUES (?,?,?,?,?,?,?,?)",
+                         (day, code, "unavailable", "[]", "", "", "", ""))
+        cached = minute.stock_view(self.path, day, code, include_live=True)
+        self.assertEqual((cached["status"], len(cached["points"]), cached["needs_collection"]), ("partial", 25, True))
+        bars = [f"{p['time'].replace(':', '')} 11 {i + 1} {(i + 1) * 1100}" for i, p in enumerate(complete_points())]
+        data = {"code": 0, "data": {"sz002786": {"data": [{"date": "20261021", "data": bars}]}}}
+        response = SimpleNamespace(content=b"{}", raise_for_status=lambda: None, json=lambda: data)
+        with patch("requests.get", return_value=response) as fetch:
+            updated = sources.collect_requested(self.path, day, code)
+            self.assertEqual(fetch.call_args.args[0], minute.TENCENT_URL)
+            fetch.assert_called_once()
+        self.assertEqual((updated["status"], updated["points"][-1]["time"], len(updated["points"])), ("ok", "15:00", 241))
+        self.assertEqual((updated["previous_close"], updated["needs_collection"]), (10, False))
+
+    def test_viewed_historical_retry_keeps_previous_data_and_throttles_failures(self):
+        day, code = "2026-10-21", "600001"
+        points = complete_points()[:25]
+        with closing(minute.connect(minute.store_path(self.path))) as conn, conn:
+            with patch.object(db, "now_iso", return_value=f"{day}T09:54:00+08:00"):
+                minute.save_session(conn, event(), points, "existing", "partial.json")
+            conn.execute("INSERT INTO auctions VALUES (?,?,?,?,?,?,?,?)",
+                         (day, code, "unavailable", "[]", "", "", "", ""))
+        with patch("collect_intraday.fetch_stock", return_value=([], [(event(), "来源暂不可用")])) as fetch:
+            detail = sources.collect_requested(self.path, day, code)
+            self.assertEqual(sources.collect_requested(self.path, day, code), detail)
+            fetch.assert_called_once()
+        self.assertEqual((detail["status"], len(detail["points"]), detail["needs_collection"]), ("partial", 25, True))
+        self.assertIn("来源暂不可用", detail["refresh_error"])
+
+    def test_background_backfill_uses_secondary_source_for_incomplete_closing_series(self):
+        day, code = "2026-10-21", "600001"
+        points = complete_points()
+        partial = [point for point in points if point["time"] < "11:30"] + [{**points[120], "time": "13:00"}]
+        with closing(minute.connect(minute.store_path(self.path))) as conn:
+            minute.save_session(conn, event(), partial, "synthetic", "existing.json")
+        tencent = {"code": 0, "data": {"sh600001": {"data": [{"date": "20261021", "data": ["0930 11 1 1100"]}]}}}
+        eastmoney = {"rc": 0, "data": {"code": code, "trends": [
+            f"{day} {point['time']},11,11,11,11,1,1100,11" for point in points
+        ]}}
+        def response(payload):
+            return SimpleNamespace(content=b"{}", raise_for_status=lambda: None, json=lambda: payload)
+        with patch("requests.get", side_effect=[response(tencent), response(eastmoney), response([])]) as fetch:
+            detail = sources.collect_requested(self.path, day, code, backfill=True)
+            self.assertEqual([call.args[0] for call in fetch.call_args_list], [minute.TENCENT_URL, minute.EASTMONEY_URL, sources.AUCTION_URL])
+        self.assertEqual((detail["status"], len(detail["points"]), detail["source"]), ("ok", 241, "东方财富分时"))
+        with patch("requests.get", side_effect=AssertionError("complete series must not be fetched again")):
+            self.assertEqual(sources.collect_requested(self.path, day, code, backfill=True)["status"], "ok")
+
+    def test_background_backfill_records_failed_improvement_without_shrinking_cache(self):
+        day, code = "2026-10-21", "600001"
+        points = complete_points()[:30]
+        with closing(minute.connect(minute.store_path(self.path))) as conn, conn:
+            minute.save_session(conn, event(), points, "synthetic", "existing.json")
+            conn.execute("INSERT INTO auctions VALUES (?,?,?,?,?,?,?,?)", (day, code, "unavailable", "[]", "", "", "", ""))
+        result = (event(), points[:20], "synthetic", "truncated.json")
+        with patch("collect_intraday.fetch_stock", return_value=([result], [])):
+            detail = sources.collect_requested(self.path, day, code, backfill=True)
+        self.assertEqual([point["time"] for point in detail["points"]], [point["time"] for point in points])
+        self.assertIn("保留已有数据", detail["refresh_error"])
+
+
 if __name__ == "__main__":
     unittest.main()

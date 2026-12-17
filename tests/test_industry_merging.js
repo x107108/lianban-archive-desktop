@@ -22,7 +22,7 @@ assert.ok(combined.includes('--matrix-columns:2') && combined.includes('<strong>
   "tag totals, unique stock totals and the reduced presentation width remain distinct");
 assert.ok(combined.includes('matrix-cell-merged') && !combined.includes('<标签>'), "merged headers safely escape custom tag names");
 for (const label of ["3D打印", "稀土永磁"]) assert.ok(combined.includes(`data-add-sector-tag="${label}"`), "each label in a merged header has its own add-stocks button");
-assert.ok(combined.includes('<span class="stock-tag">3D打印</span>') && combined.includes('<span class="stock-tag">稀土永磁</span>'),
+assert.ok(combined.includes('<span class="stock-tag stock-sector-tag">3D打印</span>') && combined.includes('<span class="stock-tag stock-sector-tag">稀土永磁</span>'),
   "cards retain all original tags instead of renaming or merging stored memberships");
 assert.equal(comparison(context.renderIndustryColumns([...oneStock].reverse(), counts)), comparison(combined));
 assert.equal(JSON.stringify(oneStock), unchanged);

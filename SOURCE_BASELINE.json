@@ -1,51 +1,56 @@
 {
   "project": "lianban-archive-desktop",
-  "source_commit": "791c2a49aa7526265dc726e6cb2bbfda665dfb6d",
-  "source_date": "2026-12-08",
+  "source_commit": "ca0cae9e51b3e644deaa5ec1ba964adeb5876804",
+  "source_date": "2026-12-17",
   "identity_sha256": {
     "abnormal.py": "3ec21b34561d79e952d20655e8caee0125e36ad79821ce8789f8b02819bd193f",
-    "abnormal_daily.py": "62d600e4bf46f5b1fb6ff2bcfa0efc50b778d93129c663c2b2008c9c436cf16e",
-    "abnormal_events.py": "a06cb6c50e35cf678766863e4368eac40309d33f0a221aca91a548aa64a8755e",
+    "abnormal_daily.py": "b13430925f22d101a492a0e075a767a2e74d2879617d678a829e22e7beaa52cb",
+    "abnormal_events.py": "1d73cd3520eb9ee88ed8d9bd2ab344db5b39da63d9f06d01f2ee4e0d91d4a568",
     "abnormal_feed.py": "780f11c05cf2ac0f63ac256509d2f51b1c2fb6690bd5a05e4e6b57ee314dca72",
-    "abnormal_quotes.py": "c264152f46ffd695edd283cd7be47bab7cc502df0ac0f739c9f9cc25308da6b2",
-    "app.py": "84fa465e9c5c39c82331015625599286ea4d33f9b6d062279826c68c1014219a",
+    "abnormal_quotes.py": "a73c229ccd6cb2a8cb2eec93ef1f8f06c6f4ac6bf06529276e06afd98da5b85d",
+    "app.py": "838f1e705cedfd12616a58cb76bc87209742c52191851ac1d5cbea43f0637e84",
     "app_version.py": "b96cf7196fe2080507bfb3d492c57e27b2cbffdc4edd2a2fa0a634dbdf5c6ef8",
     "backup_db.py": "541b45b764d721fbaed7a2ad6ca39d7936ef7c115d33f154967c1e054c71a914",
-    "closing_speed.py": "546972595c57ae694c58bd9ff932b7f81e71e3acfb52b083bf7925244e00e77b",
-    "collect_intraday.py": "953cf2c5a1b68bac22a2626d96fd37aad16627c7cac00e624ed76249cda93bc9",
+    "closing_speed.py": "54f7c4a60ab63336c31321d78f5979713ffcb7508507e897ce2806265e9a6cc1",
+    "collect_intraday.py": "3572661cd250535595025c7ef8e73cb3ad8810adf50dcabeb601770c6abd64be",
     "concept_tags.py": "87ea5d8312fd93ffd104cd0e32c43d578dbb574201e0382043da9b19f39e19e9",
     "control_owners.py": "fe4d976ea1f6a54ff0aa88cf6a4a547e4b1bb1279adcba4ea05c237b6e62378b",
     "convertible_bonds.py": "63841172f9762cddf2e9a7e90c22216394eac8d2a75f8cfcbbe1e812cfdc948d",
-    "database.py": "a7ca6bc94eb90dd34f57bd0acf4f91296dbf4f66bc7977daf26b5031e2a0d049",
+    "database.py": "fc0be3ca5fa451adc26104abf76496b196f332400dfb9c03a030740dfc5f3cef",
     "docs/FREE-FLOAT.md": "b07ffde19ccbb84e361709cc13ffa7f2152f4ffa08dec528ae4b3df428bbf78d",
     "docs/SHAREHOLDER-TYPES.md": "357cdfcc757ff5a6bcc0273ecb3d5ec8bae7b36ad7f903fc316b23c560b08fa4",
     "historical_free_float.py": "06ce08f08b487153f54b6f94d48f214282e507d7a3f5fa79e80a4f8456adb64b",
     "import_manual.py": "f7ad15f1d39c0c2c6adff769a987290594c5f9348c770aa61b571e6f75635c77",
     "industry.py": "55bd06a133fa1a12758418523c301e37ef61c6377deba4f4aa6ae6c5f0d2f834",
-    "intraday.py": "f862832320b28758f777fb31630cf8a95a76eb21796dcbd811b9e8b696578d2f",
+    "industry_ebk_files.py": "2ab836e0696ac15a71522c53cd844bcbfb147c558026c0c0fe195a18852af4d0",
+    "intraday.py": "a287c393f782ec00344f60ee659bd9afb004bf4cb77b5e56a113c18291a72ad8",
+    "intraday_backfill.py": "795f2ce7bfb2f525064b264b354d7c72d38683c7f40f15ef01b88eb360da3b43",
     "intraday_comparison.py": "cf5196247ee46ae0bc91b18f247a723eca55d65a15ac82dd19ec3ab6f098fbee",
     "intraday_sectors.py": "b68aae0e5f0ee58689a68529ddeac78af02714f502a2e656c5961dc02989357c",
-    "intraday_sources.py": "4c5fb9efdeb73d110e62425bda4a477299156c3e8abee5aede221913126c1825",
+    "intraday_sources.py": "88f96c693f860053738cb79c6983f8119e85da819ba92e731d1b4363e36f0fe7",
     "intraday_ths.py": "6b4ccb82b198488cabca529d94e7f8fef5b8a4b57040bf2d6623dd7990f57749",
-    "intraday_timeline.py": "8c19737e9fecc08164e0d3375a859b91be758143edbec7cce20295f0af7f5cad",
-    "limit_down.py": "687c1bcbb356fc94321dd76e54091e03c6bfb623ddebf5f5455f81bf01ae54d1",
-    "live_pool.py": "81f1bdcbacd6b4392b32b857af40d426d07b6e115d029f561bcb368073de7d0f",
-    "live_update.py": "a4d84d2d355d4a8e62aa0bf3c2f70890069c24fd9b8600a2105d545c1de6a62e",
-    "local_preferences.py": "8e53ffc1abd38667ce49aee1b366d692aad01162f965db488ee8a91eda67e1eb",
+    "intraday_timeline.py": "187c749fecbaf01a8c4539ecd6accc32d36709594a54d27c50ddd357eccfff3c",
+    "leader_auctions.py": "2af2efc9b40c8d4a4e1900b4031b419d1630e1e02937a9a6b46a01fa4f5d58f8",
+    "leader_refresh.py": "ac9d51a1914980b22c381e15ba206b238a75b850b15ff8d3a1aed9bdd4608b71",
+    "limit_broken.py": "f44cb97a26336f8c85d7b6bd377c525b1cd0c8a12644bad55ae7b5d8f4573729",
+    "limit_down.py": "268b73ff4115b58ea38e06ba9173d49bda026fe8a2421ae45b05d2f32fed16df",
+    "live_pool.py": "89283cadf1671e96282ef0e551ed61571efe60d53383e658f96deb7e53e34d1a",
+    "live_update.py": "ea7bfd0d01b545145c47295135092301560cf7b27dc713185ec1a8979eccf462",
+    "local_preferences.py": "a464c6ebe11f2681fa77729d6f19eeebe050583b46faebaac6b2e7a0f2ffba96",
     "local_storage.py": "d35a3eb6c11c3f6e023ce34e7b8dcca8b4a00c7ff4fa6f35eecadc1a1288bdfd",
-    "market_values.py": "469376f727b60a1e478f9757baa98f242cadc8e090fb6e8bd02b2b0b531cb352",
-    "provider.py": "8c1b96e74ab66d02df9c0e2a43f2a4e0e041073003b2ceb45537dbba06d41dd4",
+    "market_values.py": "d85d77f47a3d539e47a36778e518a9d42eab7d904519ce13d85a392998e2f933",
+    "provider.py": "b29e07e557a9eeac071fede26da5deaad69fe4ea3f7c707c00b1e87555835066",
     "provinces.py": "e3fc2108bd9ddea86f3c081a40cfc524ed58b1cdfd07a308d5e857348757b02c",
     "public_market.py": "2539046e8f898c4cd763d70c5cba8ba581f92955fed1e1a19ae7c48544146659",
-    "query_cache.py": "db2d8be96f0270f35416943fa4822d4efc7622f81b576baa18544439a4234160",
+    "query_cache.py": "4758171bd32eba39a0476207918f860c6175eddbc4e99b2e85ad86049e63c580",
     "registration.py": "83925eb8edc0a3abdc63ece99290df59df3f56a31d8e1a95516d9f71f87f73f0",
     "relationships.py": "d140c0c105f18ae1d0ca7ef7676d189288f95b9c5a6b253ae12373c32c402e02",
     "resources/ths_sector_catalog.json": "35438a26fec0843413113dd72a1f8a3df7c4d06ab57eb346ae1f267fcd3fefff",
     "seal_monitor.py": "ba1434cb62299d09c99cff7a80f578948a69c2ec4027f994936aef229e99e417",
-    "seven_boards.py": "0da59547992ac02233f45ae9b7ba5f7539a4257cd6f2d1bbccde2eac448cc415",
+    "seven_boards.py": "441109b67defb4e917dbd92589245e51246a84fbc3cd2d361d09762db363126d",
     "seven_revisions.py": "8e282eb4fe44dfbab47ff080589b0a64c83ed4410eaa2408818770527cf2cb71",
     "shareholder_types.py": "b8f4621ec7e49143c5366baa0f67114bb0dd156f601e0f3d76ede21478e56d20",
-    "shareholders.py": "4c396a03f25d061eadca9711932a94696a47e16bddb1a66a74086b65e643211e",
+    "shareholders.py": "1f4217a6420184e95c3a52fd56facd080e1314137aaec0784999e92e685fb804",
     "subsidiaries.py": "23eacb6d2be339429512b88fdd96fa2ed5abca5c24ceeb1ba374b89a70488514",
     "suspension.py": "94b6a30bc118a7419240ccd0d973430e3cf13ded49332a0041249108ac6f493f",
     "suspension_history.py": "273e044cfd792843024d7928ab4bad9c5e390d11e7bce1ef059f0cdff399310d",
@@ -55,23 +60,20 @@
     "tdx_report_files.py": "b84c849e23e45bdae25d1e6cc21f4f839b176f9d98f1d1c6c978517b6f0e29a5",
     "web/abnormal.css": "b7bb1d75efefb0259b0f84cbb0aab71c468a54ee1c7310e4c7cebf1fec6c8bda",
     "web/abnormal.js": "5ea429ea2405dd067e16ade1ae1f2ec97357301f87ca4cb1828f26eadf47ee32",
-    "web/app.js": "66453063bbdb69c83083de78c812f2d5f1eb80e2aa3642fc2645b4761dfd4a54",
-    "web/boardui-home.css": "25373a2eb9d8e8fef328d32ae528858f0e31ec9f30eeb54668b26a238b0dc7dd",
+    "web/app.js": "ab123233254d862726f2ad52090225c7d824c9294e3da3dc125fbcb4ee4ae0bb",
+    "web/boardui-home.css": "523fbb95b5f41a1713bc4f03da97690263623323a102afe2ee9a0df38faaaa10",
     "web/fonts/NotoSansSC-VF.woff2": "7fabc1ef45ba1bd4d8dea904f51f408cfb515cf56c5ad813836df34c01171159",
     "web/fonts/OFL.txt": "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9",
     "web/fonts/SOURCE.md": "59c7342b9060486786ac37f018f9f20d7f6cbf6763aaad1fe439086c02f7503c",
     "web/images/title-companions.jpg": "c69048e24698593955967ee22f2982235ee2b0fec1df9c67940f27a34f79dc67",
-    "web/index.html": "dd2826c1d7c806785f266b12864c5a5bebe9c8dc486bf943f15fc0bb3c12b947",
+    "web/index.html": "d51e39d4e6f376880947f7003866e14068b6bec0415c3f8bd4ce827f35d156c5",
     "web/intraday-compare.css": "2b58e96b2684a799f6d4cd36198db788de3f59c80beb779826682d02b815ddf4",
     "web/intraday-compare.js": "f0c3984d98522940971b37170c729ef0840078cf2583350c0b6813282de31955",
-    "web/personal-preferences.js": "98807772dac5a9389838382dc2387acf152b08a71bbb93bce72ff1d3a3c15852",
-    "web/styles.css": "2f2e73d23040ee96a43a9639f68f52a58b22c434278bcad36abe6e33923569d4",
+    "web/personal-preferences.js": "5532c2d0b6bb14a9f620f3a41020d337ae2e700f280d3bf80592a2e6ecef981d",
+    "web/styles.css": "0c840fd29393c8a3417316940d266da2b3db2e328f2817393b7127cb54beccf0",
     "web/trading-calendar.css": "4b95bd9b921cc3c0f1478431b978246dc2c6e2c2e1f7b4ce6ab91ccd218cda40",
     "web/trading-calendar.js": "a17c9ee32c0470e7f292437d12237b2ee86ce764f34b714762c880e2196111fe",
-    "web/ui-theme.js": "b37f3c3ed5329229bbeea183e6c5c792d25159f50b064021dbd80d39e4d20c19",
-    "industry_ebk_files.py": "2ab836e0696ac15a71522c53cd844bcbfb147c558026c0c0fe195a18852af4d0",
-    "leader_auctions.py": "2af2efc9b40c8d4a4e1900b4031b419d1630e1e02937a9a6b46a01fa4f5d58f8",
-    "leader_refresh.py": "f8927b4c84d90f783c889bfb31793c5462757249e22e526876c38b8e3b4f006d"
+    "web/ui-theme.js": "b37f3c3ed5329229bbeea183e6c5c792d25159f50b064021dbd80d39e4d20c19"
   },
   "excluded_personal_tables": [
     "stock_tag_overrides",
@@ -81,24 +83,28 @@
     "stock_note_entries",
     "stock_note_options"
   ],
-  "description": "Shared v2026.12.02 adds folder-based preferences from local-test 799c967 and imports visitor data from online migration files.",
+  "description": "Installable desktop distribution with data-directory preferences, signed-off public datasets, visitor import and independent update notices.",
   "published_tags_included": true,
   "authorized_adaptations": {
     "app.py": {
-      "reason": "Preserve the shared launcher, storage lifecycle and existing public capabilities. Retain shared desktop integration and support manual leaderboard evidence recovery.",
-      "source_sha256": "5d74e2129ee99e581f210f9019bdcfc3edb88651fde547230877a5443290b057"
+      "source_sha256": "0cbe4f2711fb7a68b8fac4887e30d980344e2059e10f431644f8f4089d41b42b",
+      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
     },
     "app_version.py": {
       "reason": "Read the installed shared package version.",
       "source_sha256": "471e4556640f5334c4bddca60e4a4214a93f79a717a099b4a7966ee2f7a6bd11"
     },
     "closing_speed.py": {
-      "reason": "Use dated public quote observations without distributing ELTDX binaries.",
-      "source_sha256": "9312fb79f66685c237c304722b6c0afb634a2531e3d0186950f117f0b500ec1a"
+      "source_sha256": "56252301ac0611b7dde16fd980030ab933ffc7a2d9dc17ec813813c281a3c0ca",
+      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
+    },
+    "collect_intraday.py": {
+      "source_sha256": "8fc5e81a4c26f3608779c3a732754e169d2dd1d18568266eef207f1986c0ea0d",
+      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
     },
     "database.py": {
-      "reason": "Preserve the shared application baseline and published distribution formatting.",
-      "source_sha256": "7854d3ae2527e9d10e3d5b427f8bca31614562005d64318dd9267406baaa61d3"
+      "source_sha256": "ade1cd1d06a8e1e8fe07a598b2416e6a2f8393836be04254a366462997a19e94",
+      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
     },
     "docs/FREE-FLOAT.md": {
       "reason": "Preserve the shared application baseline and published distribution formatting."
@@ -115,41 +121,65 @@
       "reason": "Preserve the shared application baseline and published distribution formatting.",
       "source_sha256": "3e42fdb8ea51ce2c3a81640e00df0bc6fed126ad294144c1cc2965e860eec082"
     },
+    "intraday.py": {
+      "source_sha256": "aaf4da445b341f1d9305c407da1162a9a8bbf176520d3bc307c9109ba81d8963",
+      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
+    },
+    "intraday_backfill.py": {
+      "source_sha256": "9b258178db79a23eeee3dec1c3a8525dc1420ea4f2de541c0029ba02f992b9ac",
+      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
+    },
     "intraday_sectors.py": {
       "reason": "Use the public standard TDX index transport for legacy industry links.",
       "source_sha256": "624c59cc17e8ef8665f1c7a9b71f4bdcddf2c36fa75b82c1aea5dcee73f52c62"
     },
     "intraday_sources.py": {
-      "source_sha256": "e9f2c917d5bbc8ac61541263986a4b16c2f57628c67a514a36c9d56410567b1f",
-      "reason": "Reuse the dated public opening-auction collector for leaderboard evidence. Recognize verified opening matches with source-specific reporting times."
+      "source_sha256": "94d17bb1adf7d23aad9283ce080d68927fe806aea4436199f86fa4dcd8512fd5",
+      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
     },
     "intraday_timeline.py": {
-      "source_sha256": "ae6f44d99d36db04d8cdb12c2aae4e5575c217b95e3dbfb93ed7c9c207993b56",
-      "reason": "Port date-, code- and price-verified intraday seal-time recovery from 8d0b9ed. Recover historical seal times using date-verified Eastmoney data and report leaderboard evidence separately. Fill missing historical and current-day seal clocks across date- and price-verified sources."
+      "source_sha256": "76a4f40ed35986bcf170e411a05a37953c4ae9a6325d17aff495efd8b9a6809a",
+      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
     },
     "leader_auctions.py": {
       "source_sha256": "4f01855a23203f2ed2f1f972dcf96750cc19fa6d1db023ade04642ceabd67d31",
       "reason": "Use public auction and unadjusted daily sources on shared installations without optional Tongdaxin. Collect dated opening matches from independent public sources."
     },
     "leader_refresh.py": {
-      "source_sha256": "b52da61a776fea1538a352e97098abee84859bd81e7cae3572352bb7c3b09efa",
-      "reason": "Keep incomplete leader evidence eligible for automatic retries across sessions and service restarts."
+      "source_sha256": "87aeb91f7ef4476e1cc88160e3fc7e01f46ad34f3caeba4547802a2420a01af9",
+      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
+    },
+    "limit_broken.py": {
+      "source_sha256": "38889bb25d0270df11f5c4bf2b7a07ad10584f337a307e9a6f26b334d4709689",
+      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
+    },
+    "limit_down.py": {
+      "source_sha256": "b45459bf4f4ac65092b0baf307eb03d4037d8ae35c5cc85aa078ea426e2f9290",
+      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
+    },
+    "live_pool.py": {
+      "source_sha256": "77b4af94ccdc20def6afcadaa9b0f93ef5cd5d6a4dd1e3ee99156f88237cde61",
+      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
     },
     "live_update.py": {
-      "reason": "Keep the shared background path for cross-day archive recovery.",
-      "source_sha256": "33d0010bb5920e9f4f7d4e4b58dc30a213378a21eb5e78eb2c2e49ab73da5afb"
+      "source_sha256": "0e5b1ef9497f7ff9912bf769b018999fa899e318a0540926be42c15090927440",
+      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
+    },
+    "local_preferences.py": {
+      "source_sha256": "363989e1d29ab3f924ce1cfaf9eb940f8bc6b16f76ff76ca98b1da79cc00cf97",
+      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
     },
     "local_storage.py": {
       "reason": "Use the native macOS directory picker with the bundled Python runtime.",
       "source_sha256": "6b537bdec074425985550c57b77871e4969e435d165c7b9ae584a508b404c786"
     },
     "market_values.py": {
-      "reason": "Preserve the existing public dated report-file source and normalize its result for historical estimates and the new cache.",
-      "source_sha256": "8205167f9ba3e8b1b40b49a1f0621e5187383a9fbe50fe60943a9f1166640500"
+      "source_sha256": "8ba0993147e554330587e26b1a9cf90d26cf505095d0536e69f7f382377d9821",
+      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
     },
     "provider.py": {
-      "source_sha256": "0c7605e8e9b5982ef1e10efafc1ce505854b82d7e0acfc81cd0b60e9885732c1",
-      "reason": "Keep the shared cross-day CLS fallback and the verified seal-time feed from 8d0b9ed. Keep the shared cross-day CLS fallback and permit a bounded XGB request before public clock recovery."
+      "source_sha256": "fe46b5192ad66ba893fcf5ecc8bf084a75707f4c223f05d55adf5a3d92759339",
+      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
     },
     "public_market.py": {
       "reason": "Shared channels use public sources without redistributing the ELTDX binaries."
@@ -163,16 +193,16 @@
       "source_sha256": "a26d3efd11f45d84d71addf4813cb9b22b38545855a25d0c89011870f30860a9"
     },
     "seven_boards.py": {
-      "reason": "Preserve the existing public minute and BaoStock opening evidence.",
-      "source_sha256": "4def90f9c02d5e9b14c6c88e0ba3e9012cdb25087d55eab89da03acb1636c7b5"
+      "source_sha256": "3cfed9e282434f23fabf3f131b7964dba1e894641e05854c7b24c41d20c719ba",
+      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
     },
     "shareholder_types.py": {
       "reason": "Preserve shared classification history and existing account defaults.",
       "source_sha256": "abbad30fed7acf0b0c2df357b77c1ea824e17b8a30f711676af44519422b38e9"
     },
     "shareholders.py": {
-      "reason": "Preserve the shared application baseline and published distribution formatting.",
-      "source_sha256": "aedeee776df7b06609f96abdffe99f863c63ddcdb793cbc3d269d02a34437f41"
+      "source_sha256": "e70e9de6138e5b4099b0299264563324b9d1cebc4f23c0f4ff9f25f965ab4554",
+      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
     },
     "sync_data.py": {
       "reason": "Use date-verified CLS recovery when backfilling the latest missing trading day.",
@@ -185,21 +215,25 @@
       "reason": "Reusable standard report-file protocol for public Tongdaxin data."
     },
     "web/app.js": {
-      "reason": "Port the 8d0b9ed leaderboard recovery and missing-data status to the shared build. Retain the shared frontend integrations and keep manual collection available for missing leaderboard evidence.",
-      "source_sha256": "4acd673c20b92de9983cbee218d54ce83a71703f8c28a62377afc2690d033b28"
+      "source_sha256": "110e886d0bcb4d2a4df2a133edf20096921ef417cab0bc28d5353f2c38e856bc",
+      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
     },
     "web/boardui-home.css": {
-      "reason": "Preserve the shared application baseline and published distribution formatting.",
-      "source_sha256": "95ba2ccd85c250d77e72f3fecdc74f12fbb943609834603fe09edc44a020045a"
+      "source_sha256": "4b821c13c6dade8b98052611abd1d7b12f78195409ceedc855da363f698eeaca",
+      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
     },
     "web/index.html": {
-      "reason": "Keep shared announcement history and invalidate the 8d0b9ed leaderboard script cache. Keep shared announcement history and invalidate the minute timeline script cache.",
-      "source_sha256": "aa09308bc206e8142f0772f447b3e4eaf0234bdd6ec5dd7cb153726c9b13f825"
+      "source_sha256": "65fc433c1a9d75b9d56280d27abe2f22063c91f8f921629ff0f15de6cb1ced61",
+      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
+    },
+    "web/personal-preferences.js": {
+      "source_sha256": "cd1583dea5dde14d2f55c7c25d5471e85d316762bf5b7db3b99278e748e5276b",
+      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
     },
     "web/styles.css": {
-      "reason": "Preserve the shared announcement and installation UI styles.",
-      "source_sha256": "3c768ededdaa16ad474ba9ea7ee683a4e50d0b2762ebf708929c722522b804bc"
+      "source_sha256": "5272aea6c9bf5bbd55a23cbcd2bbce340862852e0daba3661d3d6bdf3e4e9512",
+      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
     }
   },
-  "migration_scope": "Selected features from the local test build through 791c2a4. Desktop application and public assets retain channel-specific integrations. v2026.12.11 adds a date-verified cross-day CLS fallback and a bundled public December 10 archive. It also ports the approved seal-time and leaderboard fixes from 8d0b9ed. v2026.12.11.1 adds verified December 10 leaderboard evidence, historical manual recovery and newest stable update discovery. v2026.12.11.2 adds persistent background evidence collection and a public opening-match fallback."
+  "migration_scope": "v2026.12.17 selectively ports A1–A6, D5 and E1–E6 from the tested local source. Includes the desktop upgrade and leaderboard fixes. No private data or external auction tools."
 }

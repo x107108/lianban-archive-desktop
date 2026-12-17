@@ -33,6 +33,7 @@ const context = vm.createContext({
   }, loadStock() {}, loadDate() {}
 });
 function load(from, to) { vm.runInContext(source.slice(source.indexOf(from), source.indexOf(to)), context); }
+load("function dateLeaderRows", "function applyDateMarketCaps");
 load("function escapeHTML", "function textValue");
 load("function canEditBlacklist", "function blacklistError");
 load("function stockTags", "function canEditTags");

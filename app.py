@@ -29,6 +29,7 @@ import control_owners
 import subsidiaries
 import live_update
 import live_pool
+import intraday_backfill
 import leader_refresh
 import suspension
 import intraday
@@ -176,18 +177,26 @@ def industry_ebk_response(stream, content_type, content_length, *, local_server=
     return 200, "application/zip", [("Content-Disposition", f"attachment; filename*=UTF-8''{filename}")], raw
 
 
-def cached_archive_result(server, key, compute):
+def cached_archive_result(server, key, compute, *, sector_only=False):
     cache = getattr(server, "query_cache", None)
     if cache is None:
         return compute()
     today = db.now_iso()[:10]
     revision = data_etag(server.db_path, key, today)
-    if revision and (body := cache.get(key, revision)) is not None:
-        return json.loads(body)
-    result = compute()
-    if revision and data_etag(server.db_path, key, today) == revision:
-        cache.put(key, revision, encode_json(result))
-    return result
+    if not revision:
+        return compute()
+
+    def load():
+        if (body := cache.get(key, revision)) is not None:
+            return json.loads(body)
+        result = compute()
+        if sector_only and result["data_status"] not in ("ok", "provisional"):
+            return result
+        if data_etag(server.db_path, key, today) == revision:
+            cache.put(key, revision, encode_json(result))
+        return result
+
+    return cache.share_inflight(key, revision, load) if sector_only else load()
 
 
 def read_api(server, path):
@@ -219,6 +228,22 @@ def read_api(server, path):
         if not day or not 1 <= len(codes) <= 12 or any(not re.fullmatch(r"[0-9]{6}", code) for code in codes):
             raise ValueError("请选择交易日并输入 1 至 12 个六位证券代码")
         return abnormal.measure(day, codes, refresh=refresh)
+    if parsed.path == "/api/date/market-caps":
+        if not editable:
+            return None
+        day = valid_day(arg("date"))
+        codes = set(arg("codes").split(","))
+        if not 1 <= len(codes) <= 100 or any(not re.fullmatch(r"[0-9]{6}", code) for code in codes):
+            raise ValueError("请输入 1 至 100 个六位股票代码")
+        result = market_values.date_market_caps(day, codes, cache=getattr(server, "query_cache", None))
+        if arg("free_float") == "1" and result["quotes"]:
+            with closing(db.connect(server.db_path)) as conn:
+                previous = conn.execute("SELECT MAX(date) FROM days WHERE date<? AND status='ok'", (day,)).fetchone()[0]
+            shares = market_values.cached_free_float_shares(server.db_path, day, previous)["stocks"]
+            # The individual quotes can come from the shared daily price cache.
+            result["quotes"] = {code: {**quote, **market_values.free_float_cap_fields(quote, shares.get(code))}
+                                for code, quote in result["quotes"].items()}
+        return result
     if parsed.path == "/api/stock-subsidiaries":
         return subsidiaries.stock_view(server.db_path, arg("code"), refresh=editable)
     if parsed.path == "/api/intraday":
@@ -283,33 +308,44 @@ def read_api(server, path):
             return tag_management.members(conn, arg("tag"))
         if parsed.path == "/api/stock-note":
             return db.get_stock_note(conn, arg("code"))
-        if parsed.path == "/api/date/limit-down" and editable:
-            import limit_down
+        if parsed.path in ("/api/date/limit-broken", "/api/date/limit-down") and editable:
             day = valid_day(arg("date"))
-            exclude_st, exclude_gem = arg("exclude_st", "0"), arg("exclude_gem", "0")
-            exclude_star, exclude_bse = arg("exclude_star", "0"), arg("exclude_bse", "0")
-            if any(value not in ("0", "1") for value in (exclude_st, exclude_gem, exclude_star, exclude_bse)):
+            filters = {name: arg(name, "0") for name in ("exclude_st", "exclude_gem", "exclude_star", "exclude_bse")}
+            if any(value not in ("0", "1") for value in filters.values()):
                 raise ValueError("股票筛选值应为 0 或 1")
-            result = db.limit_down_view(conn, day, limit_down.snapshot(server.db_path, day),
-                                        exclude_st=exclude_st == "1", exclude_gem=exclude_gem == "1",
-                                        exclude_star=exclude_star == "1", exclude_bse=exclude_bse == "1")
-            result.update(db.date_tier_notes(conn, day, "down", result["rows"]))
+            filters = {name: value == "1" for name, value in filters.items()}
+            if parsed.path == "/api/date/limit-broken":
+                import limit_broken
+                refresh = arg("refresh", "0")
+                if refresh not in ("0", "1"):
+                    raise ValueError("补采参数应为 0 或 1")
+                result = limit_broken.view(conn, server.db_path, day, refresh=refresh == "1", **filters)
+            else:
+                import limit_down
+                result = db.limit_down_view(conn, day, limit_down.snapshot(server.db_path, day), **filters)
+                result.update(db.date_tier_notes(conn, day, "down", result["rows"]))
+            market_values.attach_detail_values(conn, server.db_path, day, result["rows"])
             return result
         if parsed.path == "/api/meta":
             metadata = cached_archive_result(server, "archive-meta", lambda: db.meta(conn))
             metadata["capabilities"] = {"edit_tags": editable, "edit_blacklist": editable, "edit_notes": editable,
-                                        "manage_tags": editable, "limit_down": editable, "abnormal": editable}
+                                        "manage_tags": editable, "limit_down": editable, "limit_broken": editable, "abnormal": editable}
             if isinstance(server, LocalServer):
                 metadata["capabilities"]["personal_preferences"] = True
                 metadata["capabilities"]["local_ebk_export"] = True
             if getattr(server, "storage_config", None):
                 metadata["capabilities"]["local_storage"] = True
                 metadata["storage_revision"] = server.storage_revision
+                metadata["storage_id"] = server.storage_id
             metadata["tag_alias_revision"] = db.tag_alias_revision(conn)
             metadata["app_version"] = {"channel": app_version.CHANNEL, "version": app_version.VERSION}
             metadata["minute_dates"] = intraday.trading_dates(conn, include_live=editable)
             if editable:
                 metadata["live"] = live_pool.metadata(conn, include_limit_ups=True)
+                if hasattr(server, "minute_live_refresher"):
+                    metadata["minute_live_background"] = True
+                if hasattr(server, "minute_backfill_refresher"):
+                    metadata["minute_backfill_dates"] = intraday_backfill.candidate_dates(conn)
                 if hasattr(server, "closing_speed_collector"):
                     metadata["closing_speed_update"] = server.closing_speed_collector.last_update
             metadata["tag_order"] = [tag["name"] for tag in catalog["tags"]]
@@ -396,7 +432,8 @@ def read_api(server, path):
                                                sector=int(include_sector)))
             pool = cached_archive_result(server, key, lambda: db.date_pool(
                 conn, day, market, query, exclude_st == "1", exclude_gem == "1", exclude_star=exclude_star == "1", exclude_bse=exclude_bse == "1",
-                snapshot=live_pool.snapshot(conn, day) if editable else None, include_sector=include_sector))
+                snapshot=live_pool.snapshot(conn, day) if editable else None, include_sector=include_sector),
+                sector_only=sector_only)
             if sector_only:
                 return {field: pool[field] for field in ("date", "data_status", "provisional", "sector_similarity")}
             result = db.filter_date_boards(pool, minimum, boards)
@@ -415,13 +452,14 @@ def read_api(server, path):
             market_values.attach_archived_total_caps(conn, server.db_path, day, [*leader_pool, *tail["rows"]])
             free_float = market_values.cached_free_float_shares(server.db_path, day, previous)
             rankings = intraday_timeline.date_leaders(server.db_path, day, leader_pool, free_float=free_float)
-            for row in [*result["rows"], *tail["rows"]]:
-                row.update(market_values.free_float_cap_fields(row, free_float["stocks"].get(row["code"])))
             rankings["tail"] = tail
             result["daily_leaders"] = rankings
             leader_rows = [row for group in (rankings, rankings["consecutive"])
                            for key in ("morning", "afternoon", "micro") for row in group[key]["rows"]]
             leader_rows.extend(rankings["tail"]["rows"])
+            market_values.attach_detail_values(conn, server.db_path, day,
+                                               [*result["rows"], *result["suspended_rows"], *leader_rows],
+                                               free_float=free_float)
             if editable and result["data_status"] == "ok" and str(server.db_path) != ":memory:":
                 seal_monitor.attach_results([*result["rows"], *leader_rows], seal_monitor.read_results(server.db_path, day) or {})
             if editable and result["data_status"] != "ok":
@@ -593,13 +631,16 @@ class Handler(SimpleHTTPRequestHandler):
                 if path == "/api/blacklist":
                     result = db.save_blacklist(conn, data.get("code"), data.get("action"))
                 elif path == "/api/tier-note":
+                    if "original" in data and not isinstance(data["original"], str):
+                        raise ValueError("备注原文必须是文字")
                     if "first_board_date" in data:
                         result = db.save_tier_note(conn, data.get("direction"), data.get("content"),
-                                                   first_board_date=valid_day(data["first_board_date"]))
+                                                   first_board_date=valid_day(data["first_board_date"]),
+                                                   original=data.get("original"))
                     else:
                         result = db.save_tier_note(conn, data.get("direction"), data.get("content"),
                                                    day=valid_day(data.get("date")), boards=data.get("boards"),
-                                                   archive_path=self.server.db_path)
+                                                   archive_path=self.server.db_path, original=data.get("original"))
                 elif path == "/api/stock-note":
                     if data.get("action", "save") == "save":
                         result = db.save_stock_note(conn, data.get("code"), data.get("content"), data.get("revision"),
@@ -656,6 +697,8 @@ class LocalHandler(Handler):
 
     def do_POST(self):
         path = urlparse(self.path).path
+        if path.startswith("/api/intraday/") and not self.is_local_request():
+            return self.reply({"error": "请从本地网站补采分时。"}, 403)
         if path == EBK_EXPORT_ROUTE + "/directory":
             if not self.is_local_request():
                 return self.reply({"error": "请从本地网站导出板块。"}, 403)
@@ -666,6 +709,9 @@ class LocalHandler(Handler):
             if allowed:
                 if path == "/api/settings/preferences":
                     return self.local_settings(path)
+                if (self.server.storage_config and path in ("/api/stock-note", "/api/tier-note", "/api/stock-tags")
+                        and self.headers.get("X-Archive-Id") != self.server.storage_id):
+                    return self.reply({"error": "数据目录已切换，请保留草稿并刷新页面后再编辑。", "storage_changed": True}, 409)
                 return super().do_POST()
             return self.reply({"error": "正在切换数据目录，请稍后重试。"}, 503)
 
@@ -728,6 +774,7 @@ def initialize_archive(path):
 
 
 class LocalServer(ThreadingHTTPServer):
+    request_queue_size = 64
     request_handler = LocalHandler
 
     def __init__(self, port, path, config=None):
@@ -748,6 +795,10 @@ class LocalServer(ThreadingHTTPServer):
 
     def initialize_storage(self, path):
         return initialize_archive(path)
+
+    @property
+    def storage_id(self):
+        return hashlib.sha256(str(self.db_path).encode()).hexdigest()
 
     @contextmanager
     def data_request(self):
@@ -905,17 +956,22 @@ class LocalServer(ThreadingHTTPServer):
 
         self.archive_refresher = live_update.Refresher(path, on_update=refresh_after_update)
         self.live_refresher = live_pool.Refresher(path, on_tick=self.closing_speed_collector.check_scheduled)
-        self.leader_refresher = leader_refresh.Refresher(path)
+        self.minute_live_refresher = intraday_backfill.Refresher(path, live=True)
+        self.minute_backfill_refresher = intraday_backfill.Refresher(path)
+        self.leader_refresher = leader_refresh.Refresher(path, cache=self.query_cache, suspensions=self.suspension_refresher)
         self.seal_refresher = seal_monitor.Refresher(path)
         self.abnormal_refresher = abnormal_daily.Refresher(path)
         self.archive_refresher.start()
         self.live_refresher.start()
+        self.minute_live_refresher.start()
+        self.minute_backfill_refresher.start()
         self.leader_refresher.start()
         self.seal_refresher.start()
         self.abnormal_refresher.start()
 
     def stop_data_services(self, *, wait=False):
-        recurring = (self.archive_refresher, self.live_refresher, self.leader_refresher, self.seal_refresher,
+        recurring = (self.archive_refresher, self.live_refresher, self.minute_live_refresher, self.minute_backfill_refresher,
+                     self.leader_refresher, self.seal_refresher,
                      self.suspension_refresher, self.abnormal_refresher)
         for worker in recurring:
             worker.stop()

@@ -12,18 +12,21 @@ import time
 
 import database as db
 import intraday
+from intraday_sources import tencent_reference
 
 
-def fetch_stock(events, raw_dir):
+def fetch_stock(events, raw_dir, *, prefer_tencent=False):
     import requests
     code = events[0]["code"]
     market = 1 if code.startswith("6") else 0
-    symbol = ("sh" if market else "bj" if code.startswith(("4", "8", "92")) else "sz") + code
+    symbol = intraday.stock_symbol(code)
     errors, partials = {}, {}
     sources = [
         ("东方财富分时", intraday.EASTMONEY_URL, {"secid": f"{market}.{code}", "fields1": "f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11", "fields2": "f51,f52,f53,f54,f55,f56,f57,f58", "ndays": 5, "iscr": 0}, intraday.normalize_eastmoney),
         ("腾讯财经分时", intraday.TENCENT_URL, {"code": symbol}, intraday.normalize_tencent),
     ]
+    if prefer_tencent:
+        sources.reverse()
     remaining, results = list(events), []
     for source, url, params, normalize in sources:
         if not remaining:
@@ -50,6 +53,11 @@ def fetch_stock(events, raw_dir):
         for event in remaining:
             try:
                 points = normalize(payload, event)
+                if not event.get("close") and not event.get("previous_close"):
+                    if source != "腾讯财经分时":
+                        raise ValueError("缺少可核验的当日昨收")
+                    reference, basis = tencent_reference(payload, symbol, event["date"])
+                    event = {**event, "previous_close": reference, "reference_basis": basis}
                 status, _ = intraday.validate_points(points, event)
                 item = (event, points, source, str(raw_path))
                 if status == "ok":

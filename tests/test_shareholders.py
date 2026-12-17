@@ -45,6 +45,33 @@ class ShareholderTests(unittest.TestCase):
             self.conn.execute("INSERT OR REPLACE INTO live_pools VALUES (?,?,?,?,?,?)", (day,
                 json.dumps([{"code": code} for code in codes]), "synthetic", self.now.isoformat(), None, ""))
 
+    def test_batch_float_holdings_only_uses_complete_eligible_snapshots(self):
+        period = "2026-09-30"
+        ratios = {
+            "000001": [1.125] * 10, "000002": [0] * 10, "000003": [1] * 9, "000004": [1] * 11,
+            "000005": [1] * 9 + [None], "000006": [11] * 10,
+            "000007": [1] * 10, "000008": [1] * 10, "000009": [1] * 10,
+        }
+        holders = [
+            {"code": code, "holder_key": str(i), "holder_name": str(i), "holder_type": "其他",
+             "report_date": "2026-10-31" if code == "000007" else period, "holding_ratio": ratio}
+            for code, items in ratios.items() for i, ratio in enumerate(items)
+        ]
+        # A complete total-share list for 000003 cannot replace the nine float holders.
+        total = [{**row, "code": "000003"} for row in holders if row["code"] == "000001"]
+        sh.save_batch(self.conn, list(ratios), {"float": holders})
+        sh.save_batch(self.conn, ["000003"], {"total": total})
+        with self.conn:
+            self.conn.execute("UPDATE shareholder_profiles SET ratio_checked=0 WHERE code='000008'")
+            self.conn.execute("UPDATE stock_shareholders SET report_date='2026-06-30' "
+                              "WHERE code='000009' AND scope='float' AND holder_key='0'")
+        self.assertEqual(sh.top10_float_holdings(self.conn, [*ratios, "000001", "000010"], "2026-10-29"), {
+            "000001": {"top10_float_holder_ratio": 11.25, "top10_float_holder_report_date": period},
+            "000002": {"top10_float_holder_ratio": 0.0, "top10_float_holder_report_date": period},
+        })
+        self.assertEqual(sh.top10_float_holdings(self.conn, ["000001"], "2026-09-29"), {})
+        self.assertEqual(sh.top10_float_holdings(self.conn, [], "2026-10-29"), {})
+
     def test_deduplication_and_current_snapshot_not_all_history(self):
         with self.conn:
             self.conn.execute("UPDATE stock_shareholders SET holding_shares=7250000,holding_ratio=6.25 "

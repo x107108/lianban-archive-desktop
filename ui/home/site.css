@@ -24,16 +24,10 @@
   .seven-heading, .seven-types { padding-inline: var(--seven-gutter); }
   .seven-heading { align-items: start; }
   .seven-stock { padding-inline-start: var(--seven-gutter); }
-  @media(max-width:900px) {
-    .seven-heading > :first-child { flex: 1 1 0; min-inline-size: 0; }
-    .seven-years { order: 1; flex-basis: 100%; }
-  }
   @media(max-width:640px) {
     .seven-view { --seven-gutter: 12px; }
-  }
-  @media(max-width:359px) {
     .seven-heading > :first-child { flex-basis: 100%; }
-    .seven-filters { margin-inline-start: 0; }
+    .seven-filters { margin-inline-start: 0; justify-content: flex-start; }
   }
   .blacklist-feedback:empty { display: none; }
   input:not([type=checkbox]):not([type=radio]):not([type=hidden]), select, textarea { border-radius: 10px; border-color: var(--line); color: var(--color-text-primary); }

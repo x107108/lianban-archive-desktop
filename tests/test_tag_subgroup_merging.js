@@ -1,7 +1,7 @@
 // Child groups with identical stock sets share cards at every board height.
 const assert = require('node:assert/strict'), fs = require('node:fs'), vm = require('node:vm');
 const source = fs.readFileSync(require('node:path').join(__dirname, '../web/app.js'), 'utf8');
-const context = vm.createContext({canManageTags: () => context.state.meta.capabilities?.manage_tags !== false, state: {grouping: 'industry', meta: {
+const context = vm.createContext({canManageTags: () => context.state.meta.capabilities?.manage_tags !== false, state: {grouping: 'industry', searchDefaultSort: 'subgroup', meta: {
   latest_date: '2026-10-28', tag_order: ['机器人', '减速器', '轴承', '分支', '电机<标签>'],
   tag_hierarchy: [{name: '机器人', parent: ''}, {name: '减速器', parent: '机器人'},
     {name: '轴承', parent: '机器人'}, {name: '分支', parent: '机器人'}, {name: '电机<标签>', parent: '分支'}]
@@ -20,7 +20,7 @@ assert.equal(cards(merged, '000678'), 1, 'five-board stock appears once instead 
 assert.ok(merged.includes('data-child-tag="减速器 / 轴承"') && merged.includes('<small>1 只</small>'));
 for (const tag of ['减速器', '轴承']) {
   assert.ok(merged.includes(`data-add-sector-tag="${tag}"`), 'each merged label keeps its own add-stocks action');
-  assert.ok(merged.includes(`<span class="stock-tag">${tag}</span>`), 'card retains both underlying memberships');
+  assert.ok(merged.includes(`<span class="stock-tag stock-sector-tag">${tag}</span>`), 'card highlights both labels belonging to the parent sector');
 }
 assert.ok(merged.includes('保留备注') && !merged.includes('直接归属'));
 assert.equal(JSON.stringify(shared), original, 'presentation does not modify the source stock');

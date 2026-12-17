@@ -366,6 +366,7 @@ class ClosingSpeedTests(unittest.TestCase):
     def test_minute_worker_collects_at_close_without_browser_and_recovers_from_restart(self):
         close = datetime(2026, 12, 1, 15, 0, tzinfo=db.TZ)
         day = close.date().isoformat()
+        speed.save(self.archive, DAY, {"scope": speed.SCOPE, "status": "ok", "stocks": {}})
         db.set_settings(self.conn, live_calendar_date=day, live_is_trading_day=True)
         pool = provider.DayResult(day, [{"code": "000001", "name": "盘中样本", "boards": 1}], "ok", "", "fixture")
         quote_started, release_quote = Event(), Event()
@@ -462,10 +463,11 @@ class ClosingSpeedTests(unittest.TestCase):
             collector.wait()
             self.assertEqual([call.args[1] for call in collect.call_args_list], [DAY, today])
 
-    def test_scheduled_retries_back_off_and_leave_persistent_missing_quotes_for_manual_retry(self):
+    def test_scheduled_retries_keep_backing_off_until_missing_quotes_arrive(self):
         close = datetime(2026, 12, 1, 15, 0, tzinfo=db.TZ)
         day = close.date().isoformat()
         db.set_settings(self.conn, live_calendar_date=day, live_is_trading_day=True)
+        speed.save(self.archive, DAY, {"scope": speed.SCOPE, "status": "ok", "stocks": {}})
         dated = directory(("000001", "有分时样本"), ("000850", "缺分时样本"))
         collector = speed.Collector(self.archive)
 
@@ -478,7 +480,7 @@ class ClosingSpeedTests(unittest.TestCase):
             members.side_effect = [OSError("行情断开"), dated]
             quote.side_effect = initial_price
             for seconds, attempts, status in [(0, 1, "error"), (299, 1, "error"), (300, 2, "partial"),
-                                              (1199, 2, "partial"), (1200, 3, "partial"), (7200, 3, "partial")]:
+                                              (1199, 2, "partial"), (1200, 3, "partial"), (4799, 3, "partial"), (4800, 4, "partial")]:
                 with self.subTest(seconds=seconds):
                     clock.now.return_value = close + timedelta(seconds=seconds)
                     collector.check_scheduled()
@@ -498,6 +500,59 @@ class ClosingSpeedTests(unittest.TestCase):
             restarted.wait()
             quote.assert_called_once_with("sz000850", day)
             self.assertEqual(speed.cached(self.archive, day)["status"], "ok")
+
+    def test_scheduled_catchup_prefers_new_day_and_rotates_due_snapshots_after_restart(self):
+        first, missed, latest = "2026-11-30", "2026-12-01", "2026-12-02"
+        historical = "2026-11-26"
+        first_close = datetime.fromisoformat(first + "T15:00:00+08:00")
+        latest_close = datetime.fromisoformat(latest + "T15:01:00+08:00")
+        for day in (historical, first):
+            db.save_day(self.conn, day, [{"code": "000001", "name": "样本", "boards": 1}], "fixture")
+        speed.save(self.archive, DAY, {"scope": speed.SCOPE, "status": "ok", "stocks": {}})
+        # An old manually requested date never becomes a recurring background job.
+        speed.save(self.archive, historical, {"scope": speed.SCOPE, "status": "partial", "attempts": 3,
+                                             "catalog_as_of": first, "fetched_at": first_close.isoformat(), "stocks": {}})
+
+        def scan(path, day):
+            if day == first:
+                speed.save(path, day, {"scope": speed.SCOPE, "status": "partial", "attempts": 3,
+                                      "catalog_as_of": first, "fetched_at": db.now_iso(), "stocks": {}})
+            else:
+                speed.save(path, day, {"scope": speed.SCOPE, "status": "ok", "stocks": {}})
+
+        with local_clock(first_close) as clock, patch.object(speed, "collect", side_effect=scan) as collect:
+            collector = speed.Collector(self.archive)
+            collector.check_scheduled()
+            collector.wait()
+            collect.assert_called_once_with(self.archive, first)
+
+            for day in (missed, latest):
+                db.save_day(self.conn, day, [{"code": "000001", "name": "样本", "boards": 1}], "fixture")
+            clock.now.return_value = latest_close
+            reopened = speed.Collector(self.archive)
+            for _ in range(4):
+                reopened.check_scheduled()
+                reopened.wait()
+            self.assertEqual([call.args[1] for call in collect.call_args_list], [first, latest, first, missed])
+
+    def test_confirmed_suspension_is_not_counted_as_missing_minute_data(self):
+        row = {"name": "停牌样本", "start": DAY + "T09:30:00", "end": DAY + "T15:00:00", "resume": None, "reason": "样本"}
+        db.save_suspensions(self.conn, DAY, [{**row, "code": "000002", "full_day": True},
+                                            {**row, "code": "000003", "full_day": False}], "fixture", [])
+        members = directory(("000001", "样本"), ("000002", "停牌"), ("000003", "盘中停牌"))
+        with source({DAY: members}) as (_, quote):
+            snapshot = speed.collect(self.archive, DAY)
+        self.assertEqual(snapshot["status"], "ok")
+        self.assertEqual(set(snapshot["stocks"]), {"000001", "000003"})
+        self.assertCountEqual([call.args[0] for call in quote.call_args_list], ["sz000001", "sz000003"])
+
+    def test_market_value_rows_cover_every_displayed_filter_leader(self):
+        codes = ("688001", "920001", "300001", "000004", "000005", "000006", "000007", "000008")
+        stocks = {code: {"code": code, "name": "*ST样本" if code == "000004" else "样本", "start_price": 10, "close": 19 - index}
+                  for index, code in enumerate(codes)}
+        speed.save(self.archive, DAY, {"scope": speed.SCOPE, "status": "ok", "stocks": stocks})
+        rows = speed.market_value_rows(self.archive, DAY)
+        self.assertCountEqual(rows, [{"code": code, "close": stocks[code]["close"]} for code in codes[:-1]])
 
     def test_no_preclose_ranking_and_unknown_date_cannot_start_scan(self):
         missing = speed.view(self.conn, self.archive, DAY)

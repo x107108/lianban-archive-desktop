@@ -25,4 +25,23 @@ assert.match(pricePath(context.sevenChartHTML({...day, open_price: undefined}, l
 assert.match(pricePath(context.sevenChartHTML({...day, points: [[0, 14.30], ...day.points]}, limit)), /^M4\.00,35\.37/);
 assert.match(pricePath(context.sevenChartHTML({...day, points: [[2, 15.55]]}, limit)), /^M4\.00,37\.18 M5\.27,7\.00/);
 assert.match(pricePath(context.sevenChartHTML({...day, interval: 5, points: [[5, 15.55]]}, limit)), /^M4\.00,37\.18 L7\.17,7\.00/);
+const partial = {...day, status: "partial", points: [[93, 15.55]], intraday_pct_change: 10.04, last_minute: "11:03"};
+const interim = context.renderMinuteReplayCell(partial);
+assert.doesNotMatch(interim.split("</div>")[0], /10\.04%/);
+assert.match(interim, /截至 11:03 <span class="seven-up">\+10\.04%<\/span>/);
+const closed = context.renderMinuteReplayCell({...partial, pct_change: -1.05});
+assert.match(closed.split("</div>")[0], /class="seven-down">-1\.05%/);
+assert.match(closed, /部分缺失/);
+assert.doesNotMatch(closed, /截至|10\.04%/);
+const deferred = [];
+const details = context.renderSevenDays({days: [
+  {...day, pct_change: 9.98, open_times: 2}, partial, {date: "2026-09-08", status: "halted"}, null,
+  {...day, terminal: "broken", pct_change: -1.05},
+]}, deferred);
+assert.equal(deferred.length, 3);
+assert.match(details[0], /首板.*\+9\.98%.*2026-09-04.*开板 2 次/s);
+assert.match(details[1], /截至 11:03 .*\+10\.04%/);
+assert.match(details[2], /停牌/);
+assert.match(details[3], /板次记录缺失/);
+assert.match(details[4], /5板晋级日.*-1\.05%.*收盘破板/s);
 console.log("Seven-board openings, first-minute surges, existing 09:30 samples, gaps and five-minute precision passed.");

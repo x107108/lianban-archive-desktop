@@ -64,10 +64,13 @@ context.renderDateLeaders(data, undefined, ["morning", "afternoon"]);
 assert.equal(element("morning-leaders").nextElementSibling, null);
 assert.equal(element("afternoon-leaders").nextElementSibling, null);
 for (const key of ["morning", "micro", "tail"]) {
+  assert.match(element(`${key}-leaders`).innerHTML, /class="matrix-stock-details" data-stock-highlight-slot>/);
+  assert.match(element(`${key}-leaders`).innerHTML, /class="stock-note-row" data-note-code="000001"/);
   assert.match(element(`${key}-leaders`).innerHTML, /20\.00<\/span> \/ <span title="自由流通市值/);
   assert.match(element(`${key}-leaders`).innerHTML, /class="stock-tag">金融/);
   assert.match(element(`${key}-leaders`).innerHTML, /&lt;自定义&quot;标签&gt;/);
-  for (const text of ['blacklisted-stock', '>黑名单<', '>债<', 'YBGP', '>安徽<', '备注 &lt;纯文本&gt;', 'data-shareholder-code="000001"', 'data-edit-stock-tags="000001"', 'data-edit-stock-note="000001"']) {
+  assert.doesNotMatch(element(`${key}-leaders`).innerHTML, />黑名单</);
+  for (const text of ['blacklisted-stock', '>债<', 'YBGP', '>安徽<', '备注 &lt;纯文本&gt;', 'data-shareholder-code="000001"', 'data-edit-stock-tags="000001"', 'data-edit-stock-note="000001"']) {
     assert.ok(element(`${key}-leaders`).innerHTML.includes(text), `${key} must preserve the shared card's ${text}`);
   }
   assert.match(element(`${key}-leaders`).innerHTML, /class="date-leader-rank">1/);
@@ -168,6 +171,9 @@ for (const key of ["morning", "afternoon", "micro"]) {
   });
   select(buttons[1]);
   assert.match(element(`${key}-leaders`).innerHTML, /样本连板/);
+  assert.match(element(`${key}-leaders`).innerHTML, /class="matrix-stock-details" data-stock-highlight-slot>/);
+  assert.match(element(`${key}-leaders`).innerHTML, /class="date-leader-rank">1/);
+  assert.match(element(`${key}-leaders`).innerHTML, /class="stock-note-row" data-note-code="000002"/);
   assert.equal(buttons[1]["aria-pressed"], "true");
   assert.equal(buttons[0]["aria-pressed"], "false");
   assert.equal(element(`${other}-leaders`).innerHTML, before, "each card switches independently");
