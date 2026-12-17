@@ -1027,6 +1027,8 @@
   .seven-stock { padding-left: 8px; }
 }
 
+.announcement-scroll{max-height:min(65vh,640px);overflow:auto;margin:0 0 22px;padding-right:8px}.announcement-pinned .announcement-content{max-height:none;overflow:visible;padding-bottom:22px}.announcement-section-label{display:inline-block;color:var(--red);background:var(--red-soft);border-radius:4px;padding:3px 8px;font-size:10px;margin:0 0 12px}.announcement-pinned h3{font-size:18px;line-height:1.6;margin:0 0 14px;overflow-wrap:anywhere}.announcement-history{border-top:1px solid var(--line);padding-top:22px}.announcement-history>h3{font-size:15px;margin:0 0 6px}.announcement-history-entry{padding:18px 0;border-bottom:1px solid var(--line)}.announcement-history-entry:last-child{border-bottom:0}.announcement-history-entry>div{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}.announcement-history-entry strong{font-size:13px;overflow-wrap:anywhere}.announcement-history-entry time{font-size:11px;color:var(--muted)}.announcement-history-entry p{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.9;color:#616c7d;margin:10px 0 0}.announcement-history-status{color:var(--muted);font-size:12px;padding:12px 0}
+
 .minute-workspace:has(> #minute-sector-panel[hidden]) {
   grid-template-columns: clamp(250px, 22%, 320px) minmax(0, 1fr);
   grid-template-areas: "stocks chart";

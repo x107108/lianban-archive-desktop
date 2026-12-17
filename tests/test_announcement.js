@@ -1,16 +1,27 @@
 const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),vm=require("node:vm");
 const source=fs.readFileSync(path.join(__dirname,"../web/app.js"),"utf8");
+const styles=fs.readFileSync(path.join(__dirname,"../web/styles.css"),"utf8");
+assert.match(styles,/\.announcement-scroll\s*\{[^}]*max-height:[^}]*overflow:\s*auto/);
+assert.match(styles,/\.announcement-history-entry\s*>\s*div\s*\{[^}]*display:\s*flex[^}]*gap:/);
+assert.match(styles,/\.announcement-history-entry p\s*\{[^}]*white-space:\s*pre-wrap/);
 const elements=new Map(),requests=[];
 function element(id){
   if(!elements.has(id))elements.set(id,{open:false,hidden:false,textContent:"",classList:{remove(){},toggle(){}},showModal(){this.open=true;}});
   return elements.get(id);
 }
 const context=vm.createContext({$:element,state:{requests:{}},request:()=>new Promise((resolve,reject)=>requests.push({resolve,reject}))});
+vm.runInContext(source.match(/^function escapeHTML\(value\).*$/m)[0],context);
 vm.runInContext(source.slice(source.indexOf("async function openAnnouncement"),source.indexOf('$("announcement-button").addEventListener')),context);
 (async()=>{
   const empty=context.openAnnouncement();requests[0].resolve({announcement:{enabled:false,content:"private draft"}});await empty;
   assert.equal(element("announcement-dialog").open,true);
   assert.equal(element("announcement-content").textContent,"暂无公告");
+  assert.equal(element("announcement-history-status").hidden,false);
+  context.renderAnnouncement({},[{version:"v2026.12.17",date:"2026-12-17",content:"第一行\n<第二行>"}]);
+  const entry=element("announcement-history-list").innerHTML;
+  assert.ok(entry.includes('<article class="announcement-history-entry"><div><strong>v2026.12.17</strong><time>2026-12-17</time></div>'));
+  assert.ok(entry.includes("<p>第一行\n&lt;第二行&gt;</p>"));
+  assert.equal(element("announcement-history-status").hidden,true);
   const published=context.openAnnouncement();requests[1].resolve({announcement:{enabled:true,title:"维护通知",content:"第一行\n<script>not executable</script>",updated_at:"2026-10-18T23:55:00+08:00"}});await published;
   assert.equal(element("announcement-title").textContent,"维护通知");
   assert.equal(element("announcement-content").textContent,"第一行\n<script>not executable</script>");

@@ -66,11 +66,11 @@
     "web/fonts/OFL.txt": "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9",
     "web/fonts/SOURCE.md": "59c7342b9060486786ac37f018f9f20d7f6cbf6763aaad1fe439086c02f7503c",
     "web/images/title-companions.jpg": "c69048e24698593955967ee22f2982235ee2b0fec1df9c67940f27a34f79dc67",
-    "web/index.html": "d51e39d4e6f376880947f7003866e14068b6bec0415c3f8bd4ce827f35d156c5",
+    "web/index.html": "50629b10a0ef9b48417db411e038a4baf4fcf3dc1c603fb87643170a5319d180",
     "web/intraday-compare.css": "2b58e96b2684a799f6d4cd36198db788de3f59c80beb779826682d02b815ddf4",
     "web/intraday-compare.js": "f0c3984d98522940971b37170c729ef0840078cf2583350c0b6813282de31955",
     "web/personal-preferences.js": "5532c2d0b6bb14a9f620f3a41020d337ae2e700f280d3bf80592a2e6ecef981d",
-    "web/styles.css": "0c840fd29393c8a3417316940d266da2b3db2e328f2817393b7127cb54beccf0",
+    "web/styles.css": "e62c3d5459d27842cdd064168c115af700978e6beb5a96c26ee716dac936d649",
     "web/trading-calendar.css": "4b95bd9b921cc3c0f1478431b978246dc2c6e2c2e1f7b4ce6ab91ccd218cda40",
     "web/trading-calendar.js": "a17c9ee32c0470e7f292437d12237b2ee86ce764f34b714762c880e2196111fe",
     "web/ui-theme.js": "b37f3c3ed5329229bbeea183e6c5c792d25159f50b064021dbd80d39e4d20c19"
@@ -224,7 +224,7 @@
     },
     "web/index.html": {
       "source_sha256": "65fc433c1a9d75b9d56280d27abe2f22063c91f8f921629ff0f15de6cb1ced61",
-      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
+      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage. Refresh the shared stylesheet URL for the announcement dialog."
     },
     "web/personal-preferences.js": {
       "source_sha256": "cd1583dea5dde14d2f55c7c25d5471e85d316762bf5b7db3b99278e748e5276b",
@@ -232,7 +232,7 @@
     },
     "web/styles.css": {
       "source_sha256": "5272aea6c9bf5bbd55a23cbcd2bbce340862852e0daba3661d3d6bdf3e4e9512",
-      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
+      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage. Match the online pinned announcement, scroll area, and update history styles."
     }
   },
   "migration_scope": "v2026.12.17 selectively ports A1–A6, D5 and E1–E6 from the tested local source. Includes the desktop upgrade and leaderboard fixes. No private data or external auction tools."
