@@ -1,5 +1,19 @@
 # 首次发布验收 · 2026-10-20
 
+## 2026-12-17 · v2026.12.17
+
+- [正式版](https://github.com/x107108/lianban-archive-desktop/releases/tag/v2026.12.17) 采用 `56f7bb7`，北京时间 22:35:57 发布。Windows 通过 700 项 Python 测试、60 个 JavaScript 测试文件。浏览器实测炸板、横表与分组、七板定位、明细与简略切换及窄屏布局。
+- 隔离环境全新安装和从 v2026.12.11 升级均验证 12 月 10 日的 60 条记录。升级后核对测试标签、黑名单、备注、原档案与升级前快照。
+- 另用 Windows 隔离安装演练「立即更新」。模拟旧版号和清单下载，使用正式 ZIP 执行散列校验、安装、备份、启动和切换。v2026.12.11 的旧弹窗仍需用户按原方式升级一次。
+- [Apple 芯片和 Intel Mac 原生测试](https://github.com/x107108/lianban-archive-desktop/actions/runs/50074732214) 均完成安装、升级和失败恢复。三个正式包均匿名下载，核对公开 SHA-256 和包内运行文件清单。
+- 新增的候选补榜数据只有经核验的公开行情。沿用既有公开种子，不复制个人数据库、资料或外部竞价工具。
+
+| 安装包 | SHA-256 |
+| --- | --- |
+| `lianban-archive-desktop-v2026.12.17-macos-arm64.tar.gz` | `378a75eb682821f7a7c55641e3dc777c308145ffd717a0b40a7fcb865ad5a461` |
+| `lianban-archive-desktop-v2026.12.17-macos-x86_64.tar.gz` | `be03f8f6caef1aef7f2084a21c4e4822f54ce93317ddae9c566a32c01178597b` |
+| `lianban-archive-desktop-v2026.12.17.zip` | `0538d6f41fc702b19c4ed3190977848eee7dfd0f163533474be14168df72502a` |
+
 ## 2026-12-11 · v2026.12.11
 
 - 分发源码 `ecc7bb6`，于北京时间 01:15:01 正式发布。609 项 Python 和 77 项前端检查通过。 [共享版 v2026.12.11](https://github.com/x107108/lianban-archive-desktop/releases/tag/v2026.12.11)
