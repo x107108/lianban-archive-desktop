@@ -1,6 +1,7 @@
 """Read-only public pool provider with date and schema validation."""
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -19,7 +20,8 @@ TZ = timezone(timedelta(hours=8))
 SOURCE = "选股宝公开涨停池"
 CLS_SOURCE = "财联社公开涨停池"
 EASTMONEY_SEAL_SOURCE = "东方财富涨停池封板时间"
-SUMMARY_SOURCE = "选股宝历史池 / 财联社当日池"
+SUMMARY_SOURCE = "选股宝历史池 / 财联社当日池 / 连板档案线上已确认收盘池"
+ARCHIVE_URL = "https://mylianban.com/api/"
 POOL_URL = "https://flash-api.xuangubao.cn/api/pool/detail"
 CLS_POOL_URL = "https://x-quote.cls.cn/quote/index/up_down_analysis"
 EASTMONEY_SEAL_URL = "https://push2ex.eastmoney.com/getTopicZTPool"
@@ -41,6 +43,7 @@ IGNORED_HISTORY_ZERO_FIELDS = {
 SCOPE_NOTE = (
     "历史数据来自选股宝公开涨停池，当天优先采用财联社公开涨停池，展示范围以原始池实际收录为准；"
     "跨日补采时，选股宝未取得历史名单，可在核验交易日及完整名单后采用财联社补齐。"
+    "直接来源均未取得缺失日期时，核对线上版公开收盘档案，仅补入已确认的整日名单。"
     "该来源并非交易所全量认证，未收录不等于未涨停。"
     "连板数直接采用来源 limit_up_days 字段；几天几板另属不同口径。"
 )
@@ -64,7 +67,7 @@ class DayResult:
     records: list[dict]
     status: str
     note: str
-    raw_path: str
+    raw_path: str | None
     source: str = SOURCE
 
 
@@ -380,12 +383,88 @@ def normalize_eastmoney_seal_times(payload, day: str, raw_path: str) -> list[dic
     return rows
 
 
-def fetch_day(day: str, raw_dir: Path = RAW_DIR, *, now=None, allow_historical_cls=True) -> DayResult:
-    """Use dated history first for past sessions and a date-verified CLS fallback when allowed."""
+def _archive_json(route, params):
+    # No local settings or stock selections are sent. Never store an enriched web response.
+    response = _get(ARCHIVE_URL + route, params, attempts=1, referer="https://mylianban.com/")
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise ProviderError("线上档案返回格式异常") from exc
+
+
+def online_archive_dates(start, end):
+    """Add known sessions during calendar outages without advancing the index calendar."""
+    try:
+        meta = _archive_json("meta", {})
+        days, coverage = meta["dates"], meta["coverage"]
+        if (not isinstance(days, list) or not days or days != sorted(set(days))
+                or len(days) != coverage["days"] or days[-1] != meta["latest_date"]):
+            raise ValueError("交易日期与档案统计不符")
+        complete = (coverage["status"] == "complete"
+                    and valid_day(meta["range_start"]) <= start and valid_day(meta["range_end"]) >= end)
+        return [day for day in days if start <= valid_day(day) <= end], complete
+    except (KeyError, ValueError, TypeError) as exc:
+        raise ProviderError("线上档案交易日期异常") from exc
+
+
+def _archive_day(day):
+    data = _archive_json("date", {"date": day, "sector": 0, "exclude_star": 0,
+                                  "exclude_bse": 0, "exclude_gem": 0, "exclude_st": 0})
+    fields = ("date", "code", "name", "market", "boards", "close", "pct_change",
+              "turnover", "first_time", "last_time", "open_times", "source")
+    try:
+        if data["date"] != day or data["data_status"] != "ok" or data["provisional"] is not False:
+            raise ValueError("所选交易日尚无已确认的收盘档案")
+        rows = data["rows"]
+        if not rows or len(rows) != data["available_total"] or len(rows) != data["stats"]["total"]:
+            raise ValueError("涨停名单不完整")
+        source = data["source"]
+        if source not in (SOURCE, CLS_SOURCE):
+            raise ValueError("来源未经确认")
+        if (len({row["code"] for row in rows}) != len(rows)
+                or Counter(row["boards"] for row in rows) != {b["boards"]: b["count"] for b in data["board_counts"]}):
+            raise ValueError("股票代码重复或梯队家数不符")
+        records = []
+        for row in rows:
+            if (row["date"] != day or row["source"] != source or row.get("suspended")
+                    or not re.fullmatch("[0-9]{6}", row["code"]) or not row["name"].strip()
+                    or type(row["boards"]) is not int or row["boards"] < 1
+                    or not math.isfinite(row["close"]) or row["close"] <= 0
+                    or not math.isfinite(row["pct_change"])
+                    or row["turnover"] is not None and not math.isfinite(row["turnover"])):
+                raise ValueError("股票记录与交易日或行情口径不符")
+            records.append({key: row[key] for key in fields})
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise ProviderError(f"线上收盘档案 {day} 核验失败：{exc}") from exc
+    return DayResult(day, records, "ok", "由连板档案线上版公开收盘池补齐，日期、家数与梯队已核验。", None, source)
+
+
+def fetch_day(day: str, raw_dir: Path = RAW_DIR, *, now=None, allow_historical_cls=True,
+              allow_archive=False) -> DayResult:
+    """Only an unconfirmed session past its close may use the public archive."""
+    from live_update import target_day
+
+    current = (now or datetime.now(TZ)).astimezone(TZ)
+    if not allow_archive or day > target_day(current):
+        return _direct_day(day, raw_dir, current, allow_historical_cls)
+    try:
+        result = _direct_day(day, raw_dir, current, allow_historical_cls)
+    except ProviderError as exc:
+        problem, path = str(exc), exc.raw_path
+    else:
+        if result.status == "ok":
+            return result
+        problem, path = result.note, result.raw_path
+    try:
+        return _archive_day(day)
+    except ProviderError as exc:
+        raise ProviderError(f"{problem}；线上补档：{exc}", path) from exc
+
+
+def _direct_day(day, raw_dir, current, allow_historical_cls):
     from live_update import CLOSE_READY
 
     valid_day(day)
-    current = (now or datetime.now(TZ)).astimezone(TZ)
     today = current.date().isoformat()
     live_allowed = day == today and current.time() >= CLOSE_READY
     if not live_allowed:

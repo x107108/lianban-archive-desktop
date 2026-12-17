@@ -17,6 +17,7 @@ import registration
 
 class LiveUpdateTests(unittest.TestCase):
     def setUp(self):
+        self.online_dates = self.enterContext(patch.object(provider, "online_archive_dates", return_value=([], False)))
         self.conn = db.connect(":memory:")
         db.set_settings(self.conn, range_start="2026-10-13", range_end="2026-10-13",
                         calendar_dates=["2026-10-13"])
@@ -92,6 +93,58 @@ class LiveUpdateTests(unittest.TestCase):
         self.assertEqual(meta["auto_update_status"], "current")
         self.assertEqual(meta["calendar_dates"], ["2026-10-13", "2026-10-14", "2026-10-15"])
 
+    def test_first_calendar_refresh_finds_gap_before_individual_archive_repairs(self):
+        # Earlier installers had a November seed and a separate December 10 repair.
+        seed, gap = "2026-11-24", "2026-11-25"
+        repaired = ["2026-12-10", "2026-12-15", "2026-12-17"]
+        for day in [seed, *repaired]:
+            db.save_day(self.conn, day, self.result(day).records, provider.CLS_SOURCE)
+        db.set_settings(self.conn, range_start=seed, range_end=repaired[-1], calendar_dates=[seed, *repaired])
+        days = [seed, gap, "2026-12-01", "2026-12-02", *repaired]
+        responses = {day: self.result(day) for day in days[1:4]}
+        responses[gap] = self.result(gap, empty=True)
+        dates, fetch = self.run_refresh(days, responses, now="2026-12-18T10:00:00+08:00")
+        self.assertEqual(dates.call_args.args, (seed, repaired[-1]))
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], days[1:4][::-1])
+        self.assertEqual(db.meta(self.conn)["auto_update_pending"], [gap])
+
+        # A failed pool still retries when its date is outside the next calendar query.
+        dates, fetch = self.run_refresh(repaired, {gap: self.result(gap)}, now="2026-12-18T10:05:00+08:00")
+        self.assertEqual(dates.call_args.args, ("2026-12-10", repaired[-1]))
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], [gap])
+        self.assertEqual(db.meta(self.conn)["dates"], days)
+        self.assertEqual(db.meta(self.conn)["auto_update_pending"], [])
+
+    def test_long_calendar_outage_does_not_advance_past_gaps_when_live_close_arrives(self):
+        seed, gap, live = "2026-10-13", "2026-10-14", "2026-11-03"
+        self.run_refresh([seed], {seed: self.result(seed)})
+        live_pool.save_snapshot(self.conn, self.result(live), now=datetime.fromisoformat(live + "T10:00:00+08:00"))
+        self.run_refresh([], {seed: self.result(seed), live: self.result(live)}, now=live + "T15:30:00+08:00",
+                         calendar_error=provider.ProviderError("calendar offline"))
+        meta = db.meta(self.conn)
+        self.assertEqual(meta["latest_date"], live)
+        self.assertEqual(meta["auto_update_calendar_through"], seed)
+        self.assertEqual(meta["calendar_dates"], [seed, live])
+
+        dates, fetch = self.run_refresh([seed, gap, live], {gap: self.result(gap)}, now=live + "T15:35:00+08:00")
+        self.assertEqual(dates.call_args.args, (seed, live))
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], [gap])
+        self.assertEqual(db.meta(self.conn)["auto_update_calendar_through"], live)
+
+    def test_calendar_progress_only_covers_successful_chunks_and_returned_dates(self):
+        seed, confirmed = "2026-10-13", "2027-10-12"
+        dates, _ = self.run_refresh([], {seed: self.result(seed), confirmed: self.result(confirmed)},
+                                    now="2028-03-15T16:00:00+08:00", calendar_error=[
+                                        ([seed, confirmed], "first.json"),
+                                        provider.ProviderError("truncated calendar")])
+        self.assertEqual([call.args for call in dates.call_args_list],
+                         [(seed, "2027-10-13"), ("2027-10-13", "2028-03-15")])
+        self.assertEqual(db.meta(self.conn)["auto_update_calendar_through"], confirmed)
+        self.assertIn("truncated calendar", db.meta(self.conn)["auto_update_error"])
+        dates, _ = self.run_refresh([confirmed], {}, now="2028-03-15T16:05:00+08:00")
+        self.assertEqual(dates.call_args.args, ("2027-10-05", "2028-03-15"))
+        self.assertEqual(db.meta(self.conn)["auto_update_calendar_through"], confirmed)
+
     def test_unpublished_today_is_waiting_not_an_empty_confirmed_day(self):
         self.run_refresh(["2026-10-13", "2026-10-14", "2026-10-15"],
                          {"2026-10-14": self.result("2026-10-14"), "2026-10-15": self.result("2026-10-15", empty=True)})
@@ -140,6 +193,24 @@ class LiveUpdateTests(unittest.TestCase):
         self.assertEqual([call.args[0] for call in fetch.call_args_list], [target])
         self.assertEqual(db.meta(self.conn)["latest_date"], target)
         self.assertEqual(db.meta(self.conn)["auto_update_status"], "current")
+
+    def test_online_calendar_supplies_missing_dates_during_outage_but_not_a_watermark(self):
+        gap = "2026-10-14"
+        self.online_dates.return_value = [gap], False
+        db.set_settings(self.conn, auto_update_day_checks={"2026-10-13": "2026-10-15T15:59:00+08:00"})
+        _, fetch = self.run_refresh([], {gap: self.result(gap)}, calendar_error=provider.ProviderError("offline"))
+        self.online_dates.assert_called_once_with("2026-10-13", "2026-10-15")
+        self.assertTrue(fetch.call_args.kwargs["allow_archive"])
+        meta = db.meta(self.conn)
+        self.assertEqual(meta["latest_date"], gap)
+        self.assertNotIn("auto_update_calendar_through", meta)
+        self.assertEqual(meta["coverage_status"], "partial")
+
+    def test_web_fallback_only_for_absent_days_never_replaces_successful_history(self):
+        _, fetch = self.run_refresh(["2026-10-13", "2026-10-14"],
+                                    {d: self.result(d) for d in ("2026-10-13", "2026-10-14")})
+        self.assertEqual([(c.args[0], c.kwargs["allow_archive"]) for c in fetch.call_args_list],
+                         [("2026-10-14", True), ("2026-10-13", False)])
 
     def test_calendar_outage_uses_live_session_date_but_fetches_a_separate_close(self):
         day = "2026-10-15"

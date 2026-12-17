@@ -64,7 +64,7 @@ def archive_coverage(conn, candidate_days, calendar_source):
     complete = bool(expected) and not missing and calendar_source == CALENDAR_SOURCE
     note = (f"已核验 {len(confirmed)} 个档案范围内来源日期；最新为 {max(confirmed) if confirmed else '暂无'}。"
             + ("辅助交易日历内截至该日的来源池已归档。" if complete else f"仍有 {len(missing)} 个候选日期空返回或失败，保留为数据缺口。")
-            + "覆盖范围以选股宝原始池为准，非交易所全量认证。")
+            + "覆盖范围以各公开来源实际收录为准，非交易所全量认证。")
     return {"coverage_status": "complete" if complete else "partial", "coverage_note": note,
             "latest_date": max(confirmed) if confirmed else None, "missing_dates": missing}, dict(counts)
 
@@ -118,7 +118,9 @@ def main():
             skipped += 1
             continue
         try:
-            result = fetch_day(day, raw_dir=raw_dir, now=current, allow_historical_cls=day == cls_day and not already_confirmed)
+            result = fetch_day(day, raw_dir=raw_dir, now=current,
+                               allow_historical_cls=day == cls_day and not already_confirmed,
+                               allow_archive=not already_confirmed)
             save_day(conn, day, result.records, result.source, status=result.status, note=result.note, raw_path=result.raw_path)
             print(f"[{index}/{len(days)}] {day} {result.status}: {len(result.records)} 条 {result.note}", flush=True)
         except ProviderError as exc:

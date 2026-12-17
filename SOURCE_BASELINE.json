@@ -35,11 +35,11 @@
     "limit_broken.py": "f44cb97a26336f8c85d7b6bd377c525b1cd0c8a12644bad55ae7b5d8f4573729",
     "limit_down.py": "268b73ff4115b58ea38e06ba9173d49bda026fe8a2421ae45b05d2f32fed16df",
     "live_pool.py": "89283cadf1671e96282ef0e551ed61571efe60d53383e658f96deb7e53e34d1a",
-    "live_update.py": "ea7bfd0d01b545145c47295135092301560cf7b27dc713185ec1a8979eccf462",
+    "live_update.py": "8c72dc5a96d900ed29df1ba66148b45981a7fc14e2097f33af2330f5489df2e0",
     "local_preferences.py": "a464c6ebe11f2681fa77729d6f19eeebe050583b46faebaac6b2e7a0f2ffba96",
     "local_storage.py": "d35a3eb6c11c3f6e023ce34e7b8dcca8b4a00c7ff4fa6f35eecadc1a1288bdfd",
     "market_values.py": "d85d77f47a3d539e47a36778e518a9d42eab7d904519ce13d85a392998e2f933",
-    "provider.py": "b29e07e557a9eeac071fede26da5deaad69fe4ea3f7c707c00b1e87555835066",
+    "provider.py": "857b5b17c49a8e874b058bd932a4dff5bcce88b66009031c5b8b0eb1efe7fcdc",
     "provinces.py": "e3fc2108bd9ddea86f3c081a40cfc524ed58b1cdfd07a308d5e857348757b02c",
     "public_market.py": "2539046e8f898c4cd763d70c5cba8ba581f92955fed1e1a19ae7c48544146659",
     "query_cache.py": "4758171bd32eba39a0476207918f860c6175eddbc4e99b2e85ad86049e63c580",
@@ -54,7 +54,7 @@
     "subsidiaries.py": "23eacb6d2be339429512b88fdd96fa2ed5abca5c24ceeb1ba374b89a70488514",
     "suspension.py": "94b6a30bc118a7419240ccd0d973430e3cf13ded49332a0041249108ac6f493f",
     "suspension_history.py": "273e044cfd792843024d7928ab4bad9c5e390d11e7bce1ef059f0cdff399310d",
-    "sync_data.py": "5faeb1053079202790c1107f1e28eea2fed3881184936d7844db0d2153228a2c",
+    "sync_data.py": "b6be0cb91206ce96887eac2cf5bccc3506e695ed571eeeded0338f7c0dc992e4",
     "tag_management.py": "eaecb313ad3edabccc5837c94d5b35989a0fe52c2679e78bdef5900bb2b6b603",
     "tdx_minutes.py": "147a837db376becf6c89ca00b3cb8fbf55eb636ee8640e754ef69cc986e97ead",
     "tdx_report_files.py": "b84c849e23e45bdae25d1e6cc21f4f839b176f9d98f1d1c6c978517b6f0e29a5",
@@ -163,7 +163,7 @@
     },
     "live_update.py": {
       "source_sha256": "0e5b1ef9497f7ff9912bf769b018999fa899e318a0540926be42c15090927440",
-      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
+      "reason": "Track the confirmed index calendar separately from imported sessions. Recover missing dates from the public site during an outage."
     },
     "local_preferences.py": {
       "source_sha256": "363989e1d29ab3f924ce1cfaf9eb940f8bc6b16f76ff76ca98b1da79cc00cf97",
@@ -179,7 +179,7 @@
     },
     "provider.py": {
       "source_sha256": "fe46b5192ad66ba893fcf5ecc8bf084a75707f4c223f05d55adf5a3d92759339",
-      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
+      "reason": "Verify the matching public closing snapshot if the normal sources fail on a missing session. Ignore online enrichments and personal fields."
     },
     "public_market.py": {
       "reason": "Shared channels use public sources without redistributing the ELTDX binaries."
@@ -205,7 +205,7 @@
       "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
     },
     "sync_data.py": {
-      "reason": "Use date-verified CLS recovery when backfilling the latest missing trading day.",
+      "reason": "Allow public archive recovery for missing days only; keep confirmed rechecks separate.",
       "source_sha256": "f82fa9f58f781e5aff5d758321b721dcd4c1b26b51ae6935feb19f7afcda399a"
     },
     "tdx_minutes.py": {

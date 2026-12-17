@@ -30,7 +30,7 @@ def refresh(path=db.DEFAULT_DB, *, now=None, stop=None):
     # Import the network dependencies here so offline queries still start even
     # on a computer that has not installed the optional sync dependencies.
     from provider import (CALENDAR_SOURCE, CALENDAR_URL, SOURCE, SUMMARY_SOURCE, CLS_SOURCE, POOL_URL,
-                          METHOD_NOTE, SCOPE_NOTE, ProviderError, fetch_day, trading_dates)
+                          METHOD_NOTE, SCOPE_NOTE, ProviderError, fetch_day, online_archive_dates, trading_dates)
     from sync_data import archive_coverage
 
     current = (now or datetime.now(db.TZ)).astimezone(db.TZ)
@@ -40,8 +40,14 @@ def refresh(path=db.DEFAULT_DB, *, now=None, stop=None):
     raw_dir = Path(path).resolve().parent / "raw"
     with closing(db.connect(path)) as conn:
         settings = db.get_settings(conn)
-        last = conn.execute("SELECT MAX(date) FROM days WHERE status='ok' AND date<=?", (end,)).fetchone()[0]
-        start = (datetime.fromisoformat(last).date() - timedelta(days=7)).isoformat() if last else settings["range_start"]
+        # A bundled repair or live snapshot can be weeks ahead of the last
+        # continuous calendar. Reconcile older installations once from their
+        # archive start, then overlap only the last verified calendar week.
+        through = settings.get("auto_update_calendar_through")
+        start = settings["range_start"]
+        if through:
+            overlap = datetime.fromisoformat(min(through, end)).date() - timedelta(days=7)
+            start = max(start, overlap.isoformat())
         if start > end:
             return
         db.set_settings(conn, auto_update_status="updating", auto_update_started_at=checked_at,
@@ -51,30 +57,49 @@ def refresh(path=db.DEFAULT_DB, *, now=None, stop=None):
         # Bound each calendar request below its 1,000-bar response limit, even
         # when a new installation needs to catch up several years.
         fresh_days, calendar_raw_path, errors = set(), None, []
+        online_complete = False
         cursor = datetime.fromisoformat(start).date()
         finish = datetime.fromisoformat(end).date()
         while cursor <= finish:
             if stop and stop.is_set():
                 return
             chunk_end = min(cursor + timedelta(days=365), finish)
+            # Avoid a final request that consists only of an exchange holiday.
+            if finish - chunk_end < timedelta(days=31):
+                chunk_end = finish
             try:
                 days, calendar_raw_path = trading_dates(cursor.isoformat(), chunk_end.isoformat(), raw_dir=raw_dir)
             except ProviderError as exc:
-                errors.append(f"辅助交易日历暂不可用（{exc}）")
+                try:
+                    online_days, online_complete = online_archive_dates(cursor.isoformat(), end)
+                    fresh_days.update(online_days)
+                except ProviderError as archive_error:
+                    errors.append(f"线上交易日期暂不可用（{archive_error}）")
+                if not online_complete:
+                    errors.append(f"辅助交易日历暂不可用（{exc}）")
                 # Verified intraday pools establish session dates only. Fetch
                 # the closing records separately, subject to the usual cutoff.
                 fresh_days.update(row[0] for row in conn.execute(
                     "SELECT date FROM live_pools WHERE date BETWEEN ? AND ?", (cursor.isoformat(), end)))
                 break
             fresh_days.update(days)
-            cursor = chunk_end + timedelta(days=1)
+            # trading_dates validates a nonempty, sorted response. The latest
+            # bar may lag the requested end, especially just after the close.
+            through = days[-1]
+            if chunk_end == finish:
+                break
+            cursor = datetime.fromisoformat(through).date() + timedelta(days=1)
         calendar = sorted(set(settings.get("calendar_dates") or []) | fresh_days)
         expected = [day for day in calendar if settings["range_start"] <= day <= end]
         # A calendar outage cannot turn unverified days into gaps. Keep retrying
         # already confirmed sessions without advancing the archive past them.
-        verified_end = max(expected, default=settings["range_end"]) if errors else end
+        calendar_failed = bool(errors)
+        verified_end = max(expected, default=settings["range_end"]) if calendar_failed else end
         calendar_metadata = ({"calendar_source": CALENDAR_SOURCE, "calendar_url": CALENDAR_URL,
-                              "calendar_raw_path": calendar_raw_path} if calendar_raw_path else {})
+                              "calendar_raw_path": calendar_raw_path,
+                              "auto_update_calendar_through": through} if calendar_raw_path else {})
+        if online_complete:
+            calendar_metadata.update(calendar_source="连板档案线上版已确认交易日期", calendar_url="https://mylianban.com/api/meta")
         db.set_settings(conn, range_end=max(settings["range_end"], verified_end), calendar_dates=calendar,
                         source=SUMMARY_SOURCE, source_url=POOL_URL, scope_note=SCOPE_NOTE, method_note=METHOD_NOTE,
                         **calendar_metadata)
@@ -107,8 +132,9 @@ def refresh(path=db.DEFAULT_DB, *, now=None, stop=None):
             if stop and stop.is_set():
                 return
             try:
-                result = fetch_day(day, raw_dir=raw_dir, now=current, allow_historical_cls=day == cls_day)
                 previous = statuses.get(day)
+                result = fetch_day(day, raw_dir=raw_dir, now=current, allow_historical_cls=day == cls_day,
+                                   allow_archive=not previous or previous["status"] != "ok")
                 if previous and previous["status"] == "ok" and previous["source"] == CLS_SOURCE and result.source != CLS_SOURCE:
                     # A fallback outage is not a reason to replace confirmed
                     # CLS facts with another provider's board-count convention.
@@ -130,6 +156,10 @@ def refresh(path=db.DEFAULT_DB, *, now=None, stop=None):
                 else:
                     threading.Event().wait(0.8)
         summary, _ = archive_coverage(conn, expected, CALENDAR_SOURCE)
+        if calendar_failed:
+            summary.update(coverage_status="partial", coverage_note="指数日历暂时不可用，已核对已知日期，恢复后继续核验。")
+        elif online_complete:
+            summary["coverage_note"] += " 本次交易日期由线上版已确认收盘档案补充。"
         missing = summary["missing_dates"]
         update_status = "error" if errors else "waiting" if missing else "current"
         db.set_settings(conn, **summary, auto_update_status=update_status,
