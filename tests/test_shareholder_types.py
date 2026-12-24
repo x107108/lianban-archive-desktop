@@ -19,6 +19,13 @@ class ShareholderTypeTests(unittest.TestCase):
         for name in ("中国国际金融香港资产管理有限公司", "中国国际金融香港资产管理有限公司-ciccft4(r)"):
             self.assertEqual(classify_holder(name, "其他"), "其他")
 
+    def test_only_the_specified_ciccft10_accounts_are_funds(self):
+        prefix = "中国国际金融香港资产管理有限公司-"
+        for account in ("ciccft10(q)", "ciccft10(r)"):
+            self.assertEqual(classify_holder(prefix + account, "其他"), "基金")
+            self.assertEqual(classify_holder("另一家机构-" + account, "其他"), "其他")
+        self.assertEqual(classify_holder(prefix + "ciccft10(s)", "其他"), "其他")
+
     def test_huijin_refinement_is_shared_by_cached_lists_and_date_alerts(self):
         with closing(db.connect(":memory:")) as conn:
             day = "2026-11-02"

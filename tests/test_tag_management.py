@@ -74,6 +74,36 @@ class TagManagementTests(unittest.TestCase):
         self.assertFalse(tags.add_stock(self.conn, "自定义", "600003", self.revision())["changed"])
         self.assertEqual(db.get_stock_tags(self.conn, "600003")["revision"], revision)
 
+    def test_stock_path_checks_only_matching_stocks_and_preserves_literal_slashes(self):
+        db.save_stock_tags(self.conn, "000002", ["AI/算力"], 1)
+        with patch.object(tags, "_inventory", side_effect=AssertionError("full catalog scan")), \
+                patch.object(db, "enrich_stock_tags", wraps=db.enrich_stock_tags) as enrich:
+            result = tags.save_stock_tag_paths(self.conn, "600003", ["ai/算力", "新父/新子"], 0)
+        self.assertEqual(enrich.call_args.args[2], ["000002"])
+        self.assertEqual(result["tags"], ["AI/算力", "新子"])
+        self.assertNotIn("算力", [node["name"] for node in tags.hierarchy(self.conn)])
+
+    def test_stock_path_checks_visible_defaults_and_aliases(self):
+        self.defaults("000002", ["旧名", "已移除"])
+        db.save_stock_tags(self.conn, "000002", ["旧名"], 1)
+        with self.conn:
+            self.conn.execute("INSERT INTO tag_aliases VALUES ('旧名','AI/设备')")
+        with self.assertRaisesRegex(ValueError, "已存在"):
+            tags.save_stock_tag_paths(self.conn, "600003", ["新父/人形机器人"], 0)
+        result = tags.save_stock_tag_paths(self.conn, "600003", ["ai/设备", "新父/已移除"], 0)
+        self.assertEqual(result["tags"], ["AI/设备", "已移除"])
+        self.assertIn({"name": "已移除", "parent": "新父"}, tags.hierarchy(self.conn))
+
+    def test_stock_path_respects_industry_mode_and_custom_overrides(self):
+        db.set_settings(self.conn, default_tag_mode="industry")
+        with self.conn:
+            self.conn.executemany("INSERT INTO stock_industries VALUES (?,?, '', '', '', '', '', '', '')",
+                                  [("000002", "已覆盖"), ("600003", "化工")])
+        with self.assertRaisesRegex(ValueError, "已存在"):
+            tags.save_stock_tag_paths(self.conn, "000001", ["新父/化工"], 1)
+        result = tags.save_stock_tag_paths(self.conn, "000001", ["新父/已覆盖", "新父/风电"], 1)
+        self.assertEqual(result["tags"], ["已覆盖", "风电"])
+
     def test_batch_add_deduplicates_preserves_tags_notes_and_blacklist(self):
         db.save_stock_note(self.conn, "600003", "个人备注", 0)
         db.save_blacklist(self.conn, "600003", "add")

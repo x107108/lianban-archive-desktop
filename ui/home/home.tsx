@@ -9,7 +9,7 @@ import { cx } from "@/utils/cx";
 import { DirectionProvider } from "@/components/foundations/direction/direction";
 import {
   RiArrowRightLine, RiBarChartBoxLine, RiStackLine, RiFireLine, RiFlagLine, RiFileCopyLine, RiDownload2Line,
-  RiSearchLine, RiLineChartLine, RiForbid2Line, RiPriceTag3Line, RiSettings3Line, RiStickyNoteLine, RiCloseLine, RiFolderOpenLine, RiArrowRightSLine, RiArrowLeftSLine, RiAddLine, RiMegaphoneLine,
+  RiSearchLine, RiLineChartLine, RiForbid2Line, RiPriceTag3Line, RiSettings3Line, RiStickyNoteLine, RiCloseLine, RiEditLine, RiMapPinLine, RiFolderOpenLine, RiArrowRightSLine, RiArrowLeftSLine, RiAddLine, RiMegaphoneLine,
 } from "@remixicon/react";
 
 const stats: Stat[] = [
@@ -21,7 +21,7 @@ const stats: Stat[] = [
 
 const navItems = [
   { id: "nav-search", label: "历史检索", text: "检索", icon: RiSearchLine },
-  { id: "nav-intraday", label: "主板分时", text: "分时", icon: RiLineChartLine },
+  { id: "nav-intraday", label: "股票分时", text: "分时", icon: RiLineChartLine },
   { id: "nav-blacklist", label: "黑名单", text: "黑名单", icon: RiForbid2Line, disabled: true },
   { id: "nav-tags", label: "标签管理", text: "标签管理", icon: RiPriceTag3Line, disabled: true },
   { id: "nav-settings", label: "设置", text: "设置", icon: RiSettings3Line, hidden: true, controls: "settings-view" },
@@ -55,11 +55,12 @@ export function renderHomeParts() {
     stockStats: renderToStaticMarkup(<div id="stock-stats" className="boardui-stats stock-stats" aria-label="个股统计"><DirectionProvider locale="zh-CN"><StatCards stats={stockStats} className="home-stat-cards stock-stat-cards" /></DirectionProvider></div>),
     queryHeading: renderToStaticMarkup(<div className="query-panel-heading"><h2>档案检索</h2><p>选择交易日，或搜索一只股票回看历史</p></div>),
     stockEditorHeadings: [
+      { id: "stock-editor-address-title", html: renderToStaticMarkup(<h3 id="stock-editor-address-title"><span className="stock-editor-section-icon"><RiMapPinLine aria-hidden="true" /></span>地址</h3>) },
       { id: "stock-editor-tags-title", html: renderToStaticMarkup(<h3 id="stock-editor-tags-title"><span className="stock-editor-section-icon"><RiPriceTag3Line aria-hidden="true" /></span>标签</h3>) },
       { id: "stock-note-title", html: renderToStaticMarkup(<h3 id="stock-note-title"><span className="stock-editor-section-icon"><RiStickyNoteLine aria-hidden="true" /></span>备注</h3>) },
     ],
     loading: renderToStaticMarkup(<div className="loading-state motion-safe:animate-pulse"><span className="sr-only">正在加载</span><Skeleton shape="text" className="h-5 w-full" /><Skeleton shape="text" className="h-5 w-4/5" /><Skeleton shape="text" className="h-5 w-3/5" /></div>),
-    scrollFades: ["stock-editor-body", "minute-stock-list", "minute-sector-list", "tag-manager-members", "tag-batch-preview", "cycle-day-results"].map(id => ({
+    scrollFades: ["stock-note-reader-body", "stock-editor-body", "minute-stock-list", "minute-sector-list", "tag-manager-members", "tag-batch-preview", "cycle-day-results"].map(id => ({
       id,
       html: renderToStaticMarkup(<ScrollFade progress={0} surfaceClassName={id === "stock-editor-body" ? "from-background-secondary-default" : "from-background-primary-default"} />),
     })),
@@ -68,6 +69,10 @@ export function renderHomeParts() {
       const id = `${scope}-provisional`;
       return { id, html: renderToStaticMarkup(<Chip id={id} color="soft" variant="caption" className="py-0.5" hidden>盘中暂定</Chip>) };
     }),
+    stockCardEditButton: renderToStaticMarkup(
+      <IconButton icon={RiEditLine} size="small" className="stock-card-edit size-6 rounded-full border-solid shadow-xs"
+        aria-label="编辑标签和备注" aria-haspopup="dialog" />
+    ),
     buttons: [
       { id: "stock-query-button", html: renderToStaticMarkup(<Button id="stock-query-button" type="submit" className="button primary query-control-button query-action" trailingIcon={RiArrowRightLine}>查询</Button>) },
       { id: "latest-date", html: renderToStaticMarkup(<Button id="latest-date" className="button secondary query-control-button query-latest-date" variant="secondary">最新交易日</Button>) },
@@ -77,6 +82,7 @@ export function renderHomeParts() {
       { id: "minute-sector-clear", html: renderToStaticMarkup(<Button id="minute-sector-clear" className="button secondary query-control-button" variant="secondary" aria-label="清空板块选择" disabled>清空</Button>) },
       { id: "announcement-button", html: renderToStaticMarkup(<Button id="announcement-button" variant="ghost" size="small" trailingIcon={RiMegaphoneLine} aria-haspopup="dialog" aria-controls="announcement-dialog">公告</Button>) },
       { id: "confirm-announcement", html: renderToStaticMarkup(<Button id="confirm-announcement" className="button primary">知道了</Button>) },
+      { id: "close-stock-note-reader", html: renderToStaticMarkup(<IconButton id="close-stock-note-reader" className="icon-button" type="submit" icon={RiCloseLine} aria-label="关闭股票备注" autoFocus />) },
       { id: "close-industry-ebk", html: renderToStaticMarkup(<IconButton id="close-industry-ebk" className="icon-button" type="submit" icon={RiCloseLine} aria-label="关闭导出弹窗" />) },
       { id: "industry-ebk-copy", html: renderToStaticMarkup(<Button id="industry-ebk-copy" variant="secondary" size="small" leadingIcon={RiFileCopyLine}>复制地址</Button>) },
       { id: "industry-ebk-all", html: renderToStaticMarkup(
@@ -86,6 +92,10 @@ export function renderHomeParts() {
             <span id="industry-ebk-all-detail" className="industry-ebk-detail" />
           </Button>
         ) },
+      { id: "minute-search-clear", html: renderToStaticMarkup(
+        <IconButton id="minute-search-clear" icon={RiCloseLine} className="absolute end-0 top-0 border-0 bg-transparent shadow-none"
+          aria-label="清除股票搜索" title="清除股票搜索" aria-controls="minute-compare-search" />
+      ) },
       { id: "blacklist-add-button", html: renderToStaticMarkup(<Button id="blacklist-add-button" type="submit" className="button primary" leadingIcon={RiAddLine}>加入黑名单</Button>) },
       { id: "blacklist-refresh", html: renderToStaticMarkup(<Button id="blacklist-refresh" className="button secondary small" variant="secondary" size="small">刷新列表</Button>) },
       { id: "tag-manager-create", html: renderToStaticMarkup(<Button id="tag-manager-create" className="button primary small" size="small" leadingIcon={RiAddLine}>新建父级</Button>) },

@@ -10,13 +10,13 @@ ROOT = Path(__file__).resolve().parent
 
 
 def initialize_catalog(path):
-    """Seed the public mainboard directory, retaining any existing newer cache."""
+    """Add missing public picker entries on first run and on mainboard-only upgrades."""
     import intraday
     with closing(intraday.connect(intraday.store_path(path))) as conn, conn:
-        if conn.execute('SELECT COUNT(*) FROM universe').fetchone()[0]:
+        if conn.execute("SELECT 1 FROM universe WHERE code BETWEEN '300000' AND '301999' LIMIT 1").fetchone():
             return False
         catalog = json.loads((ROOT / 'resources/mainboard-catalog.json').read_text(encoding='utf-8'))
-        conn.executemany('INSERT INTO universe VALUES (?,?,?,?,?)',
+        conn.executemany('INSERT OR IGNORE INTO universe VALUES (?,?,?,?,?)',
                          [(row['code'], row['name'], row['market'], row['source'], row['fetched_at']) for row in catalog['rows']])
         conn.execute('INSERT OR REPLACE INTO universe_meta VALUES (?,?)', ('snapshot', json.dumps(catalog['snapshot'])))
     return True

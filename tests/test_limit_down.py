@@ -98,6 +98,41 @@ class LimitDownTests(unittest.TestCase):
                 self.assertEqual((result["status"], result["records"]), ("failed", []))
                 self.assertEqual(fetch.call_count, 2)
 
+    def test_missing_down_tag_uses_dated_fallback_only_for_history(self):
+        payload = ths_payload()
+        payload["data"]["info"][0].pop("change_tag")
+        checked_at = NOW.isoformat()
+        with patch.object(limit_down, "_read", return_value=payload), patch.object(limit_down, "_older_history") as dated:
+            self.assertIs(limit_down._backup(DAY, checked_at), dated.return_value)
+            with self.assertRaises(provider.ProviderError):
+                limit_down._backup(DAY, checked_at, live=True)
+            dated.assert_called_once_with(DAY, checked_at)
+
+    def test_older_history_checks_tdx_date_types_and_total(self):
+        from unittest.mock import Mock
+        def reply(columns, *rows):
+            table = {"ColName": columns, "Count": len(rows), "Content": list(rows)}
+            return Mock(**{"json.return_value": {"ErrorCode": 0, "ResultSets": [table]}})
+
+        compact = DAY.replace("-", "")
+        cols = ["ZQDM", "ZQJC", "rqex", "ztlb", "sshy"]
+        stock = ["600001", "样本", compact, 0, "制造"]
+        detail = reply(cols, stock, ["000001", "炸板股", compact, 3, "银行"])
+        overview = reply(["N001", "N006"], [DAY, 3])
+        reject = {"status_code": -1, "status_msg": "date参数不合法"}
+        with patch.object(limit_down, "_read", return_value=reject), patch.object(limit_down.requests, "post", side_effect=[overview, detail]):
+            snap = limit_down._backup(DAY, NOW.isoformat())
+        self.assertEqual([r["code"] for r in snap["records"]], ["600001"])
+        self.assertEqual(snap["market_count"], 3)
+        self.assertTrue(snap["source_excludes_st"])
+        self.assertIsNone(snap["records"][0]["boards"])
+        for pair in ([reply(["N001", "N006"], ["1999-01-01", 3]), detail],
+                     [reply(["N001", "N006"], [DAY, 0]), detail],
+                     [overview, reply(cols, stock, stock)],
+                     [overview, reply(cols, ["600001", "样本", "19990101", 0, "制造"])]):
+            with patch.object(limit_down.requests, "post", side_effect=pair), self.assertRaises(provider.ProviderError):
+                limit_down._older_history(DAY, NOW.isoformat())
+
     def test_backup_checks_each_pages_date_and_declared_total(self):
         template = ths_payload()["data"]["info"][0]
         counts = {"today": {"num": 201}}

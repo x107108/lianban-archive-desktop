@@ -146,6 +146,7 @@ class ComparisonTests(unittest.TestCase):
     def test_round_cohort_includes_both_promoters_absent_reset_and_pending(self):
         self.save(self.days[0],1,1,[("600003","未入池股",1),("600004","板数重置股",1)])
         self.save(self.days[1],2,2,[("600004","板数重置股",1)])
+        db.save_blacklist(self.conn, "000530", "add")
         relations=db.stock_view(self.conn,"600668",self.days[0],self.days[1])["relationships"]
         first=next(r for r in relations["competition"]["rounds"] if r["date"]==self.days[0])
         members={p["code"]:p for p in first["cohort"]}
@@ -155,6 +156,8 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(members["600003"]["promotion_status"],"not_in_pool")
         self.assertEqual(members["600004"]["promotion_status"],"other_height")
         self.assertIn("tags",members["000530"],"all cohort members receive display profiles")
+        self.assertTrue(members["000530"]["blacklisted"])
+        self.assertFalse(members["600668"].get("blacklisted"))
         final=relations["competition"]["rounds"][0]
         self.assertTrue(all(p["promotion_status"]=="pending" for p in final["cohort"]))
         self.assertEqual(relations["competition"]["win_count"],1,"adding cohort display cannot change win/loss counts")

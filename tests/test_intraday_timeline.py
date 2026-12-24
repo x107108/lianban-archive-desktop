@@ -281,7 +281,7 @@ class TimelineTests(unittest.TestCase):
             for row in stocks:
                 intraday.save_session(conn, row, minutes, "synthetic", "")
             conn.executemany("INSERT INTO auctions VALUES (?,?,?,?,?,?,?,?)",
-                             [(day, row["code"], "unavailable", "[]", "", "synthetic", db.now_iso(), "") for row in stocks])
+                             [(day, row["code"], "unavailable", "[]", "", "synthetic", db.now_iso(), "checked.json") for row in stocks])
         with patch("requests.get", side_effect=AssertionError("timeline reads stay offline")):
             result = app.read_api(SimpleNamespace(db_path=path), "/api/intraday/timeline?date=" + day)
         self.assertEqual(result["coverage"], {"total": 3, "analyzed": 3, "partial": 0, "missing": 0})
@@ -368,6 +368,14 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual([(e["time"], e["baseline"], e["ratio"]) for e in volume], [("09:35", 10000, 10)])
         self.assertEqual(points, original)
         self.assertFalse(any(e["kind"] == "volume" for e in timeline.stock_events(stock(), points, auction, multiple=20)))
+
+    def test_rounded_tencent_opening_does_not_inflate_day_volume(self):
+        points = [point("09:30", 10.25, 7000600)] + [point(f"09:{i:02}", volume=1000) for i in range(31, 35)]
+        points.append(point("09:35", volume=10000))
+        match = {"points": [{"time": "09:25", "price": 10.25, "volume": 7000650}]}
+        events = timeline.stock_events(stock(), points, match, source="腾讯财经分时")
+        self.assertEqual([e["time"] for e in events if e["kind"] == "volume"], ["09:35"])
+        self.assertEqual(points[0]["volume"], 7000600)
 
     def test_zero_baselines_lunch_and_closing_auction_do_not_create_spikes(self):
         zeros = [point(f"09:{30+i:02}", volume=0) for i in range(5)] + [point("09:35", volume=500000)]

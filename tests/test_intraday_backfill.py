@@ -104,6 +104,37 @@ class IntradayBackfillTests(TestCase):
         request.assert_called_once()
         self.assertEqual(intraday._cached(self.path, day=TODAY)[0][TODAY, "600002"]["status"], "ok")
 
+    def test_recheck_early_completed_nonleader_once_and_retry_failures_after_restart(self):
+        self.save_day(TODAY, [])
+        self.store_complete_session(PREVIOUS, "600010")
+        event = {"date": TODAY, "code": "003030", "name": "祖名股份", "boards": 0,
+                 "close": 25.19, "pct_change": -4.84}
+        bars = [{"time": f"{m // 60:02}:{m % 60:02}", "price": 25.19, "volume": 0, "amount": 0}
+                for m in (*range(570, 691), *range(781, 901))]
+        with closing(intraday.connect(intraday.store_path(self.path))) as conn:
+            with patch.object(db, "now_iso", return_value=f"{TODAY}T15:00:02+08:00"):
+                intraday.save_session(conn, event, bars, "腾讯财经分时", "early.json")
+        verified = {**bars[-1], "price": 25.71, "volume": 71700, "amount": 1843407}
+        def fetch(events, raw_dir, **kwargs):
+            self.assertNotIn("close", events[0])
+            return [(events[0], bars[:-1] + [verified], "腾讯财经分时", "checked.json")], []
+
+        with patch("collect_intraday.fetch_stock", side_effect=OSError("断线")) as request:
+            intraday_backfill.refresh(self.path, now=AFTER_CLOSE)
+            request.assert_not_called()
+            with patch.object(db, "now_iso", return_value=f"{TODAY}T15:05:01+08:00"):
+                intraday_backfill.refresh(self.path, now=AFTER_CLOSE.replace(minute=5, second=1))
+            request.assert_called_once()
+            self.assertEqual(intraday._cached(self.path, day=TODAY, detail=True)[0][TODAY, "003030"]["raw_path"], "early.json")
+            intraday_backfill.refresh(self.path, now=AFTER_CLOSE.replace(minute=6))
+            request.assert_called_once()
+        with patch("collect_intraday.fetch_stock", side_effect=fetch) as request:
+            for minute in (11, 12):
+                intraday_backfill.refresh(self.path, now=AFTER_CLOSE.replace(minute=minute))
+            request.assert_called_once()
+        row = intraday._cached(self.path, day=TODAY, detail=True)[0][TODAY, "003030"]
+        self.assertEqual((row["status"], row["raw_path"]), ("ok", "checked.json"))
+
     def test_enrolled_gaps_survive_restart_and_age_out_only_after_complete(self):
         other_old_day = "2026-11-20"
         self.save_day(other_old_day, [("600007", "从未进入队列")])

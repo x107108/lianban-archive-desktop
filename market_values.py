@@ -140,13 +140,20 @@ def date_market_caps(day, codes, *, cache=None, closes=None):
     def matched(code, quote):
         return closes is None or round(quote["close"] * 100) == round(closes[code] * 100)
 
-    for code in sorted(set(codes)):
+    codes = sorted(set(codes))
+    stored_quotes = {}
+    if retain:
+        keys = [f"daily-market-cap:{code}:{day}" for code in codes]
+        if closes is None:
+            keys.extend(f"valuation:{code}:{day}" for code in codes)
+        stored_quotes = cache.get_many(keys, revision)
+    for code in codes:
         key = f"daily-market-cap:{code}:{day}"
-        stored = cache.get(key, revision) if retain else None
+        stored = stored_quotes.get(key)
         quote = json.loads(stored) if stored is not None else None
         if quote is None and retain and closes is None:
             # The shareholder panel caches the same dated close with both caps.
-            valuation = cache.get(f"valuation:{code}:{day}", revision)
+            valuation = stored_quotes.get(f"valuation:{code}:{day}")
             if valuation is not None:
                 price, total, _, _ = json.loads(valuation)
                 quote = {"close": price, "total_market_cap": total}
@@ -159,14 +166,16 @@ def date_market_caps(day, codes, *, cache=None, closes=None):
         fetched = {code: quote for code, quote in fetch_daily_market_caps(day, tuple(missing), bucket).items()
                    if matched(code, quote)}
         quotes.update(fetched)
-        if retain:
-            for code, quote in fetched.items():
-                key = f"daily-market-cap:{code}:{day}"
-                encoded = json.dumps(quote).encode()
-                cache.put(key, revision, encoded, retain=True)
-                if closes is not None and cache.get(key, revision) != encoded:
-                    # The queue must retry if the optional cache was busy or unwritable.
-                    del quotes[code]
+        if retain and fetched:
+            entries = {f"daily-market-cap:{code}:{day}": json.dumps(quote).encode() for code, quote in fetched.items()}
+            cache.put_many(entries, revision)
+            if closes is not None:
+                # The queue must retry if the optional cache was busy or unwritable.
+                saved = cache.get_many(entries, revision)
+                for code in fetched:
+                    key = f"daily-market-cap:{code}:{day}"
+                    if saved.get(key) != entries[key]:
+                        del quotes[code]
     return {"date": day, "quotes": quotes}
 
 

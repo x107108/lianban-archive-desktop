@@ -122,17 +122,18 @@ class MarketValueTests(unittest.TestCase):
     def test_background_total_caps_retry_an_old_quote_if_the_price_does_not_match(self):
         day, code = "2026-12-10", "000030"
         cache = Mock()
-        cache.get.return_value = b'{"close":3.70,"total_market_cap":6200000000}'
+        key = f"daily-market-cap:{code}:{day}"
+        cache.get_many.return_value = {key: b'{"close":3.70,"total_market_cap":6200000000}'}
         right_quote = {code: {"close": 3.71, "total_market_cap": 6380498234.95}}
         with patch.object(db, "now_iso", return_value=day + "T16:00:00+08:00"), \
                 patch.object(mv, "fetch_daily_market_caps", side_effect=[
                     {code: {"close": 3.69, "total_market_cap": 6290000000}}, right_quote, right_quote,
                 ]):
             self.assertEqual(mv.date_market_caps(day, [code], cache=cache, closes={code: 3.71})["quotes"], {})
-            cache.put.assert_not_called()
+            cache.put_many.assert_not_called()
             self.assertEqual(mv.date_market_caps(day, [code], cache=cache, closes={code: 3.71})["quotes"], {})
-            cache.put.assert_called_once()
-            cache.put.side_effect = lambda key, revision, body, **options: setattr(cache.get, "return_value", body)
+            cache.put_many.assert_called_once()
+            cache.put_many.side_effect = lambda entries, revision: setattr(cache.get_many, "return_value", entries)
             self.assertEqual(mv.date_market_caps(day, [code], cache=cache, closes={code: 3.71})["quotes"], right_quote)
 
     def test_date_market_caps_accept_only_requested_security_and_dated_finite_values(self):

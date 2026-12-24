@@ -142,6 +142,165 @@ class StockTagTests(unittest.TestCase):
         self.assertEqual(self.request("/api/stock-tags", "POST", args, "text/plain")["status"], 415)
         self.assertEqual(self.request("/api/stock-tags?code=not-a-code")["status"], 400)
 
+    def test_province_edit_tracks_automatic_values_without_changing_tags_or_notes(self):
+        route = "/api/stock-tags"
+        editor_url = f"{route}?code=000001"
+        before = self.request(editor_url)["body"]
+        self.assertIsNone(before["registered_province"])
+        self.assertIsNone(before["source_province"])
+        self.assertIsNone(before["province_override"])
+        self.assertIn("北京市", before["province_options"])
+        self.assertIn("广西壮族自治区", before["province_options"])
+        self.assertNotIn("广西", before["province_options"])
+        original_note = db.save_stock_note(self.conn, "000001", "保留这条备注", 0)
+
+        for previous, province in ((None, "广西壮族自治区"), ("广西壮族自治区", "北京市")):
+            with self.subTest(province=province):
+                result = self.request(route, "POST", {"code": "000001", "province_override": province,
+                                                       "previous_province_override": previous})
+                self.assertEqual(result["status"], 200)
+                saved = result["body"]
+                self.assertEqual(saved["registered_province"], province)
+                self.assertEqual(saved["province_override"], province)
+                self.assertIsNone(saved["source_province"])
+                self.assertEqual(saved["tags"], ["银行"])
+                self.assertEqual(saved["revision"], 0)
+                self.assertFalse(saved["customized"])
+                self.assertEqual(db.get_stock_note(self.conn, "000001"), original_note)
+                self.assertEqual(db.date_view(self.conn, "2025-10-14")["rows"][0]["registered_province"], province)
+                profile = db.stock_view(self.conn, "000001", "2025-10-14", "2025-10-15")["stock"]
+                self.assertEqual(profile["registered_province"], province)
+
+        for source_province in ("浙江省", "四川省"):
+            db.save_registrations(self.conn, [{"code": "000001", "province": source_province}],
+                                  "synthetic", db.now_iso(), [], 1)
+            loaded = self.request(editor_url)["body"]
+            self.assertEqual(loaded["source_province"], source_province)
+            self.assertEqual(loaded["registered_province"], "北京市")
+            self.assertEqual(loaded["province_override"], "北京市")
+
+        changed_tags = self.request(route, "POST", {"code": "000001", "tags": ["金融科技"], "revision": 0})
+        self.assertEqual(changed_tags["status"], 200)
+        self.assertEqual(changed_tags["body"]["province_override"], "北京市")
+        restored = self.request(route, "POST", {"code": "000001", "province_override": None,
+                                                 "previous_province_override": "北京市"})
+        self.assertEqual(restored["status"], 200)
+        self.assertIsNone(restored["body"]["province_override"])
+        self.assertEqual(restored["body"]["registered_province"], "四川省")
+        self.assertEqual(restored["body"]["tags"], ["金融科技"])
+        self.assertEqual(restored["body"]["revision"], 1)
+        self.assertEqual(db.date_view(self.conn, "2025-10-15")["rows"][0]["registered_province"], "四川省")
+        self.assertEqual(db.get_stock_note(self.conn, "000001"), original_note)
+
+    def test_combined_province_and_tag_edit_is_atomic(self):
+        route = "/api/stock-tags"
+        editor_url = f"{route}?code=000001"
+        provinces = ["上海市", "江苏省"]
+        combined = {"code": "000001", "province_overrides": provinces, "previous_province_overrides": None,
+                    "tags": ["银行", "科技/支付"], "revision": 0}
+        saved = self.request(route, "POST", combined)
+        self.assertEqual(saved["status"], 200)
+        self.assertEqual(saved["body"]["tags"], ["银行", "支付"])
+        self.assertEqual(saved["body"]["revision"], 1)
+        self.assertEqual(saved["body"]["registered_provinces"], provinces)
+        before = self.request(editor_url)["body"]
+        catalog = self.request("/api/tags")["body"]
+
+        edit = {**combined, "province_overrides": ["浙江省", "江苏省"], "previous_province_overrides": provinces,
+                "tags": ["其他行业/其他子级"], "revision": 1}
+        missing_previous = {key: value for key, value in edit.items() if key != "previous_province_overrides"}
+        self.assertEqual(self.request(route, "POST", missing_previous)["status"], 400)
+        for changes, status in (({"province_overrides": ["浙江"]}, 400),
+                                ({"province_overrides": ["浙江省杭州市"]}, 400),
+                                ({"province_overrides": ["浙江省", "浙江省"]}, 400),
+                                ({"province_overrides": []}, 400),
+                                ({"province_overrides": "浙江省"}, 400),
+                                ({"province_override": "浙江省"}, 400),
+                                ({"previous_province_overrides": ["上海市"]}, 409),
+                                ({"tags": [""]}, 400),
+                                ({"revision": 0}, 409)):
+            with self.subTest(changes=changes):
+                self.assertEqual(self.request(route, "POST", {**edit, **changes})["status"], status)
+                self.assertEqual(self.request(editor_url)["body"], before)
+                self.assertEqual(self.request("/api/tags")["body"], catalog)
+
+    def test_editing_one_province_keeps_the_other_addresses(self):
+        route = "/api/stock-tags"
+        editor_url = f"{route}?code=000001"
+        initial = self.request(editor_url)["body"]
+        self.assertEqual(initial["registered_provinces"], [])
+        self.assertIsNone(initial["province_overrides"])
+        db.save_registrations(self.conn, [{"code": "000001", "province": "浙江省"}],
+                              "synthetic", db.now_iso(), [], 1)
+        self.assertEqual(self.request(editor_url)["body"]["registered_provinces"], ["浙江省"])
+
+        selected = ["浙江省", "广西壮族自治区"]
+        saved = self.request(route, "POST", {"code": "000001", "province_overrides": selected,
+                                               "previous_province_overrides": None})
+        self.assertEqual(saved["status"], 200)
+        self.assertEqual(saved["body"]["registered_provinces"], selected)
+        self.assertEqual(saved["body"]["province_overrides"], selected)
+        self.assertEqual(saved["body"]["registered_province"], "浙江省")
+        self.assertEqual(saved["body"]["province_override"], "浙江省")
+        legacy_edit = {"code": "000001", "province_override": "北京市", "previous_province_override": "浙江省"}
+        self.assertEqual(self.request(route, "POST", legacy_edit)["status"], 409)
+
+        after = ["浙江省", "四川省"]
+        edited = self.request(route, "POST", {"code": "000001", "province_overrides": after,
+                                                "previous_province_overrides": selected})
+        self.assertEqual(edited["status"], 200)
+        self.assertEqual(edited["body"]["registered_provinces"], after)
+        self.assertEqual(edited["body"]["revision"], initial["revision"])
+        self.assertEqual(edited["body"]["tags"], initial["tags"])
+        db.save_registrations(self.conn, [{"code": "000001", "province": "江苏省"}],
+                              "synthetic", db.now_iso(), [], 1)
+        row = db.date_view(self.conn, "2025-10-14")["rows"][0]
+        self.assertEqual(row["registered_provinces"], after)
+
+        removed = self.request(route, "POST", {"code": "000001", "province_overrides": ["四川省"],
+                                                 "previous_province_overrides": after})
+        self.assertEqual(removed["status"], 200)
+        self.assertEqual(removed["body"]["registered_provinces"], ["四川省"])
+        cleared = self.request(route, "POST", {"code": "000001", "province_overrides": [],
+                                                 "previous_province_overrides": ["四川省"]})
+        self.assertEqual(cleared["status"], 400)
+        self.assertEqual(self.request(editor_url)["body"]["registered_provinces"], ["四川省"])
+
+        # Older versions could explicitly hide the whole list. Keep those rows editable.
+        with self.conn:
+            self.conn.execute("UPDATE stock_region_overrides SET province='' WHERE code='000001'")
+        legacy_empty = self.request(editor_url)["body"]
+        self.assertEqual(legacy_empty["province_overrides"], [])
+        self.assertEqual(legacy_empty["registered_provinces"], [])
+        self.assertIsNone(legacy_empty["registered_province"])
+        self.assertEqual(legacy_empty["source_province"], "江苏省")
+        restored = self.request(route, "POST", {"code": "000001", "province_overrides": None,
+                                                  "previous_province_overrides": []})
+        self.assertEqual(restored["status"], 200)
+        self.assertIsNone(restored["body"]["province_overrides"])
+        self.assertEqual(restored["body"]["registered_provinces"], ["江苏省"])
+
+    def test_last_address_cannot_be_removed_by_reset_without_automatic_data(self):
+        route = "/api/stock-tags"
+        unchanged = self.request(route, "POST", {"code": "000001", "province_overrides": None,
+                                                 "previous_province_overrides": None})
+        self.assertEqual(unchanged["status"], 200)
+        self.assertIsNone(unchanged["body"]["province_overrides"])
+        self.assertEqual(unchanged["body"]["registered_provinces"], [])
+        tagged = self.request(route, "POST", {"code": "000001", "tags": ["保留标签"], "revision": 0})
+        self.assertEqual(tagged["status"], 200)
+        self.assertEqual(tagged["body"]["registered_provinces"], [])
+
+        manual = ["四川省"]
+        saved = self.request(route, "POST", {"code": "000001", "province_overrides": manual,
+                                             "previous_province_overrides": None})
+        self.assertEqual(saved["status"], 200)
+        reset = self.request(route, "POST", {"code": "000001", "province_overrides": None,
+                                             "previous_province_overrides": manual,
+                                             "tags": ["不要保存"], "revision": 1})
+        self.assertEqual(reset["status"], 400)
+        self.assertEqual(self.request(f"{route}?code=000001")["body"], saved["body"])
+
     def test_editor_loads_blacklist_membership_without_coupling_tag_saves(self):
         self.assertFalse(self.request("/api/stock-tags?code=000001")["body"]["blacklisted"])
         self.request("/api/blacklist", "POST", {"code": "000001", "action": "add"})

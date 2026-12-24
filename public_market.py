@@ -125,25 +125,32 @@ def historical_minutes_available(day):
 
 def tencent_close_prices(symbol, day):
     required = {"1459": "start_price", "1500": "close"}
-    points = {}
+    points, volumes = {}, {}
+    require_volume = db.now_iso() < f"{day}T{intraday.CLOSE_RECHECK}"
     sessions = [item for item in _minute_sessions(symbol) if item.get("date") == day.replace("-", "")]
     if len(sessions) != 1:
         raise ValueError("腾讯财经未提供该交易日分时")
     for line in sessions[0].get("data", []):
-        clock, price, *_ = line.split()
+        clock, price, *values = line.split()
         key = required.get(clock)
         if key:
             if key in points:
                 raise ValueError("腾讯财经尾盘分钟重复")
             points[key] = intraday.number(price, positive=True)
+            if require_volume:
+                if not values:
+                    raise ValueError("缺少尾盘累计成交量")
+                volumes[key] = intraday.number(values[0])
     if len(points) != 2:
         raise ValueError("缺少 14:59 或 15:00 分时")
+    if require_volume and volumes["close"] <= volumes["start_price"]:
+        raise ValueError("收盘成交量待盘后复核")
     return points
 
 
 def close_prices(symbol, day):
     try:
-        return tdx_minutes.close_prices(symbol, day)
+        return tdx_minutes.close_prices(symbol, day, require_volume=db.now_iso() < f"{day}T{intraday.CLOSE_RECHECK}")
     except (OSError, ValueError):
         if day.replace("-", "") not in minute_dates():
             raise

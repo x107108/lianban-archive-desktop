@@ -76,7 +76,9 @@ def view(archive_path, day, *, include_live=False, code=None):
             auction = auctions.get(stock_code)
             for point in json.loads(session["points_json"]):
                 volume = point["volume"]
-                if point["time"] == "09:30" and auction and volume >= auction["volume"] and point["amount"] + .1 >= auction["amount"]:
+                if auction and intraday.tencent_rounded_opening(session["source"], point, auction):
+                    volume = 0
+                elif point["time"] == "09:30" and auction and volume >= auction["volume"] and point["amount"] + .1 >= auction["amount"]:
                     volume -= auction["volume"]
                 row["points"].append([point["time"], point["price"], volume / 100])
         rows.append(row)
@@ -87,7 +89,8 @@ def view(archive_path, day, *, include_live=False, code=None):
             db.enrich_industries(conn, profiles)
             blacklisted = {row[0] for row in conn.execute("SELECT code FROM stock_blacklist")} if include_live else set()
         for row, profile in zip(chart_rows, profiles):
-            row.update(tags=profile["tags"], registered_province=profile.get("registered_province"))
+            row.update(tags=profile["tags"], registered_province=profile.get("registered_province"),
+                       registered_provinces=profile["registered_provinces"])
             if include_live:
                 row.update(blacklisted=row["code"] in blacklisted, note=profile["note"])
     return {"date": day, "previous_date": previous_day, "identity_known": identity_known, "pool_known": pool_known,

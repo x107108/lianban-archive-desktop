@@ -11,6 +11,8 @@ from uuid import uuid4
 import app
 import database as db
 import intraday as minute
+import intraday_comparison
+import intraday_timeline
 import intraday_sources as sources
 import provider
 from collect_intraday import collect, fetch_stock
@@ -90,6 +92,49 @@ class IntradayTests(unittest.TestCase):
         payload["data"]["sh600001"]["data"][0]["data"][1] = "0931 11 1 1000"
         with self.assertRaises(ValueError):
             minute.normalize_tencent(payload, event())
+
+    def test_preclose_tencent_placeholder_received_after_close_is_retried(self):
+        bars = [f"{p['time'].replace(':', '')} 10 {i} {i * 1000}" for i, p in enumerate(complete_points(), 1)]
+        bars[-1] = "1500 10 240 240000"
+        quote = [""] * 31
+        quote[3], quote[6], quote[30] = "10", "240", "20261021145924"
+        payload = {"code": 0, "data": {"sh600001": {"qt": {"sh600001": quote},
+                   "data": [{"date": "20261021", "data": bars}]}}}
+        with patch.object(minute, "datetime", wraps=datetime) as clock, \
+                closing(minute.connect(minute.store_path(self.path))) as conn:
+            clock.now.return_value = datetime(2026, 10, 21, 15, 0, 2, tzinfo=db.TZ)
+            points = minute.normalize_tencent(payload, event())
+            self.assertEqual((len(points), points[-1]["time"]), (240, "14:59"))
+            minute.save_session(conn, event(), points, "腾讯财经分时", "live.json")
+            self.assertEqual(conn.execute("SELECT status FROM sessions").fetchone()[0], "partial")
+            quote[3], quote[6], quote[30] = "11", "245", "20261021150002"
+            bars[-1] = "1500 11 245 245500"
+            points = minute.normalize_tencent(payload, event())
+            self.assertTrue(minute.save_session(conn, event(), points, "腾讯财经分时", "closed.json"))
+            self.assertEqual(conn.execute("SELECT status FROM sessions").fetchone()[0], "ok")
+            self.assertEqual((points[-1]["price"], points[-1]["volume"]), (11, 500))
+
+    def test_tencent_quote_only_checks_its_own_closing_session(self):
+        quote = [""] * 31
+        payload = {"code": 0, "data": {"sh600001": {"qt": {"sh600001": quote},
+                   "data": [{"date": "20261021", "data": ["1459 11 8 8800", "1500 11 8 8800"]}]}}}
+        for stamp, price, volume, last in [
+                ("20261021150001", "12", "8", "14:59"),
+                ("20261021150001", "11", "10", "14:59"),
+                ("20261021150001", "11", "8", "15:00"),  # Genuine flat close.
+                ("20261021153000", "11", "10", "15:00"),
+                ("20261022145924", "12", "15", "15:00")]:
+            with self.subTest(stamp=stamp, price=price, volume=volume):
+                quote[3], quote[6], quote[30] = price, volume, stamp
+                self.assertEqual(minute.normalize_tencent(payload, event())[-1]["time"], last)
+
+    def test_preclose_clock_keeps_unstamped_final_slot_pending_only_for_today(self):
+        with patch.object(minute, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 10, 21, 14, 59, 59, tzinfo=db.TZ)
+            points = complete_points()
+            self.assertEqual(minute.validate_points(points, event())[0], "partial")
+            self.assertEqual(points[-1]["time"], "14:59")
+            self.assertEqual(minute.validate_points(complete_points(), event("2026-10-20"))[0], "ok")
 
     def test_failed_or_partial_retry_preserves_a_complete_session_and_archive(self):
         with closing(db.connect(self.path)) as conn:
@@ -179,22 +224,53 @@ class IntradayTests(unittest.TestCase):
         self.assertEqual((len(results), results[0][0]["date"], results[0][2]), (1, "2026-10-21", "腾讯财经分时"))
         self.assertEqual({e["date"] for e, _ in failures}, {"2026-10-20"})
 
-    def test_mainboard_directory_adds_non_limit_stocks_without_inventing_events(self):
-        sources.save_catalog(self.path, [{"code": "600001", "name": "分时测试"}, {"code": "000001", "name": "非涨停股"}], 2)
-        overview = minute.overview(self.path, "2026-10-21")
-        self.assertEqual(overview["total"], 2)
+    def test_picker_directory_adds_mainboard_and_gem_non_limit_stocks_without_inventing_events(self):
+        records = [{"code": code, "name": name} for code, name in [
+            ("600001", "分时测试"), ("000001", "非涨停股"), ("300001", "创业样本"),
+            ("301001", "创业样本二"), ("301002", "*ST创业样本"),
+        ]]
+        sources.save_catalog(self.path, records, len(records))
+        server = SimpleNamespace(db_path=self.path)
+        overview = app.read_api(server, "/api/intraday?date=2026-10-21")
+        self.assertCountEqual([row["code"] for row in overview["rows"]], ["000001", "600001", "300001", "301001"])
+        self.assertEqual(overview["total"], 4)
         self.assertTrue(overview["catalog_complete"])
-        stock = minute.stock_view(self.path, "2026-10-21", "000001")
-        self.assertEqual(stock["stock"]["boards"], 0)
-        self.assertEqual(stock["status"], "missing")
-        self.assertTrue(stock["needs_collection"])
+        for code in ("000001", "300001", "301001"):
+            with self.subTest(code=code):
+                stock = app.read_api(server, f"/api/intraday/stock?date=2026-10-21&code={code}")
+                self.assertEqual(stock["stock"]["boards"], 0)
+                self.assertEqual(stock["stock"]["market"], db.market_for(code))
+                self.assertEqual(stock["status"], "missing")
+                self.assertTrue(stock["needs_collection"])
+        with self.assertRaisesRegex(ValueError, "已剔除 ST"):
+            minute.stock_view(self.path, "2026-10-21", "301002")
         with closing(db.connect(self.path)) as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM events").fetchone()[0], 2)
         with self.assertRaises(ValueError):
-            sources.save_catalog(self.path, [{"code": "300001", "name": "创业板"}], 1)
+            sources.save_catalog(self.path, [{"code": "688001", "name": "科创样本"}], 1)
         with self.assertRaises(ValueError):
             sources.save_catalog(self.path, [{"code": "000001", "name": "缺页"}], 2)
-        self.assertEqual(len(minute.catalog(self.path)), 2)
+        self.assertEqual(len(minute.catalog(self.path)), len(records))
+
+    def test_catalog_sync_accepts_tencent_mainboard_and_gem_security_types(self):
+        mainboard = {f"sz{number:06d}" for number in range(1500)} | {f"sh{number:06d}" for number in range(600000, 601500)}
+        gem = {f"sz{number:06d}" for number in [*range(300000, 300500), *range(301000, 301500)]}
+        types = {**dict.fromkeys(mainboard, "GP-A"), **dict.fromkeys(gem, "GP-A-CYB"),
+                 "sz009999": "GP-A-CYB", "sz301999": "GP-A"}
+
+        def quotes(url, **_):
+            lines = []
+            for symbol in url.split("q=", 1)[1].split(","):
+                if symbol in types:
+                    fields = ["51", "分时样本", symbol[2:], *([""] * 27), types[symbol]]
+                    lines.append(f'v_{symbol}="{"~".join(fields)}";')
+            return SimpleNamespace(text="\n".join(lines) or 'v_pv_none="";', raise_for_status=lambda: None)
+
+        with patch("requests.get", side_effect=quotes):
+            result = sources.sync_catalog(self.path)
+        expected = {symbol[2:] for symbol in mainboard | gem}
+        self.assertEqual(result["total"], len(expected))
+        self.assertEqual({row["code"] for row in minute.catalog(self.path)}, expected)
 
     def test_selected_day_broken_pool_is_cached_and_never_changes_closing_boards(self):
         sources.save_catalog(self.path, [{"code": "600001", "name": "分时测试"}, {"code": "000001", "name": "破板测试"}], 2)
@@ -255,8 +331,8 @@ class IntradayTests(unittest.TestCase):
                 minute.save_session(conn, row, complete_points(), "synthetic", "cached.json")
         overview = minute.overview(self.path, "2026-10-21")
         self.assertEqual([(row["code"], row["name"], row["boards"]) for row in overview["rows"]],
-                         [("600001", "分时测试", 1), ("600002", "摘帽测试", 2), ("600004", "新入选主板", 1)])
-        self.assertEqual((overview["total"], overview["ready"], overview["missing"]), (3, 3, 0))
+                         [("600001", "分时测试", 1), ("600002", "摘帽测试", 2), ("300001", "创业板测试", 1), ("600004", "新入选主板", 1)])
+        self.assertEqual((overview["total"], overview["ready"], overview["missing"]), (4, 4, 0))
         self.assertEqual([row["code"] for row in minute.overview(self.path, "2026-10-20")["rows"]], ["600001", "600003"])
         detail = minute.stock_view(self.path, "2026-10-21", "600002")
         self.assertEqual((detail["stock"]["name"], detail["stock"]["boards"], detail["status"]), ("摘帽测试", 2, "ok"))
@@ -272,12 +348,18 @@ class IntradayTests(unittest.TestCase):
         with closing(db.connect(self.path)) as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM events WHERE date='2026-10-21'").fetchone()[0], 5)
 
-    def test_st_is_also_excluded_before_the_mainboard_catalog_is_synced(self):
+    def test_archive_picker_includes_gem_and_filters_st_and_star_before_catalog_sync(self):
+        rows = [event(), *[{**event(), "code": code, "name": name} for code, name in [
+            ("600002", "ST测试"), ("300001", "创业样本"), ("301001", "创业样本二"),
+            ("300002", "*ST创业样本"), ("688001", "科创样本"),
+        ]]]
         with closing(db.connect(self.path)) as conn:
-            db.save_day(conn, "2026-10-21", [event(), {**event(), "code": "600002", "name": "ST测试"}], "synthetic")
-        self.assertEqual([r["code"] for r in minute.overview(self.path, "2026-10-21")["rows"]], ["600001"])
+            db.save_day(conn, "2026-10-21", rows, "synthetic")
+        overview = minute.overview(self.path, "2026-10-21")
+        self.assertFalse(overview["catalog_complete"])
+        self.assertCountEqual([row["code"] for row in overview["rows"]], ["600001", "300001", "301001"])
         with self.assertRaisesRegex(ValueError, "已剔除 ST"):
-            minute.stock_view(self.path, "2026-10-21", "600002")
+            minute.stock_view(self.path, "2026-10-21", "300002")
 
     def test_batch_collection_skips_st_by_selected_day_name(self):
         with closing(db.connect(self.path)) as conn:
@@ -305,22 +387,32 @@ class IntradayTests(unittest.TestCase):
             sources.normalize_auction(payload, "sh600001", points)
 
     def test_on_demand_collection_caches_non_limit_stocks_and_reference(self):
-        sources.save_catalog(self.path, [{"code": "600001", "name": "分时测试"}, {"code": "000001", "name": "非涨停股"}], 2)
+        requested_codes = ["000001", "300001", "301001"]
+        records = [{"code": code, "name": "非涨停股"} for code in requested_codes]
+        sources.save_catalog(self.path, records, len(records))
         bars = [f"{p['time'].replace(':', '')} 11 {i + 1} {(i + 1) * 1100}" for i, p in enumerate(complete_points())]
-        payload = {"code": 0, "data": {"sz000001": {"data": [{"date": "20261021", "data": bars}, {"date": "20261020", "data": ["1500 10 100 100000"]}]}}}
-        auction = [{"symbol": "sz000001", "ticktime": "09:25:00", "price": "11", "volume": "100"}]
-        with patch.object(sources, "fetch_json", side_effect=[(payload, "minute.json"), (auction, "auction.json")]) as fetch:
-            detail = sources.collect_requested(self.path, "2026-10-21", "000001")
-            self.assertEqual(fetch.call_count, 2)
-        self.assertEqual((detail["status"], detail["previous_close"], len(detail["points"])), ("ok", 10, 241))
-        self.assertEqual(detail["auction"]["status"], "match_only")
-        self.assertIn("未校正除权", detail["reference_basis"])
-        with patch.object(sources, "fetch_json", side_effect=AssertionError("cached reads must stay offline")):
-            self.assertEqual(sources.collect_requested(self.path, "2026-10-21", "000001")["status"], "ok")
+        for code in requested_codes:
+            with self.subTest(code=code):
+                symbol = f"sz{code}"
+                payload = {"code": 0, "data": {symbol: {"data": [
+                    {"date": "20261021", "data": bars}, {"date": "20261020", "data": ["1500 10 100 100000"]},
+                ]}}}
+                auction = [{"symbol": symbol, "ticktime": "09:25:00", "price": "11", "volume": "100"}]
+                with patch.object(sources, "fetch_json", side_effect=[(payload, "minute.json"), (auction, "auction.json")]) as fetch:
+                    detail = sources.collect_requested(self.path, "2026-10-21", code)
+                    self.assertEqual(fetch.call_count, 2)
+                    self.assertEqual(fetch.call_args_list[0].args[1]["code"], symbol)
+                self.assertEqual((detail["status"], detail["previous_close"], len(detail["points"])), ("ok", 10, 241))
+                self.assertEqual(detail["auction"]["status"], "match_only")
+                self.assertIn("未校正除权", detail["reference_basis"])
+                with patch.object(sources, "fetch_json", side_effect=AssertionError("cached reads must stay offline")):
+                    self.assertEqual(sources.collect_requested(self.path, "2026-10-21", code)["status"], "ok")
         with closing(db.connect(self.path)) as conn:
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM events WHERE code='000001'").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM events").fetchone()[0], 2)
         with closing(minute.connect(minute.store_path(self.path))) as conn:
-            self.assertEqual([r[0] for r in conn.execute("SELECT DISTINCT date FROM sessions")], ["2026-10-21"], "other dates in an upstream response are not written to the cache")
+            self.assertCountEqual([tuple(row) for row in conn.execute("SELECT date, code FROM sessions")],
+                                  [("2026-10-21", code) for code in requested_codes],
+                                  "other dates in an upstream response are not written to the cache")
 
     def test_failed_auction_does_not_destroy_complete_minutes(self):
         with closing(minute.connect(minute.store_path(self.path))) as conn:
@@ -331,6 +423,47 @@ class IntradayTests(unittest.TestCase):
         self.assertEqual(detail["auction"]["points"], [])
         self.assertEqual(detail["auction"]["status"], "unavailable")
 
+
+    def test_tencent_whole_lot_snapshot_keeps_exact_auction_and_clears_retry(self):
+        day, code = "2026-10-21", "600001"
+        points = complete_points()
+        points[0].update(price=10.25, volume=7000600, amount=71756150, average=10.25)
+        with closing(minute.connect(minute.store_path(self.path))) as conn, conn:
+            minute.save_session(conn, event(), points, "腾讯财经分时", "existing.json")
+            conn.execute("INSERT INTO auctions VALUES (?,?,?,?,?,?,?,?)",
+                         (day, code, "failed", "[]", "ValueError", "新浪财经", db.now_iso(), "old.json"))
+        self.assertTrue(intraday_timeline.timeline(self.path, day)["jobs"][0]["auction_only"])
+        match = [{"symbol": "sh600001", "ticktime": "09:25:00", "price": "10.250", "volume": "7000650"}]
+        with patch.object(sources, "fetch_json", return_value=(match, "match.json")) as fetch:
+            detail = sources.collect_requested(self.path, day, code)
+            self.assertEqual(detail["auction"]["status"], "match_only")
+            self.assertTrue(detail["auction"]["rounded_opening"])
+            auction = detail["auction"]["points"][0]
+            self.assertEqual((auction["volume"], auction["amount"]), (7000650, 71756662.5))
+            self.assertEqual(detail["points"], points)
+            self.assertFalse(detail["needs_collection"])
+            sources.collect_requested(self.path, day, code)
+            fetch.assert_called_once()
+        self.assertEqual(intraday_timeline.timeline(self.path, day)["jobs"], [])
+        comparison = intraday_comparison.view(self.path, day, code=code)
+        self.assertEqual(comparison["rows"][0]["points"][0], ["09:30", 10.25, 0])
+
+    def test_tencent_whole_lot_exception_rejects_conflicting_auction_evidence(self):
+        for source, amount, price, volume in [
+                ("东方财富分时", 71756150, 10.25, 7000650),
+                ("腾讯财经分时", 71756150, 10.26, 7000650),
+                ("腾讯财经分时", 71756150, 10.25, 7000700),
+                ("腾讯财经分时", 71756000, 10.25, 7000650)]:
+            with self.subTest(source=source, amount=amount, price=price, volume=volume):
+                points = complete_points()
+                points[0].update(price=10.25, volume=7000600, amount=amount, average=10.25)
+                with closing(minute.connect(minute.store_path(self.path))) as conn:
+                    minute.save_session(conn, event(), points, source, "existing.json")
+                match = [{"symbol": "sh600001", "ticktime": "09:25:00", "price": price, "volume": volume}]
+                with patch.object(sources, "fetch_json", return_value=(match, "match.json")):
+                    detail = sources.collect_requested(self.path, "2026-10-21", "600001")
+                self.assertEqual(detail["auction"]["points"], [])
+                self.assertTrue(detail["auction"]["retryable"])
 
     def test_old_auction_timeout_retries_but_a_verified_empty_response_does_not_loop(self):
         day, code = "2026-10-21", "600001"

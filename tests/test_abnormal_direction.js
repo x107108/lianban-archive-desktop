@@ -29,6 +29,7 @@ function makePage(candidates, quotesFor, {
   }
   let savedParams;
   const context = vm.createContext({
+    document: {hidden: false, addEventListener() {}},
     $: element, URLSearchParams, clearTimeout, clearInterval, ...clock?.globals,
     localStorage: {getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value)},
     state: {tab: "abnormal", meta: {query_dates: queryDates, live: {today: liveToday}}, requests: {}},

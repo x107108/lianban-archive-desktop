@@ -21,6 +21,8 @@ MARKET_URL = "https://flash-api.xuangubao.cn/api/market_indicator/line"
 LIVE_URL = "https://push2ex.eastmoney.com/getTopicDTPool"
 THS_URL = "https://data.10jqka.com.cn/dataapi/limit_up/lower_limit_pool"
 THS_SOURCE = "同花顺公开跌停池"
+TDX_SOURCE = "通达信涨跌停榜"
+TDX_URL = "http://hot.icfqs.com:7615/TQLEX?Entry=CWServ.cfg_fx_lbtt"
 _WRITE_LOCK = Lock()
 _xgb_retry_at = 0
 
@@ -111,6 +113,48 @@ def _history(day, checked_at):
     return _result("ok", _rows(raw, day, live=False), source=HISTORY_SOURCE, fetched_at=checked_at)
 
 
+def _older_history(day, checked_at):
+    """Use the public dated limit list and its separate market total for older sessions."""
+    compact = day.replace("-", "")
+
+    def query(mode):
+        reply = requests.post(TDX_URL, json={"Params": [mode, compact, compact]}, timeout=3)
+        reply.raise_for_status()
+        payload = reply.json()
+        try:
+            table = payload["ResultSets"][0]
+            columns, rows = table["ColName"], table["Content"]
+            if (payload["ErrorCode"] != 0 or not isinstance(rows, list)
+                    or len(rows) != table["Count"] or not isinstance(columns, list)):
+                raise provider.ProviderError("通达信涨跌停榜响应无效")
+            return [dict(zip(columns, row, strict=True)) for row in rows]
+        except (IndexError, KeyError, TypeError, ValueError) as exc:
+            raise provider.ProviderError("通达信涨跌停榜数据不完整") from exc
+
+    overview = query("2")
+    if len(overview) != 1 or (overview[0].get("N001") or overview[0].get("t001")) != day:
+        raise provider.ProviderError("通达信跌停统计日期不一致")
+    total = overview[0].get("N006")
+    rows = {}
+    for item in query("1"):
+        if item.get("rqex") != compact or item.get("ztlb") not in (0, 1, 3):
+            raise provider.ProviderError("通达信名单日期或类型无效")
+        if item["ztlb"] != 0:
+            continue
+        code, name = item.get("ZQDM"), item.get("ZQJC")
+        if (not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code) or code in rows
+                or not isinstance(name, str) or not name.strip()):
+            raise provider.ProviderError("通达信跌停股票代码或名称无效")
+        rows[code] = {"date": day, "code": code, "name": name, "market": market_for(code),
+                      "industry": item.get("sshy"), "boards": None, "close": None, "pct_change": None,
+                      "first_time": None, "last_time": None}
+    if type(total) is not int or total < len(rows):
+        raise provider.ProviderError("通达信跌停家数无效")
+    return {**_result("partial", list(rows.values()), source=TDX_SOURCE, fetched_at=checked_at,
+                      note="备用来源：通达信。明细仅含非 ST，跌停板数、价格和封板时间待核实。"),
+            "source_excludes_st": True, "market_count": total, "records_available": bool(rows) or total == 0}
+
+
 def _backup(day, checked_at, *, live=False):
     compact = day.replace("-", "")
     rows = {}
@@ -121,6 +165,8 @@ def _backup(day, checked_at, *, live=False):
                         "https://data.10jqka.com.cn/limit_up/")
         if not isinstance(payload, dict):
             raise provider.ProviderError("同花顺跌停池响应无效")
+        if not live and page == 1 and payload.get("status_code") == -1 and payload.get("status_msg") == "date参数不合法":
+            return _older_history(day, checked_at)
         data = payload.get("data")
         if payload.get("status_code") != 0 or not isinstance(data, dict) or str(data.get("date")) != compact:
             raise provider.ProviderError("同花顺跌停池未返回所选交易日")
@@ -142,6 +188,8 @@ def _backup(day, checked_at, *, live=False):
         if not total and (type(up_count) is not int or up_count <= 0):
             raise provider.ProviderError("同花顺无法核实该日为零家跌停")
         for item in info:
+            if not live and isinstance(item, dict) and item.get("change_tag") is None:
+                return _older_history(day, checked_at)
             if not isinstance(item, dict) or item.get("change_tag") != "LIMIT_DOWN":
                 raise provider.ProviderError("同花顺跌停标记无效")
             code, name = item.get("code"), item.get("name")

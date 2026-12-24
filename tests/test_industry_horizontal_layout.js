@@ -47,14 +47,15 @@ assert.equal(codes(verticalTiers.get(2)).filter(code => code === "000002").lengt
 assert.match(vertical, /class="industry-board industry-board-vertical"/);
 assert.match(vertical, /class="matrix-stock-details" data-stock-highlight-slot>/);
 assert.doesNotMatch(vertical, /industry-board-horizontal|matrix-tier-stocks|matrix-stock-scroll|matrix-tier-holder-ratio/);
-assert.match(verticalTiers.get(2), /data-edit-stock-note="000002"[^>]*><span class="stock-note-preview">点击添加备注<\/span>/);
+assert.doesNotMatch(verticalTiers.get(2), /点击添加备注|data-edit-stock-note|data-note-preview-code/);
+assert.match(verticalTiers.get(2), /stock-card-footer[\s\S]*stock-card-edit" data-edit-stock-tags="000002"/);
 const verticalLeaders = new Map(Array.from(verticalCells(verticalTiers.get(4)), ([, label, html]) => [label, html]));
 for (const sector of [ai, quantum]) {
   const leader = verticalLeaders.get(sector);
   assert.deepEqual(sectorTags(leader), [sector], "the same card highlights the industry it is currently displayed in");
   assert.deepEqual(addressTags(leader), ["四川 / 北京"], "all addresses appear in one card label");
   assert.match(leader, /data-edit-stock-tags="000003"/);
-  assert.match(leader, /data-edit-stock-note="000003"[\s\S]*高位备注/);
+  assert.match(leader, /data-note-preview-code="000003"[\s\S]*高位备注/);
 }
 const merged = context.renderIndustryColumns([rows[0], rows[2]]);
 const mergedCells = Array.from(verticalCells(sections(merged).get(1)));

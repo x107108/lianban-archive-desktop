@@ -47,6 +47,12 @@ def validate(data):
             if not isinstance(row['tags'], dict):
                 raise ValueError('文件中的标签格式无效。')
             item['tags'] = {'values': labels(row['tags'].get('values')), 'source': labels(row['tags'].get('source', []))}
+        if 'provinces' in row:
+            regions = row['provinces']
+            if (not isinstance(regions, list) or not regions or any(name not in db.PROVINCES for name in regions)
+                    or len(set(regions)) != len(regions)):
+                raise ValueError('文件中的自定义省份无效或重复。')
+            item['provinces'] = regions
         if 'blacklisted' in row:
             if type(row['blacklisted']) is not bool:
                 raise ValueError('文件中的黑名单格式无效。')
@@ -105,6 +111,7 @@ def validate(data):
 
 def summary(data):
     return {'stocks': len(data['stocks']), 'tag_stocks': sum('tags' in r for r in data['stocks']),
+            'region_stocks': sum('provinces' in r for r in data['stocks']),
             'notes': sum(len(r.get('notes', [])) for r in data['stocks']),
             'blacklist': sum(r.get('blacklisted', False) for r in data['stocks']), 'hierarchy': len(data['hierarchy']),
             'preference_groups': len(data['personal_preferences'])}
@@ -134,7 +141,7 @@ def import_data(path, data):
             preferences_backup = backup.with_stem(backup.stem + '-preferences')
             with closing(sqlite3.connect(preferences_backup)) as target:
                 conn.backup(target, name='personal')
-        counts = {'added_tags': 0, 'added_notes': 0, 'added_blacklist': 0, 'hierarchy_conflicts': 0}
+        counts = {'added_tags': 0, 'added_notes': 0, 'added_blacklist': 0, 'added_regions': 0, 'hierarchy_conflicts': 0}
         result = {**summary(data), 'backup': str(backup), 'already_imported': False, 'added_preferences': 0}
         now = db.now_iso()
         with conn:
@@ -161,6 +168,11 @@ def import_data(path, data):
                     conn.execute('INSERT INTO stock_tag_overrides VALUES (?,?,?,?) ON CONFLICT(code) DO UPDATE SET tags_json=excluded.tags_json,revision=excluded.revision,updated_at=excluded.updated_at',
                                  (code, json.dumps(combined, ensure_ascii=False), current['revision'] + 1, now))
                     conn.execute('INSERT INTO stock_tag_exclusions VALUES (?,?) ON CONFLICT(code) DO UPDATE SET tags_json=excluded.tags_json', (code, json.dumps(hidden, ensure_ascii=False)))
+                if 'provinces' in row:
+                    regions = row['provinces']
+                    counts['added_regions'] += conn.execute(
+                        'INSERT OR IGNORE INTO stock_region_overrides(code,province,extra_provinces_json) VALUES (?,?,?)',
+                        (code, regions[0], json.dumps(regions[1:], ensure_ascii=False))).rowcount
                 changed = False
                 for note in row.get('notes', []):
                     exists = conn.execute("SELECT 1 FROM stock_note_entries e LEFT JOIN stock_note_options o ON o.entry_id=e.id WHERE e.code=? AND e.content=? AND e.occurred_at=? AND COALESCE(o.note_date,substr(e.occurred_at,1,10))=? AND COALESCE(o.deleted_at,'')=?",

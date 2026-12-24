@@ -37,7 +37,7 @@ import seven_boards
 import seven_revisions
 import seal_monitor
 import tag_management
-from query_cache import QueryCache
+from query_cache import QueryCache, file_signature, install_revisions, install_summary_revisions, source_revision
 
 WEB = Path(__file__).resolve().parent / "web"
 FONT_ASSETS = {"/fonts/NotoSansSC-VF.woff2", "/fonts/OFL.txt", "/fonts/SOURCE.md"}
@@ -56,7 +56,8 @@ def valid_day(value):
 def query_etag(db_path, request_path):
     """Validate browser-cached queries against the local archive, including WAL writes."""
     route = urlparse(request_path).path
-    minute_routes = ("/api/intraday", "/api/intraday/stock", "/api/intraday/timeline", "/api/intraday/comparison")
+    minute_routes = ("/api/intraday", "/api/intraday/stock", "/api/intraday/timeline", "/api/intraday/comparison",
+                     "/api/date/limit-broken", "/api/date/limit-down")
     archive_routes = ("/api/stock", "/api/comparison", "/api/date", "/api/blacklist", "/api/tags",
                       "/api/tag-stocks", "/api/stock-tags", "/api/stock-note", "/api/stock-shareholders",
                       "/api/shareholder-alerts", "/api/seven-boards", "/api/announcement", "/api/site-links",
@@ -69,32 +70,40 @@ def query_etag(db_path, request_path):
             token = repr((str(Path(db_path).resolve()), app_version.VERSION, request_path, revision)).encode()
             return 'W/"' + hashlib.sha256(token).hexdigest() + '"'
     today = db.now_iso()[:10]
-    if route in minute_routes:
-        day = parse_qs(urlparse(request_path).query).get("date", [""])[0]
-        if not day or day >= today:
-            return None  # Today's minute refresh decisions depend on the clock, not just stored rows.
-    return data_etag(db_path, request_path, today,
+    args = parse_qs(urlparse(request_path).query)
+    day = args.get("date", [""])[0]
+    if route in minute_routes and (not day or day >= today or "refresh" in args):
+        return None
+    if route == "/api/date/limit-down":
+        valid_day(day)
+    if route in ("/api/date", "/api/date/sector", "/api/stock-shareholders", "/api/shareholder-alerts"):
+        day = day or today
+    return data_etag(db_path, request_path, today, day=day,
                      minute=route in minute_routes + ("/api/date", "/api/seven-boards"),
-                     seal=route == "/api/date")
+                     seal=route == "/api/date", down=route == "/api/date/limit-down")
 
 
-def data_etag(db_path, key, today, *, minute=False, seal=False):
+def data_etag(db_path, key, today, *, day="", minute=False, seal=False, down=False, tracked=True):
     archive = Path(db_path).resolve()
     paths = [archive]
     if minute:
         paths.append(intraday.store_path(archive))  # Minute charts, catalogue, seal times and 777 evidence.
-    if seal:
-        paths.append(seal_monitor.result_path(archive))
     signature = []
     for path in paths:
-        for file in (path, Path(str(path) + "-wal")):
-            try:
-                stat = file.stat()
-                signature.append((stat.st_ino, stat.st_size, stat.st_mtime_ns) if file == path or stat.st_size else None)
-            except FileNotFoundError:
-                signature.append(None)
+        revision = source_revision(path, day) if tracked else None
+        if revision:
+            signature.append(revision)
+        else:
+            wal = file_signature(Path(str(path) + "-wal"))
+            signature.extend((file_signature(path), wal if wal and wal[1] else None))
     if signature[0] is None:
         return None
+    if seal:
+        path = seal_monitor.result_path(archive)
+        wal = file_signature(Path(str(path) + "-wal"))
+        signature.extend((file_signature(path), wal if wal and wal[1] else None))
+    if down:
+        signature.append(file_signature(archive.parent / "raw" / "limit_down" / f"{day}.json"))
     token = repr((str(archive), app_version.VERSION, today, key, signature)).encode("utf-8")
     return 'W/"' + hashlib.sha256(token).hexdigest() + '"'
 
@@ -177,12 +186,21 @@ def industry_ebk_response(stream, content_type, content_length, *, local_server=
     return 200, "application/zip", [("Content-Disposition", f"attachment; filename*=UTF-8''{filename}")], raw
 
 
-def cached_archive_result(server, key, compute, *, sector_only=False):
+def cached_archive_result(server, key, compute, *, sector_only=False, day="", summary_conn=None):
     cache = getattr(server, "query_cache", None)
     if cache is None:
         return compute()
     today = db.now_iso()[:10]
-    revision = data_etag(server.db_path, key, today)
+    has_summary = summary_conn is not None and summary_conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='summary_revisions'").fetchone()
+
+    def current_revision():
+        if has_summary:
+            token = summary_conn.execute("SELECT hex(token) FROM summary_revisions WHERE name=?", (key,)).fetchone()[0]
+            return f"{app_version.VERSION}/{today}/{token}"
+        return data_etag(server.db_path, key, today, day=day, tracked=key != "archive-meta")
+
+    revision = current_revision()
     if not revision:
         return compute()
 
@@ -192,11 +210,17 @@ def cached_archive_result(server, key, compute, *, sector_only=False):
         result = compute()
         if sector_only and result["data_status"] not in ("ok", "provisional"):
             return result
-        if data_etag(server.db_path, key, today) == revision:
+        if current_revision() == revision:
             cache.put(key, revision, encode_json(result))
         return result
 
-    return cache.share_inflight(key, revision, load) if sector_only else load()
+    if sector_only or summary_conn is not None:
+        return cache.share_inflight(key, revision, load)
+    return load()
+
+
+def request_connection(server):
+    return getattr(server, "connect_archive", db.connect)(server.db_path)
 
 
 def read_api(server, path):
@@ -212,7 +236,7 @@ def read_api(server, path):
         if parsed.path == "/api/abnormal/suspensions":
             if not day:
                 raise ValueError("请选择交易日")
-            with closing(db.connect(server.db_path)) as conn:
+            with closing(request_connection(server)) as conn:
                 if not (conn.execute("SELECT 1 FROM days WHERE date=? AND status='ok'", (day,)).fetchone()
                         or day in db.get_settings(conn).get("calendar_dates", ()) or day in live_pool.metadata(conn)["dates"]):
                     raise ValueError("请选择档案中已知的交易日")
@@ -237,7 +261,7 @@ def read_api(server, path):
             raise ValueError("请输入 1 至 100 个六位股票代码")
         result = market_values.date_market_caps(day, codes, cache=getattr(server, "query_cache", None))
         if arg("free_float") == "1" and result["quotes"]:
-            with closing(db.connect(server.db_path)) as conn:
+            with closing(request_connection(server)) as conn:
                 previous = conn.execute("SELECT MAX(date) FROM days WHERE date<? AND status='ok'", (day,)).fetchone()[0]
             shares = market_values.cached_free_float_shares(server.db_path, day, previous)["stocks"]
             # The individual quotes can come from the shared daily price cache.
@@ -247,7 +271,7 @@ def read_api(server, path):
     if parsed.path == "/api/stock-subsidiaries":
         return subsidiaries.stock_view(server.db_path, arg("code"), refresh=editable)
     if parsed.path == "/api/intraday":
-        return intraday.overview(server.db_path, arg("date") or None, include_live=editable)
+        return intraday.overview(server.db_path, arg("date") or None, include_live=editable, picker=arg("picker") == "1")
     if parsed.path == "/api/intraday/sectors":
         import intraday_sectors
         day, code, codes = valid_day(arg("date")), arg("code"), arg("codes")
@@ -286,7 +310,7 @@ def read_api(server, path):
             server.concept_refresher.maybe_refresh()
         if hasattr(server, "convertible_bond_refresher"):
             server.convertible_bond_refresher.maybe_refresh()
-    with closing(db.connect(server.db_path)) as conn:
+    with closing(request_connection(server)) as conn:
         if parsed.path == "/api/stock-market-values":
             return market_values.stock_view(conn, arg("code"), valid_day(arg("date")), refresh=editable,
                                             archive_path=server.db_path, cache=getattr(server, "query_cache", None))
@@ -301,7 +325,7 @@ def read_api(server, path):
         if parsed.path == "/api/blacklist":
             return db.get_blacklist(conn)
         if parsed.path in ("/api/tags", "/api/meta"):
-            catalog = cached_archive_result(server, "tag-catalog", lambda: tag_management.catalog(conn))
+            catalog = cached_archive_result(server, "tag-catalog", lambda: tag_management.catalog(conn), summary_conn=conn)
             if parsed.path == "/api/tags":
                 return catalog
         if parsed.path == "/api/tag-stocks":
@@ -327,7 +351,11 @@ def read_api(server, path):
             market_values.attach_detail_values(conn, server.db_path, day, result["rows"])
             return result
         if parsed.path == "/api/meta":
-            metadata = cached_archive_result(server, "archive-meta", lambda: db.meta(conn))
+            summary = cached_archive_result(server, "archive-meta", lambda: db.meta(conn, include_settings=False),
+                                            summary_conn=conn)
+            metadata = db.get_settings(conn)
+            metadata.pop("site_links", None)
+            metadata.update(summary)
             metadata["capabilities"] = {"edit_tags": editable, "edit_blacklist": editable, "edit_notes": editable,
                                         "manage_tags": editable, "limit_down": editable, "limit_broken": editable, "abnormal": editable}
             if isinstance(server, LocalServer):
@@ -433,7 +461,7 @@ def read_api(server, path):
             pool = cached_archive_result(server, key, lambda: db.date_pool(
                 conn, day, market, query, exclude_st == "1", exclude_gem == "1", exclude_star=exclude_star == "1", exclude_bse=exclude_bse == "1",
                 snapshot=live_pool.snapshot(conn, day) if editable else None, include_sector=include_sector),
-                sector_only=sector_only)
+                sector_only=sector_only, day=day)
             if sector_only:
                 return {field: pool[field] for field in ("date", "data_status", "provisional", "sector_similarity")}
             result = db.filter_date_boards(pool, minimum, boards)
@@ -627,7 +655,7 @@ class Handler(SimpleHTTPRequestHandler):
                 else:
                     result = intraday_timeline.collect_seal_times(self.server.db_path, day, **options)
                 return self.reply(result)
-            with closing(db.connect(self.server.db_path)) as conn:
+            with closing(request_connection(self.server)) as conn:
                 if path == "/api/blacklist":
                     result = db.save_blacklist(conn, data.get("code"), data.get("action"))
                 elif path == "/api/tier-note":
@@ -662,8 +690,7 @@ class Handler(SimpleHTTPRequestHandler):
                 elif path == "/api/tag-delete":
                     result = tag_management.delete_tag(conn, data.get("tag"), data.get("revision"), data.get("confirm", False))
                 else:
-                    result = tag_management.save_stock_tag_paths(conn, data.get("code"), data.get("tags"),
-                                                data.get("revision"), data.get("use_source", False), data.get("tag_alias_revision"))
+                    result = tag_management.save_stock_tag_edit(conn, data)
             return self.reply(result)
         except (db.TagConflictError, db.NoteConflictError) as exc:
             return self.reply({"error": str(exc)}, 409)
@@ -762,10 +789,13 @@ def initialize_archive(path):
         settings = db.get_settings(conn)
         db.set_settings(conn, range_start=settings["range_start"], range_end=settings["range_end"])
         seven_revisions.install(conn)
+        install_revisions(conn)
+        install_summary_revisions(conn)
     minute = intraday.store_path(path)
     if minute.is_file():
-        with closing(intraday.connect(minute)):
-            pass
+        with closing(intraday.connect(minute)) as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS closing_speed_days (date TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+            install_revisions(conn, minute=True)
     try:
         return QueryCache(path)
     except sqlite3.Error:
@@ -781,6 +811,7 @@ class LocalServer(ThreadingHTTPServer):
         from local_storage import saved_ebk_directory
 
         self.db_path = path.resolve()
+        self.connect_archive = db.connect_initialized
         self.storage_config = config
         self.ebk_config = (config or self.db_path).with_name(".lianban-ebk.json")
         self.ebk_directory = saved_ebk_directory(self.ebk_config)

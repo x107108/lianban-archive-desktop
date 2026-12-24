@@ -1,6 +1,7 @@
 """Province-only collection, legacy cleanup and cache atomicity."""
 from contextlib import closing, nullcontext
 import json
+import sqlite3
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -35,6 +36,22 @@ class RegistrationTests(unittest.TestCase):
         for value, expected in cases:
             with self.subTest(value=value):
                 self.assertEqual(registration.normalize_province(value), expected)
+
+    def test_existing_single_province_override_loads_as_one_address(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "archive.sqlite3"
+            with closing(sqlite3.connect(path)) as conn, conn:
+                conn.execute("CREATE TABLE stock_region_overrides (code TEXT PRIMARY KEY, province TEXT NOT NULL)")
+                conn.execute("INSERT INTO stock_region_overrides VALUES ('002343', '江西省')")
+            with closing(db.connect(path)) as conn:
+                db.save_day(conn, "2025-10-14", [{"code": "002343", "name": "测试股份", "boards": 1}], "synthetic")
+                db.save_registrations(conn, [{"code": "002343", "province": "安徽省"}], "synthetic", db.now_iso(), [], 1)
+            with closing(db.connect(path)) as conn:
+                editor = db.get_stock_tags(conn, "002343")
+                self.assertEqual(editor["source_province"], "安徽省")
+                self.assertEqual(editor["province_override"], "江西省")
+                self.assertEqual(editor["province_overrides"], ["江西省"])
+                self.assertEqual(editor["registered_provinces"], ["江西省"])
 
     def test_missing_province_does_not_fall_back_to_detailed_address(self):
         for region in ("", None, "江西省南昌市测试地址"):

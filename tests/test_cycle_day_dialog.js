@@ -10,6 +10,7 @@ const elements = new Map(), requests = [];
 const element = id => {
   if (!elements.has(id)) elements.set(id, {
     value: "", innerHTML: "", textContent: "", open: false, hidden: false, scrollTop: 300, attributes: {}, listeners: {},
+    querySelectorAll() { return this.buttons || []; },
     reportValidity() { return true; },
     setAttribute(name, value) { this.attributes[name] = value; },
     addEventListener(name, fn) { this.listeners[name] = fn; },
@@ -38,6 +39,15 @@ load("function emptyHTML", "async function request");
 load("function stockTags", "function renderTagEditor");
 load("function renderStockCycles", "function containRelationWheel");
 load("function handleRelationClick", "async function restoreFromURL");
+load("function renderCompactStock(", "function renderCompactBoard(");
+const poolSwitch = element("cycle-day-pool-switch"), modeSwitch = element("cycle-day-mode-switch");
+function switchButtons(host, field, names) {
+  host.buttons = names.map(name => ({dataset: {[field]: name}, setAttribute(key, value) { this[key] = value; }}));
+  return name => host.listeners.click({target: {closest: () => host.buttons.find(b => b.dataset[field] === name)}, currentTarget: host});
+}
+const changePool = switchButtons(poolSwitch, "cycleDayPool", ["up", "broken", "down"]);
+const changeMode = switchButtons(modeSwitch, "cycleDayMode", ["detailed", "compact"]);
+context.state.meta.capabilities = {limit_down: true, limit_broken: true};
 const target = {code: "002642", name: "荣联科技"};
 const cycles = [{start: "2026-07-28", end: "2026-07-29", boards: 2, start_known: true},
   {start: "2026-07-27", end: "2026-07-27", boards: 3, start_known: false}];
@@ -55,8 +65,13 @@ context.state.latestLimitUps = new Map([["000001", 2], ["000003", 1]]);
 const result = element("cycle-day-results"), date = element("cycle-day-date");
 const stockCards = rows.map(row => {
   const card = {dataset: {cardCode: row.code}, marker: "", classes: new Set(row.blacklisted ? ["blacklisted-stock"] : [])};
-  card.classList = {toggle(name, active) { active ? card.classes.add(name) : card.classes.delete(name); }};
-  card.querySelector = () => card.marker ? {outerHTML: card.marker, remove() { card.marker = ""; }} : null;
+  card.classList = {contains: name => card.classes.has(name), toggle(name, active) { active ? card.classes.add(name) : card.classes.delete(name); }};
+  const slot = {
+    querySelector: () => card.badge ? {remove() { card.badge = ""; }} : null,
+    insertAdjacentHTML(position, markup) { card.badge = markup; },
+  };
+  card.querySelector = selector => selector.includes(".date-leader-identity") ? slot
+    : selector === ".latest-limit-badge" && card.marker ? {outerHTML: card.marker, remove() { card.marker = ""; }} : null;
   card.firstElementChild = {insertAdjacentHTML(position, markup) { assert.equal(position, "afterend"); card.marker = markup; }};
   return card;
 });
@@ -85,6 +100,13 @@ result.querySelector = () => null;
   const [firstBoard, ordinary, blacklisted] = stockCards;
   assert.match(result.innerHTML, /title="最新交易日 2026.11.23 涨停 · 2 板">11.23 涨停<\/span>/);
   const updateHighlights = () => context.updateStockCardHighlights(result, date.value);
+  changeMode("compact");
+  assert.equal(requests.length, 1, "简略布局复用当前梯队，不重复查询");
+  assert.match(result.innerHTML, /round-cohort-grid date-compact-board/);
+  assert.match(result.innerHTML, /data-stock-detail-link href="\?date=2026-07-28&amp;code=000001"/);
+  assert.doesNotMatch(result.innerHTML, /data-stock-code|data-edit-stock-tags|stock-note-button/);
+  changeMode("detailed");
+  assert.match(result.innerHTML, /cycle-day-stocks/);
   updateHighlights();
   assert.ok(blacklisted.classes.has("latest-limit-up") && blacklisted.classes.has("blacklisted-stock") && firstBoard.classes.has("latest-limit-up"));
   assert.match(blacklisted.marker, /title="最新交易日 2026.11.23 涨停 · 2 板">11.23 涨停<\/span>/);
@@ -113,7 +135,8 @@ result.querySelector = () => null;
   assert.match(firstBoard.marker, /title="最新交易日 2026.11.24 涨停 · 2 板">11.24 涨停<\/span>/);
   assert.match(result.innerHTML, /data-stock-detail-link href="\?date=2026-07-28&amp;code=000001" target="_blank" rel="noopener noreferrer"/);
   assert.ok(!result.innerHTML.includes("data-stock-code=") && !result.innerHTML.includes("data-edit-stock-"), "modal links bypass in-page navigation and cards are read-only");
-  assert.doesNotMatch(result.innerHTML, />黑名单</);
+  assert.match(result.innerHTML, />黑名单</);
+  assert.equal(blacklisted.badge, "", "the dynamic blacklist badge follows the latest limit-up highlight");
   for (const text of ["测试&lt;&amp;股", "新能源 / 光伏", "blacklisted-stock", "stock-bond-badge", "江苏", ">YB</span>", rows[2].note]) {
     assert.ok(result.innerHTML.includes(text), `complete card metadata: ${text.slice(0, 25)}`);
   }
@@ -208,5 +231,31 @@ result.querySelector = () => null;
   assert.equal(reopenRequest.url, defaultRequest.url, "reopening a similarity dialog restores both defaults");
   reopenRequest.resolve({rows: [], data_status: "ok"}); await reopened;
   assert.ok(result.innerHTML.includes("当前筛选下暂无涨停股票"));
+  changePool("broken");
+  const brokenRequest = requests.at(-1);
+  assert.match(brokenRequest.url, /^\/api\/date\/limit-broken\?.*&refresh=1$/);
+  brokenRequest.resolve({rows: [row("000010", 3, "09:31", {broken_time:"14:50",stock_type:"broken"}),
+    row("000011", 1, "10:30", {broken_time:"11:00",stock_type:"broken"})], stats:{total:2}});
+  await new Promise(setImmediate);
+  assert.ok(result.innerHTML.indexOf('data-card-code="000011"') < result.innerHTML.indexOf('data-card-code="000010"'));
+  assert.equal((result.innerHTML.match(/aria-label="炸板股票"/g)||[]).length,1);
+  changeMode("compact");
+  assert.equal(context.state.cycleDayPool,"broken");
+  changePool("down");
+  assert.match(requests.at(-1).url, /^\/api\/date\/limit-down\?/);
+  requests.at(-1).resolve({rows: [row("000012", null),row("000011", 2)], stats:{total:2}});
+  await new Promise(setImmediate);
+  assert.match(result.innerHTML,/2板股票[\s\S]*板数待核实股票/);
+  assert.match(result.innerHTML,/round-cohort-grid date-compact-board/);
+  st.checked = false;
+  st.listeners.change();
+  assert.match(requests.at(-1).url, /limit-down\?.*exclude_st=0/);
+  element("cycle-day-next").listeners.click();
+  assert.match(requests.at(-1).url, /limit-down\?date=2026-07-29/);
+  element("close-cycle-day").listeners.click();
+  const reset = context.openCycleDayDialog("2026-07-28");
+  assert.equal(requests.at(-1).url, defaultRequest.url);
+  requests.at(-1).resolve({rows:[], data_status:"ok"});
+  await reset;
   console.log("Historical cycle day modal: screened ladder, navigation, independent filters, and stale response handling passed.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -51,6 +51,23 @@ class PersonalDataTests(unittest.TestCase):
         changed['stocks'][0]['tags']['values'].append('新标签')
         self.assertEqual(personal_data.import_data(self.path, personal_data.validate(changed))['added_notes'], 0)
 
+    def test_multi_province_transfer_keeps_existing_manual_choices(self):
+        data = fixture()
+        data['stocks'][0]['provinces'] = ['广西壮族自治区', '浙江省']
+        data['stocks'].append({'code': '000002', 'name': '第二只', 'provinces': ['重庆市']})
+        with closing(db.connect(self.path)) as conn, conn:
+            db.save_stock_region_overrides(conn, '000001', ['上海市'], None)
+        result = personal_data.import_data(self.path, personal_data.validate(data))
+        self.assertEqual((result['region_stocks'], result['added_regions']), (2, 1))
+        with closing(db.connect(self.path)) as conn:
+            self.assertEqual(db.get_stock_tags(conn, '000001')['registered_provinces'], ['上海市'])
+            self.assertEqual(db.get_stock_tags(conn, '000002')['registered_provinces'], ['重庆市'])
+        self.assertTrue(personal_data.import_data(self.path, personal_data.validate(data))['already_imported'])
+        for invalid in ([], ['北京市', '北京市'], ['北京市海淀区'], '天津市', [123]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                data['stocks'][0]['provinces'] = invalid
+                personal_data.validate(data)
+
     def test_extended_file_uses_the_selected_folder_and_preserves_existing_values(self):
         data = fixture()
         stock = {'code': '000001', 'name': '样本'}

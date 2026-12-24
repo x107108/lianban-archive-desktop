@@ -40,7 +40,7 @@ const labels = [...columns.matchAll(/data-group-label="([^"]+)"/g)].map(match =>
 assert.deepEqual(labels,["小标签","小标签"],"one shared tag carries the first-board stock without redundant private columns");
 context.state.tagDraft = [...stock.tags];
 context.renderTagEditor();
-assert.deepEqual([...$("tag-editor-list").innerHTML.matchAll(/data-tag-index="([0-9]+)"/g)].map(match => match[1]),["2","1","0"],"sorted editor fields retain their original edit/delete indices");
+assert.deepEqual([...$("tag-editor-list").innerHTML.matchAll(/data-remove-tag="([0-9]+)"/g)].map(match => match[1]),["2","1","0"],"sorted tags retain their original removal indices");
 assert.deepEqual(Array.from(context.state.tagDraft),stock.tags,"rendering does not reorder the draft payload");
 assert.equal(JSON.stringify(stock),before,"global presentation order does not rewrite custom or source records");
 context.applyTagOrder({tags:[{name:"自定义",count:100},{name:"小标签",count:20},{name:"大标签",count:10}],revision:"new"});

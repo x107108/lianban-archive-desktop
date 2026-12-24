@@ -13,12 +13,12 @@ const element = id => {
   return elements.get(id);
 };
 const context = vm.createContext({
-  state: { tab: "stock", requests: {}, tagEditorData: { code: "000001", revision: 3, tags: [] },
+  state: { tab: "stock", selectedStock: {code:"000001", name:"测试股"}, requests: {}, tagEditorData: { code: "000001", revision: 3, tags: [] },
     tagDraft: ["染料", "纺织", "化工"] },
-  $: element, clearTimeout, renderTagEditor() {}, window: {scrollX:0,scrollY:0,scrollTo(){}},
+  $: element, dateLeaderRows: () => [], clearTimeout, renderTagEditor() {}, window: {scrollX:0,scrollY:0,scrollTo(){}},
   request: async (url, key, options) => {
     if (url === "/api/tags") return {tags:[{name:"化工",count:5},{name:"染料",count:3},{name:"纺织",count:1}],revision:"new-order"};
-    calls.push(JSON.parse(options.body)); return { tags: ["染料", "纺织", "化工"] };
+    calls.push(JSON.parse(options.body)); return { code:"000001", tags: ["染料", "纺织", "化工"] };
   },
   loadStock: async () => calls.push("stock"), loadDate: async () => calls.push("date")
 });
@@ -29,7 +29,7 @@ load("function renderStockProfile", "function renderStock(data)");
 load("function updateTagEditorControls", "function syncTagBlacklistMembership");
 load("function hideTagSuggestions", "function updateTagEditorControls");
 load("function canEditBlacklist", "function blacklistError");
-load("async function saveTagEditor", "function renderTable");
+load("function refreshSavedStockCards", "function renderTable");
 context.renderStockProfile({code:"000001", name:"测试股", initials:"CSG", registered_province:"广西壮族自治区",
   registered_address:"测试地址", tags:["染料", "纺织", "自定义<&标签"],blacklisted:true,note:"详情备注<&内容"});
 assert.ok(element("stock-profile-note").innerHTML.includes("详情备注&lt;&amp;内容"));
@@ -63,7 +63,8 @@ assert.equal(element("edit-stock-profile-tags").hidden, false, "local editing is
   await context.saveTagEditor();
   assert.equal(calls[1], "close", "the acknowledged write closes the editor first");
   await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(calls.at(-1), "stock", "the background refresh stays on the selected stock");
+  assert.equal(calls.at(-1), "close", "stock edits only refresh the visible profile");
+  assert.match(element("stock-industry-tags").innerHTML, /化工/);
   assert.ok(!calls.includes("date"));
   assert.deepEqual(calls[0].tags, ["染料", "纺织", "化工"]);
   assert.deepEqual(Array.from(context.state.meta.tag_order),["化工","染料","纺织"],"single-stock edits refresh the shared tag order");
@@ -71,7 +72,7 @@ assert.equal(element("edit-stock-profile-tags").hidden, false, "local editing is
   context.state.tagEditorData = {code:"000001",revision:4,tags:["化工"]};
   await context.saveTagEditor();
   await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(calls.at(-1), "date", "the daily editor retains its original return behavior");
+  assert.equal(calls.at(-1), "close", "stock edits do not force another date load");
   assert.equal(context.state.tagEditorData, null);
   console.log("Stock province, complete editable tags, loading state, and save destination: passed.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

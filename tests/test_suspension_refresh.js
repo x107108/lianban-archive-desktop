@@ -5,6 +5,7 @@ const source = fs.readFileSync(require("node:path").join(__dirname, "../web/app.
 const calls = [];
 let meta = {query_dates:["2026-11-20"], suspension_revision:1,live:{today:"2026-11-22"}};
 const context = vm.createContext({
+    document: {hidden: false, addEventListener() {}},
   state:{tab:"stock", meta:{...meta}},
   $:()=>({value:"2026-11-20"}), request:async()=>meta,
   renderMeta(){}, updateDateNavigation(){}, loadSiteLinks(){},

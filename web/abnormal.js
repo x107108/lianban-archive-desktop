@@ -17,7 +17,7 @@ const abnormalPage = (() => {
     "526", "530", "551", "560", "561", "562", "563", "565", "566", "567", "581", "587", "588", "589",
   ]);
   const model = {date: "", pane: "metrics", query: "", showDistant: false, quotes: new Map()};
-  let refreshTimer, suspensionPoll, loadGeneration = 0, quoteGeneration = 0;
+  let refreshTimer, suspensionPoll, refreshDue = false, loadGeneration = 0, quoteGeneration = 0;
 
   const dates = () => state.meta?.query_dates || [];
   const paneId = pane => "abnormal-" + pane;
@@ -254,6 +254,10 @@ const abnormalPage = (() => {
     let retained = 0;
     const current = () => generation === quoteGeneration && state.tab === "abnormal";
     while (pending.length && model.pane === "metrics") {
+      if (document.hidden) {
+        refreshDue = true;
+        return;
+      }
       const wanted = pending.splice(0, quoteBatchSize);
       let rows;
       try {
@@ -277,6 +281,7 @@ const abnormalPage = (() => {
   }
 
   function cancelLoads() {
+    refreshDue = false;
     loadGeneration++;
     quoteGeneration++;
     clearTimeout(suspensionPoll);
@@ -295,12 +300,17 @@ const abnormalPage = (() => {
     stopRefreshTimer();
   }
 
+  function refreshVisible() {
+    if (document.hidden) refreshDue = true;
+    else load();
+  }
+
   function syncRefreshTimer() {
     if (!model.date || model.date !== state.meta?.live?.today) {
       stopRefreshTimer();
     } else if (refreshTimer === undefined) {
       refreshTimer = setInterval(() => {
-        if (!$("abnormal-refresh").disabled) load();
+        if (!$("abnormal-refresh").disabled) refreshVisible();
       }, refreshInterval);
     }
   }
@@ -339,7 +349,8 @@ const abnormalPage = (() => {
       if (suspended) {
         model.suspensions = data;
         renderSuspensions(data);
-        if (data.status === "updating") suspensionPoll = setTimeout(load, 2000);
+        // A third date can be waiting for either of the two collection slots.
+        if (data.status === "updating" || data.status === "missing") suspensionPoll = setTimeout(refreshVisible, 2000);
         return;
       }
       model.data = data;
@@ -367,6 +378,9 @@ const abnormalPage = (() => {
   }
 
   function bind() {
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && state.tab === "abnormal" && refreshDue) load();
+    });
     $("abnormal-tabs").addEventListener("click", event => {
       const button = event.target.closest("[data-pane]");
       if (!button) return;
@@ -382,7 +396,7 @@ const abnormalPage = (() => {
         $("abnormal-error").hidden = true;
         $("abnormal-refresh").disabled = false;
       }
-      if (model.data && model.pane === "metrics") loadQuotes();
+      if (model.data && model.pane === "metrics") loadQuotes({updateExisting: model.date === state.meta?.live?.today});
     });
     $("abnormal-tabs").addEventListener("keydown", event => {
       if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;

@@ -56,7 +56,7 @@ def build(source, output):
                 dst.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', tuple(row))
         dst.commit()
         assert all(dst.execute(f'SELECT COUNT(*) FROM {t}').fetchone()[0] == 0
-                   for t in ('stock_tag_overrides', 'stock_blacklist', 'stock_notes'))
+                   for t in ('stock_tag_overrides', 'stock_region_overrides', 'stock_blacklist', 'stock_notes'))
         assert dst.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
         visible = dst.execute('SELECT MIN(date),MAX(date),COUNT(*) FROM events WHERE date>=?',
                               (db.REQUEST_START,)).fetchone()

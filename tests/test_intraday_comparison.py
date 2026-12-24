@@ -38,7 +38,7 @@ class IntradayComparisonTests(unittest.TestCase):
             with conn:
                 conn.execute("INSERT INTO auctions VALUES (?,?,?,?,?,?,?,?)", ("2026-11-11", "600001", "match_only", json.dumps(auction), "", "test", db.now_iso(), "private/auction.json"))
 
-    def test_matched_stock_outside_mainboard_uses_dated_cached_detail(self):
+    def test_matched_stock_outside_picker_uses_dated_cached_detail(self):
         self.cache()
         day = "2026-11-11"
         # Matches on other boards may have been collected by comparison alone.
@@ -49,7 +49,9 @@ class IntradayComparisonTests(unittest.TestCase):
                                       self.points, "test", "test/raw.json")
         server = SimpleNamespace(db_path=self.path, read_only=True)
         overview = app.read_api(server, f"/api/intraday?date={day}")
-        self.assertFalse({"600002", "300001", *outside} & {row["code"] for row in overview["rows"]})
+        picker = {row["code"] for row in overview["rows"]}
+        self.assertIn("300001", picker)
+        self.assertFalse({"600002", *outside} & picker)
         for match_code in ("600002", "300001", *outside):
             detail = app.read_api(server, f"/api/intraday/stock?date={day}&code={match_code}&cached_match=1")
             self.assertEqual(detail["date"], day)

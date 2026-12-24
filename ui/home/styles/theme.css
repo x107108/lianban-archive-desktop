@@ -105,6 +105,7 @@
   /* 1px contact shadow used on white cards/dropdown triggers sitting on the
    * secondary background (Figma drop shadow 0 1 1 5%). */
   --shadow-card: 0 1px 1px 0 rgb(0 0 0 / 0.05);
+  --shadow-stock-card: 0 1px 2px rgb(16 24 40 / 0.044), 0 3px 7px -1px rgb(16 24 40 / 0.08);
 
   /* Floating menu/dropdown panel (Figma → sidebar profile menu node 3823:3699):
    *   DROP_SHADOW #0000000A offset(0,1) radius 1 → 0 1px 1px 0 / 0.04
@@ -520,6 +521,7 @@
   --shadow-lg: 0 4px 6px -2px rgb(0 0 0 / 0.10), 0 10px 15px -3px rgb(0 0 0 / 0.18);
   --shadow-xl: 0 10px 10px -5px rgb(0 0 0 / 0.08), 0 20px 25px -5px rgb(0 0 0 / 0.20);
   --shadow-card: 0 1px 1px 0 rgb(0 0 0 / 0.14);
+  --shadow-stock-card: 0 1px 2px rgb(0 0 0 / 0.044), 0 3px 7px -1px rgb(0 0 0 / 0.08);
   --shadow-dropdown:
     0 1px 1px 0 rgb(0 0 0 / 0.14),
     0 4px 4px 0 rgb(0 0 0 / 0.10);

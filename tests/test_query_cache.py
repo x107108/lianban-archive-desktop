@@ -51,6 +51,59 @@ class LocalQueryCacheTests(unittest.TestCase):
         response["body"] = handler.wfile.getvalue()
         return response
 
+    def test_history_survives_newer_quotes_but_observes_own_corrections(self):
+        day, later = "2026-10-13", "2026-10-14"
+        with closing(intraday.connect(intraday.store_path(self.path))) as minute:
+            self.server.query_cache = app.initialize_archive(self.path)
+            stock = "/api/stock?code=001229"
+            chart = f"/api/intraday/stock?date={day}&code=001229"
+            before = [app.query_etag(self.path, path) for path in (stock, chart)]
+            with minute:
+                minute.execute("INSERT INTO attempts VALUES (?,?,?,?)", (later, "001229", "checked", ""))
+            db.set_settings(self.conn, live_update_checked_at="later", live_update_status="polling")
+            with self.conn:
+                self.conn.execute("INSERT INTO live_pools VALUES (?,?,?,?,?,?)", (later, "[]", "source", "stamp", "", ""))
+            self.assertEqual([app.query_etag(self.path, path) for path in (stock, chart)], before)
+            with minute:
+                minute.execute("INSERT INTO seal_times VALUES (?,?,?,?,?)", (day, "{}", "test", later, ""))
+            self.assertNotEqual(app.query_etag(self.path, chart), before[1])
+            self.assertEqual(app.query_etag(self.path, stock), before[0])
+            db.save_stock_note(self.conn, "001229", "修订", 0)
+            self.assertNotEqual(app.query_etag(self.path, stock), before[0])
+
+    def test_batch_cache_matches_single_key_reads_and_isolates_versions(self):
+        cache = QueryCache(self.path)
+        quotes = {"key1": b"first", "key2": b"second"}
+        cache.put_many(quotes, "v1")
+        self.assertEqual(cache.get("key2", "v1"), b"second")
+        self.assertEqual(cache.get_many(["key1", "key2", "missing"], "v1"), quotes)
+        cache.put("key1", "v2", b"updated", retain=True)
+        self.assertEqual(cache.get_many(quotes, "v1"), {"key2": b"second"})
+
+    def test_summary_scans_survive_notes_and_progress_but_follow_their_own_inputs(self):
+        self.server.query_cache = app.initialize_archive(self.path)
+        with patch.object(app.tag_management, "catalog", wraps=app.tag_management.catalog) as catalog, \
+                patch.object(db, "meta", wraps=db.meta) as summary:
+            first = app.read_api(self.server, "/api/meta")
+            db.save_stock_note(self.conn, "001229", "新增备注", 0)
+            db.save_blacklist(self.conn, "001229", "add")
+            db.set_settings(self.conn, concept_completed=100, auto_update_status="updating", site_links=["private"])
+            latest = app.read_api(self.server, "/api/meta")
+            self.assertEqual((latest["concept_completed"], latest["auto_update_status"]), (100, "updating"))
+            self.assertNotIn("site_links", latest)
+            self.assertEqual((summary.call_count, catalog.call_count), (1, 1))
+            db.save_stock_tags(self.conn, "001229", ["新标签"], 0)
+            edited = app.read_api(self.server, "/api/meta")
+            self.assertNotEqual(edited["tag_catalog_revision"], first["tag_catalog_revision"])
+            self.assertIn("新标签", edited["tag_order"])
+            self.assertEqual((summary.call_count, catalog.call_count), (1, 2))
+            db.set_settings(self.conn, range_start="2026-10-14")
+            self.assertEqual(app.read_api(self.server, "/api/meta")["coverage"]["records"], 0)
+            self.assertEqual((summary.call_count, catalog.call_count), (2, 2))
+            db.save_day(self.conn, "2026-10-14", [{"code": "001229", "name": "测试股", "boards": 2}], "synthetic")
+            self.assertEqual(app.read_api(self.server, "/api/meta")["latest_date"], "2026-10-14")
+            self.assertEqual((summary.call_count, catalog.call_count), (3, 2))
+
     def test_refresh_reuses_large_browser_payload_without_recomputing(self):
         payload = {"rows": [], "large": "样本" * 200000}
         with patch.object(app, "read_api", return_value=payload) as read:

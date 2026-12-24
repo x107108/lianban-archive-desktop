@@ -1,6 +1,7 @@
 """Explicit local collection for the stock picker, minutes and auctions."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
+from weakref import WeakValueDictionary
 from datetime import datetime, timedelta
 import hashlib
 import json
@@ -18,7 +19,8 @@ TENCENT_OPENING_TRADE_URL = "https://web.ifzq.gtimg.cn/appstock/app/dealinfo/get
 BROKEN_POOL_SOURCE = "选股宝公开破板池（全市场）"
 RETRY_INTERVAL = timedelta(minutes=5)
 _lock = threading.Lock()
-_stock_locks = {}
+_stock_locks = WeakValueDictionary()
+_background_workers = threading.BoundedSemaphore(3)
 _workers = threading.BoundedSemaphore(4)
 
 
@@ -47,11 +49,11 @@ def fetch_json(url, params, raw_dir, label, *, attempts=2, fail_fast=False):
     return payload, str(path)
 
 
-def save_catalog(archive_path, records, total, source="主板目录"):
+def save_catalog(archive_path, records, total, source="分时股票目录"):
     if len(records) != total or len({r["code"] for r in records}) != total:
-        raise ValueError("主板目录分页缺失或重复，保留原目录")
-    if any(not intraday.is_mainboard(r["code"]) or not r["name"].strip() for r in records):
-        raise ValueError("主板目录包含非主板股票或无效名称")
+        raise ValueError("分时股票目录分页缺失或重复，保留原目录")
+    if any(not intraday.in_stock_picker(r["code"]) or not r["name"].strip() for r in records):
+        raise ValueError("分时股票目录包含不支持的股票或无效名称")
     stamp = db.now_iso()
     with closing(intraday.connect(intraday.store_path(archive_path))) as conn, conn:
         conn.execute("CREATE TEMP TABLE incoming_codes (code TEXT PRIMARY KEY)")
@@ -67,7 +69,7 @@ def save_catalog(archive_path, records, total, source="主板目录"):
 
 
 def sync_catalog(archive_path):
-    """Query every legal 00/60 code slot; keep only provider-identified A shares.
+    """Query the 00/60 and 300/301 code ranges and keep listed A shares.
 
     A bounded quote request avoids incomplete directory pagination. Every batch
     is retained so the exact requested ranges and returned symbols are auditable.
@@ -75,7 +77,8 @@ def sync_catalog(archive_path):
     import requests
     raw = Path(archive_path).resolve().parent / "intraday_raw"
     raw.mkdir(parents=True, exist_ok=True)
-    symbols = [f"sz{n:06}" for n in range(10000)] + [f"sh{n:06}" for n in range(600000, 610000)]
+    symbols = ([f"sz{n:06}" for n in range(10000)] + [f"sh{n:06}" for n in range(600000, 610000)]
+               + [f"sz{n:06}" for n in range(300000, 302000)])
     batches = [symbols[i:i + 500] for i in range(0, len(symbols), 500)]
     def batch(items):
         for attempt in range(2):
@@ -84,7 +87,7 @@ def sync_catalog(archive_path):
                 response.raise_for_status()
                 response.encoding = "gbk"
                 if not response.text.lstrip().startswith("v_"):
-                    raise ValueError("主板行情目录响应不是证券报价")
+                    raise ValueError("分时股票目录响应不是证券报价")
                 break
             except requests.RequestException:
                 if attempt:
@@ -95,14 +98,17 @@ def sync_catalog(archive_path):
             cells = body.split("~")
             if symbol not in items or len(cells) < 31 or cells[2] != symbol[2:]:
                 raise ValueError("行情目录代码与请求不一致")
-            if "GP-A" in cells and not cells[1].endswith("退") and not cells[1].startswith("退市"):
+            security_type = "GP-A" if intraday.is_mainboard(cells[2]) else "GP-A-CYB"
+            if security_type in cells and not cells[1].endswith("退") and not cells[1].startswith("退市"):
                 result.append({"code": cells[2], "name": cells[1]})
         return result
     with ThreadPoolExecutor(max_workers=3) as pool:
         records = [row for group in pool.map(batch, batches) for row in group]
-    if not 3000 <= len(records) <= 5000:
-        raise ValueError("全号段行情目录数量异常，未覆盖本地目录")
-    return save_catalog(archive_path, records, len(records), "腾讯沪深主板行情目录（00/60 全号段核验）")
+    mainboard_count = sum(intraday.is_mainboard(row["code"]) for row in records)
+    gem_count = len(records) - mainboard_count
+    if not (3000 <= mainboard_count <= 5000 and 1000 <= gem_count <= 2000):
+        raise ValueError("主板或创业板目录数量异常，未覆盖本地目录")
+    return save_catalog(archive_path, records, len(records), "腾讯沪深主板及创业板行情目录（00/60/300/301 全号段核验）")
 
 
 def collect_broken_pool(archive_path, day):
@@ -174,7 +180,7 @@ def tencent_reference(payload, symbol, day):
     raise ValueError("来源未提供可核对的当日昨收或前交易日收盘参考")
 
 
-def normalize_auction(payload, symbol, points):
+def normalize_auction(payload, symbol, points, *, source=None):
     if not isinstance(payload, list):
         raise ValueError("竞价来源返回无效")
     # Sina's executed-trade feed may timestamp the opening match a few
@@ -189,17 +195,19 @@ def normalize_auction(payload, symbol, points):
     price = intraday.number(row["price"], positive=True)
     volume = intraday.number(row["volume"], positive=True)
     opening = next((p for p in points if p["time"] == "09:30"), None)
-    if opening and (abs(price - opening["price"]) > 0.011 or volume > opening["volume"]):
+    match = {"time": "09:25", "price": price, "volume": volume, "amount": round(price * volume, 2)}
+    if (opening and (abs(price - opening["price"]) > 0.011 or volume > opening["volume"])
+            and not intraday.tencent_rounded_opening(source, opening, match)):
         raise ValueError("竞价撮合价量与所选日期分时开盘记录不一致")
-    return [{"time": "09:25", "price": price, "volume": volume, "amount": round(price * volume, 2)}]
+    return [match]
 
 
-def fetch_auction(day, symbol, raw_dir, points):
+def fetch_auction(day, symbol, raw_dir, points, *, source=None):
     payload, raw_path = fetch_json(
         AUCTION_URL, {"symbol": symbol, "num": 60, "page": 1, "sort": "ticktime", "asc": 1,
                       "volume": 0, "amount": 0, "type": 0, "day": day},
         raw_dir, f"auction_{day}_{symbol[2:]}")
-    return normalize_auction(payload, symbol, points), raw_path
+    return normalize_auction(payload, symbol, points, source=source), raw_path
 
 
 def fetch_tencent_auction(day, symbol, raw_dir):
@@ -224,13 +232,19 @@ def fetch_tencent_auction(day, symbol, raw_dir):
     return [{"time": "09:25", "price": price, "volume": volume, "amount": amount}], raw_path
 
 
-def _stock_lock(archive_path, code):
-    key = (str(Path(archive_path).resolve()), code)
-    with _lock:
-        return _stock_locks.setdefault(key, threading.Lock())
+@contextmanager
+def _collection_slot(archive_path, day, code, *, background):
+    # The live and historical queues share a limit. Leave one
+    # slot for clicks and only serialize requests for the same dated series.
+    key = (str(Path(archive_path).resolve()), day, code)
+    with _background_workers if background else nullcontext():
+        with _lock:
+            guard = _stock_locks.setdefault(key, threading.Lock())
+        with guard, _workers:
+            yield
 
 
-def _save_minutes(archive_path, event, *, historical, live_minute):
+def _save_minutes(archive_path, event, *, historical, live_minute, closing_pair=None):
     """Fetch one dated series under the shared stock lock, never splice providers."""
     day, code = event["date"], event["code"]
     raw_dir = Path(archive_path).resolve().parent / "intraday_raw"
@@ -242,6 +256,9 @@ def _save_minutes(archive_path, event, *, historical, live_minute):
         if failures:
             raise ValueError(failures[0][1])
         event, points, source, raw_path = results[0]
+        if closing_pair and ([p["time"] for p in points[-2:]] != ["14:59", "15:00"]
+                             or tuple(p["price"] for p in points[-2:]) != closing_pair):
+            raise ValueError("收盘两分钟与独立历史分时不符，待重试")
     else:
         symbol = intraday.stock_symbol(code)
         payload, raw_path = fetch_json(intraday.TENCENT_URL, {"code": symbol}, None if live_minute else raw_dir,
@@ -255,18 +272,19 @@ def _save_minutes(archive_path, event, *, historical, live_minute):
             raise ValueError("采集结果未覆盖已有交易分钟，保留已有数据")
 
 
-def ensure_minutes(archive_path, day, stock, *, stopping=None):
+def ensure_minutes(archive_path, day, stock, *, stopping=None, recheck=False, closing_pair=None, background=False):
     """Fill an already validated candidate from a wider pool, without fetching auctions."""
     from requests import RequestException
 
     code = stock["code"]
-    with _stock_lock(archive_path, code), _workers:
+    with _collection_slot(archive_path, day, code, background=background):
         if stopping and stopping.is_set():
             return None
         cache_path = intraday.store_path(archive_path)
         sessions, errors = intraday._cached(archive_path, day=day, code=code, detail=True)
         session = sessions.get((day, code))
-        if session and session["status"] == "ok":
+        cutoff = f"{day}T{intraday.CLOSE_RECHECK}" if recheck else f"{day}T15:00:00"
+        if session and session["status"] == "ok" and (not recheck or session["fetched_at"] >= cutoff):
             return session
         checked = session["fetched_at"] if session else ""
         if errors:
@@ -275,7 +293,7 @@ def ensure_minutes(archive_path, day, stock, *, stopping=None):
         now = datetime.now(db.TZ)
         historical = day < now.date().isoformat() or now.hour >= 15
         if historical:
-            if checked >= f"{day}T15:00:00" and now - datetime.fromisoformat(checked).astimezone(db.TZ) < RETRY_INTERVAL:
+            if checked >= cutoff and now - datetime.fromisoformat(checked).astimezone(db.TZ) < RETRY_INTERVAL:
                 return session
         elif not live_pool.minute_refresh_due(day, checked, now=now):
             return session
@@ -290,7 +308,7 @@ def ensure_minutes(archive_path, day, stock, *, stopping=None):
         elif session and historical:
             event.update(previous_close=session["previous_close"], reference_basis="当日已存分时昨收")
         try:
-            _save_minutes(archive_path, event, historical=historical, live_minute=not historical)
+            _save_minutes(archive_path, event, historical=historical, live_minute=not historical, closing_pair=closing_pair)
         except (KeyError, TypeError, ValueError, OSError, RuntimeError, RequestException) as exc:
             with closing(intraday.connect(cache_path)) as conn:
                 intraday.save_error(conn, day, code, f"分时补采失败：{type(exc).__name__}: {str(exc)[:160]}")
@@ -305,7 +323,7 @@ def collect_requested(archive_path, day, code, *, force=False, backfill=False, l
     detail = read()  # validate date, code and membership before locking
     if detail["status"] == "halted":
         return detail
-    with _stock_lock(archive_path, code), _workers:
+    with _collection_slot(archive_path, day, code, background=live_minute or backfill):
         detail = read()
         if live_minute and (not detail["provisional"] or not detail["stock"]["boards"] or detail["status"] == "ok" or
                             not live_pool.minute_refresh_due(day, detail.get("refresh_checked_at"), on_minute_tick=True)):
@@ -336,7 +354,7 @@ def collect_requested(archive_path, day, code, *, force=False, backfill=False, l
         if detail["points"] and (force or detail["auction"]["status"] == "unchecked" or detail["auction"].get("retryable")):
             source, raw_path, points = "新浪财经 09:25 撮合记录", "", []
             try:
-                points, raw_path = fetch_auction(day, symbol, raw_dir, detail["points"])
+                points, raw_path = fetch_auction(day, symbol, raw_dir, detail["points"], source=detail["source"])
                 status = "match_only" if points else "unavailable"
                 note = "仅含 09:25 实际撮合价量；09:15—09:24 虚拟匹配走势未取得。竞价量从 09:30 累计首柱扣除，避免重复。" if points else "来源未返回该日 09:25 撮合记录；未用 09:30 数据代替。"
             except Exception as exc:
@@ -351,7 +369,7 @@ def collect_requested(archive_path, day, code, *, force=False, backfill=False, l
 
 if __name__ == "__main__":
     import argparse
-    parser = argparse.ArgumentParser(description="同步完整沪深主板目录，或采集指定个股分时及 09:25 竞价撮合记录")
+    parser = argparse.ArgumentParser(description="同步沪深主板及创业板目录，或采集指定个股分时及 09:25 竞价撮合记录")
     parser.add_argument("--db", type=Path)
     parser.add_argument("--catalog", action="store_true")
     parser.add_argument("--date")

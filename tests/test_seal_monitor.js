@@ -2,7 +2,7 @@ const assert = require('node:assert/strict'), fs = require('node:fs'), vm = requ
 const source = fs.readFileSync(require('node:path').join(__dirname, '../web/app.js'), 'utf8');
 const context = vm.createContext({
   state: {meta: {}}, regionLabel: () => '上海', stockTags: () => [], nameInitials: () => 'CS',
-  renderStockNote: () => '', canEditTags: () => false, renderShareholderIcon: () => ''
+  renderStockNote: () => '', canEditTags: () => false, canEditNotes: () => false, renderShareholderIcon: () => ''
 });
 vm.runInContext(source.slice(source.indexOf('function escapeHTML'), source.indexOf('function debounce')), context);
 vm.runInContext(source.slice(source.indexOf('function regionLabels'), source.indexOf('function codeDigits')), context);

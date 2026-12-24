@@ -8,6 +8,7 @@ ARCHIVE_FIELDS = {
     "convertible_bonds": "stock_code listed delisted expires",
     "stock_industries": "code industry source fetched_at effective_from",
     "company_registrations": "code province source fetched_at",
+    "stock_region_overrides": "code province extra_provinces_json",
     "stock_default_tags": "code tags_json source fetched_at",
     "stock_tag_overrides": "code tags_json revision",
     "stock_tag_exclusions": "code tags_json",
@@ -30,15 +31,25 @@ MINUTE_FIELDS = {
 
 def install(conn, *, minute=False):
     target = "seven_minute_revisions" if minute else "seven_archive_revision"
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (target,)).fetchone():
-        return
-
     fields = MINUTE_FIELDS if minute else ARCHIVE_FIELDS
+    region_trigger = f"{target}_stock_region_overrides_update"
+    installed = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (target,)).fetchone()
+    if installed:
+        if minute:
+            return
+        old_trigger = conn.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?",
+                                   (region_trigger,)).fetchone()
+        if old_trigger and "extra_provinces_json" in old_trigger[0]:
+            return
+        fields = {"stock_region_overrides": ARCHIVE_FIELDS["stock_region_overrides"]}
+
     statements = [
         "BEGIN IMMEDIATE",
         f"CREATE TABLE IF NOT EXISTS {target} (day TEXT PRIMARY KEY, token TEXT NOT NULL)",
         f"INSERT OR IGNORE INTO {target} VALUES ('',hex(randomblob(16)))",
     ]
+    if installed:
+        statements.append(f"DROP TRIGGER IF EXISTS {region_trigger}")
     for table, columns in fields.items():
         for operation, rows in (("INSERT", ("NEW",)), ("UPDATE", ("OLD", "NEW")), ("DELETE", ("OLD",))):
             conditions = []

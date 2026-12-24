@@ -227,6 +227,6 @@ assert.doesNotMatch(context.renderStockCard({...pinyinRows[0],registered_provinc
 assert.ok(!context.renderStockCard(pinyinRows[0]).includes("stock-market-cap"),"unavailable market caps leave the existing line intact");
 assert.ok(!metadata.includes("stock-blacklist-badge"),"blacklist status stays out of the metadata line");
 assert.match(metadataCard, /blacklisted-stock/);
-assert.doesNotMatch(metadataCard, />黑名单</);
+assert.match(metadataCard, /latest-limit-up blacklisted-stock[\s\S]*>黑名单</);
 assert.ok(context.renderStockCard(stock("000000",1,[])).includes('title="股票名称首字母：暂未获取">—</span>'),"missing initials keep their metadata position without inventing a name");
 console.log("Cross-height tags, pinyin overlaps, final-four-digit code multiset groups with multiplicity and three/four-digit overlaps, deduplication and card metadata: passed.");

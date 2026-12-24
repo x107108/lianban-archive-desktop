@@ -5,6 +5,8 @@ document.getElementById("stock-query-form").insertAdjacentHTML("beforebegin", ui
 for (const part of [...uiParts.buttons, ...uiParts.stockEditorHeadings, ...uiParts.dateStatusChips]) document.getElementById(part.id).outerHTML = part.html;
 document.getElementById("loading-placeholder").innerHTML = uiParts.loading;
 
+globalThis.stockCardEditButton = uiParts.stockCardEditButton;
+
 for (const {id, html} of uiParts.scrollFades) {
   const scroller = document.getElementById(id);
   scroller.insertAdjacentHTML("afterend", html);

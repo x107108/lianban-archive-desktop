@@ -8,6 +8,7 @@ import logging
 import sqlite3
 from threading import Event, Thread
 
+import closing_speed
 import database as db
 import intraday
 import intraday_sources
@@ -97,7 +98,7 @@ def refresh(path, *, live=False, now=None, stop=None):
                 stocks.append((day, stock["code"], stock["name"]))
     markers = ",".join("?" for _ in dates)
     cache_path = intraday.store_path(path)
-    sessions, attempts, former_pool = {}, {}, {}
+    sessions, attempts, former_pool, recheck = {}, {}, {}, set()
     if cache_path.is_file():
         with closing(sqlite3.connect(cache_path.as_uri() + "?mode=ro", uri=True)) as cache:
             sessions = {(day, code): (status, stamp) for day, code, status, stamp in cache.execute(
@@ -105,18 +106,24 @@ def refresh(path, *, live=False, now=None, stop=None):
             attempts = {(day, code): stamp for day, code, stamp in cache.execute(
                 f"SELECT date, code, checked_at FROM attempts WHERE date IN ({markers})", dates)}
             if not live:
-                # Some provisional limit-ups leave the pool before the close.
-                # Complete their existing charts without expanding to all listed stocks.
-                recent = dates[:5]
-                for day, code, name in cache.execute(
-                        "SELECT date,code,json_extract(stock_json,'$.name') FROM sessions JOIN session_context USING(date,code) "
-                        f"WHERE date IN ({','.join('?' for _ in recent)}) AND status='partial' "
-                        "AND json_extract(stock_json,'$.boards')>0", recent):
-                    if day in confirmed and name:
-                        former_pool[day, code] = name
+                # Includes broken boards, former leaders and user-opened charts. An
+                # early 'ok' can still contain a provisional closing auction quote.
+                for day, code, name, status in cache.execute(
+                        "SELECT date,code,json_extract(stock_json,'$.name'),status "
+                        "FROM sessions JOIN session_context USING(date,code) "
+                        f"WHERE date IN ({markers}) AND (status='partial' OR fetched_at < date||'T{intraday.CLOSE_RECHECK}')", dates):
+                    if day not in confirmed or not name:
+                        continue
+                    if status == "ok":
+                        if current.isoformat() < f"{day}T{intraday.CLOSE_RECHECK}":
+                            continue
+                        recheck.add((day, code))
+                    former_pool[day, code] = name
 
     due = []
     for day, code, name in stocks:
+        if (day, code) in recheck:
+            continue
         former_pool.pop((day, code), None)
         if db.is_st_name(name) or not (intraday.is_mainboard(code) or db.market_for(code) == "创业板"):
             continue
@@ -136,8 +143,10 @@ def refresh(path, *, live=False, now=None, stop=None):
 
     for key in former_pool:
         day, code = key
+        unresolved.add(day)
         checked_at = max(sessions[key][1], attempts.get(key, ""))
-        if checked_at < f"{day}T15:00:00" or current - datetime.fromisoformat(checked_at) >= RETRY_INTERVAL:
+        cutoff = intraday.CLOSE_RECHECK if key in recheck else "15:00:00"
+        if checked_at < f"{day}T{cutoff}" or current - datetime.fromisoformat(checked_at) >= RETRY_INTERVAL:
             due.append(key)
 
     if not live and (unresolved != pending or schedule_from is None):
@@ -154,13 +163,19 @@ def refresh(path, *, live=False, now=None, stop=None):
     if not due:
         return
 
+    quotes = {day: (closing_speed.cached(path, day) or {}).get("stocks", {})
+              for day in {d for d, code in due if (d, code) in former_pool}}
+
     def collect(job):
         if not stop or not stop.is_set():
             day, code = job
-            if job in additional:
-                intraday_sources.ensure_minutes(path, day, additional[job], stopping=stop)
-            elif job in former_pool:
-                intraday_sources.ensure_minutes(path, day, {"code": code, "name": former_pool[job]}, stopping=stop)
+            if job in former_pool:
+                quote = quotes[day].get(code, {})
+                pair = (quote["start_price"], quote["close"]) if "start_price" in quote and not quote.get("source") else None
+                intraday_sources.ensure_minutes(path, day, {"code": code, "name": former_pool[job]},
+                                               stopping=stop, recheck=job in recheck, closing_pair=pair, background=True)
+            elif job in additional:
+                intraday_sources.ensure_minutes(path, day, additional[job], stopping=stop, background=True)
             elif live:
                 intraday_sources.collect_requested(path, day, code, live_minute=True)
             else:

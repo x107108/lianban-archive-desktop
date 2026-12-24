@@ -80,6 +80,12 @@
     } catch { if (state.dateData) freshness(state.dateData); }
   }
   refreshMeta = async function () {
+    if (document.hidden) return;
+    if ($("tag-dialog").open) {
+      clearTimeout(state.metaPoll);
+      state.metaPoll = setTimeout(refreshMeta, 3000);
+      return;
+    }
     const oldLatest = latestQuery(), following = !$("trade-date").value || $("trade-date").value === oldLatest;
     const previousStamp = state.meta?.live?.fetched_at, previousArchive = state.meta?.archive_updated_at;
     await baseRefresh();

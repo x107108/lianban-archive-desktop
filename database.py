@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from pypinyin import Style, lazy_pinyin
 
 from relationships import stock_relationships, stock_pair_comparison, confirmed_suspensions, observed_runs
-from provinces import normalize_province
+from provinces import PROVINCES, normalize_province
 from shareholder_types import classify_holder
 
 ROOT = Path(__file__).resolve().parent
@@ -42,11 +42,17 @@ def now_iso():
     return datetime.now(TZ).isoformat(timespec="seconds")
 
 
-def connect(path=DEFAULT_DB):
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
+def connect_initialized(path):
+    """Open a request's own connection after archive initialization."""
     conn = sqlite3.connect(path, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.create_function("shareholder_type", 2, classify_holder, deterministic=True)
+    return conn
+
+
+def connect(path=DEFAULT_DB):
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    conn = connect_initialized(path)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -76,6 +82,7 @@ def connect(path=DEFAULT_DB):
             PRIMARY KEY (date, code)
         );
         CREATE INDEX IF NOT EXISTS events_code_date ON events(code, date);
+        CREATE INDEX IF NOT EXISTS events_runs ON events(code, date, boards, name);
         CREATE INDEX IF NOT EXISTS events_code_name ON events(code, name);
         CREATE TABLE IF NOT EXISTS convertible_bonds (
             bond_code TEXT PRIMARY KEY, stock_code TEXT NOT NULL, name TEXT NOT NULL,
@@ -91,6 +98,10 @@ def connect(path=DEFAULT_DB):
             code TEXT PRIMARY KEY, province TEXT NOT NULL, city TEXT NOT NULL,
             location TEXT NOT NULL, address TEXT NOT NULL,
             source TEXT NOT NULL, fetched_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS stock_region_overrides (
+            code TEXT PRIMARY KEY, province TEXT NOT NULL,
+            extra_provinces_json TEXT NOT NULL DEFAULT '[]'
         );
         CREATE TABLE IF NOT EXISTS shareholder_profiles (
             code TEXT NOT NULL, scope TEXT NOT NULL, report_date TEXT,
@@ -186,7 +197,8 @@ def connect(path=DEFAULT_DB):
     """)
     for table, columns in (("stock_shareholders", {"holding_ratio": "REAL", "holding_shares": "INTEGER"}),
                            ("shareholder_profiles", {"ratio_checked": "INTEGER NOT NULL DEFAULT 0",
-                                                     "shares_checked": "INTEGER NOT NULL DEFAULT 0"})):
+                                                     "shares_checked": "INTEGER NOT NULL DEFAULT 0"}),
+                           ("stock_region_overrides", {"extra_provinces_json": "TEXT NOT NULL DEFAULT '[]'"})):
         existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
         for column, definition in columns.items():
             if column not in existing:
@@ -468,6 +480,12 @@ def tag_alias_revision(conn):
     return get_settings(conn).get("tag_alias_revision", 0)
 
 
+def _saved_provinces(first, extras):
+    if first is None:
+        return None
+    return [first, *json.loads(extras)] if first else []
+
+
 def enrich_industries(conn, rows, *, as_of=None):
     codes = list({row["code"] for row in rows})
     if not codes:
@@ -481,19 +499,29 @@ def enrich_industries(conn, rows, *, as_of=None):
         row["has_convertible_bond"] = any(bond["listed"] and bond["listed"] <= day < min(bond["delisted"] or bond["expires"], bond["expires"])
                                            for bond in bonds.get(row["code"], []))
     industries = {r["code"]: dict(r) for r in conn.execute(
-        "SELECT * FROM stock_industries WHERE code IN (" + ",".join("?" for _ in codes) + ")", codes)}
+        "SELECT code,industry,source,fetched_at,effective_from FROM stock_industries WHERE code IN (" + ",".join("?" for _ in codes) + ")", codes)}
     for row in rows:
         current = industries.get(row["code"])
         if current:
             row.update(industry=current["industry"], industry_source=current["source"],
                        industry_as_of=current["fetched_at"], industry_effective_from=current["effective_from"])
     registrations = {r["code"]: dict(r) for r in conn.execute(
-        "SELECT * FROM company_registrations WHERE code IN (" + ",".join("?" for _ in codes) + ")", codes)}
+        "SELECT code,province,source,fetched_at FROM company_registrations WHERE code IN (" + ",".join("?" for _ in codes) + ")", codes)}
+    province_overrides = {code: _saved_provinces(province, extras) for code, province, extras in conn.execute(
+        "SELECT code,province,extra_provinces_json FROM stock_region_overrides WHERE code IN ("
+        + ",".join("?" for _ in codes) + ")", codes)}
     for row in rows:
         registration = registrations.get(row["code"])
-        if registration:
+        overrides = province_overrides.get(row["code"])
+        if overrides is not None:
+            row.update(registered_province=overrides[0] if overrides else None, registered_provinces=overrides,
+                       registration_source="手动设置", registration_as_of=None)
+        elif registration:
             row.update(registered_province=registration["province"],
+                       registered_provinces=[registration["province"]] if registration["province"] else [],
                        registration_source=registration["source"], registration_as_of=registration["fetched_at"])
+        else:
+            row["registered_provinces"] = []
     enrich_stock_tags(conn, rows, codes)
     notes = {r["code"]: r["content"] for r in conn.execute(
         "SELECT code,content FROM stock_notes WHERE code IN (" + ",".join("?" for _ in codes) + ")", codes)}
@@ -534,7 +562,10 @@ class TagConflictError(ValueError):
 def get_stock_tags(conn, code):
     if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
         raise ValueError("请输入六位股票代码")
-    stock = conn.execute("SELECT name FROM stocks WHERE code=?", (code,)).fetchone()
+    stock = conn.execute(
+        "SELECT s.name,r.province AS source_province,o.province,o.extra_provinces_json FROM stocks s "
+        "LEFT JOIN company_registrations r ON r.code=s.code LEFT JOIN stock_region_overrides o ON o.code=s.code "
+        "WHERE s.code=?", (code,)).fetchone()
     if stock is None:
         raise ValueError("这只股票尚未收录")
     industry = conn.execute("SELECT industry FROM stock_industries WHERE code=?", (code,)).fetchone()
@@ -548,13 +579,53 @@ def get_stock_tags(conn, code):
     excluded = json.loads(hidden[0]) if hidden else []
     merge_defaults = get_settings(conn).get("default_tag_mode") == "concept_intersection"
     aliases = get_tag_aliases(conn)
+    source_province = stock["source_province"] or None
+    province_overrides = _saved_provinces(stock["province"], stock["extra_provinces_json"])
+    effective_provinces = province_overrides
+    if effective_provinces is None:
+        effective_provinces = [source_province] if source_province else []
     return {"code": code, "name": stock["name"], "source_tag": source_tag,
+            "source_province": source_province, "province_override": province_overrides[0] if province_overrides else None,
+            "registered_province": effective_provinces[0] if effective_provinces else None,
+            "registered_provinces": effective_provinces, "province_overrides": province_overrides,
+            "province_options": list(PROVINCES),
             "source_tags": named_stock_tags(source_tags, aliases), "tags_source": default.get("source"), "tags_as_of": default.get("fetched_at"),
             "custom_tags": named_stock_tags(custom_tags, aliases), "excluded_tags": excluded, "merge_defaults": merge_defaults,
             "tag_alias_revision": tag_alias_revision(conn),
             "tags": named_stock_tags(effective_stock_tags(custom_tags if customized else None, source_tags, excluded, merge_defaults), aliases),
             "customized": customized, "revision": override["revision"] if override else 0,
             "blacklisted": conn.execute("SELECT 1 FROM stock_blacklist WHERE code=?", (code,)).fetchone() is not None}
+
+
+def save_stock_region_overrides(conn, code, provinces, previous):
+    """Write the ordered province list in the caller's stock edit transaction."""
+    if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
+        raise ValueError("请输入六位股票代码")
+    for values, error in ((provinces, "请选择有效且不重复的省级地区"),
+                          (previous, "地区编辑状态无效，请重新打开编辑窗口")):
+        if values is not None and (not isinstance(values, list) or any(value not in PROVINCES for value in values)
+                                   or len(set(values)) != len(values)):
+            raise ValueError(error)
+    if provinces == []:
+        raise ValueError("请至少保留一个地址标签")
+    current = conn.execute("SELECT o.province,o.extra_provinces_json,r.province AS source_province FROM stocks s "
+                           "LEFT JOIN stock_region_overrides o ON o.code=s.code "
+                           "LEFT JOIN company_registrations r ON r.code=s.code "
+                           "WHERE s.code=?", (code,)).fetchone()
+    if current is None:
+        raise ValueError("这只股票尚未收录")
+    if _saved_provinces(current["province"], current["extra_provinces_json"]) != previous:
+        raise TagConflictError("地区已在其他窗口修改，请重新打开后编辑")
+    if provinces == previous:
+        return
+    if provinces is None:
+        if not current["source_province"]:
+            raise ValueError("暂无自动获取的地区，请至少保留一个地址标签")
+        conn.execute("DELETE FROM stock_region_overrides WHERE code=?", (code,))
+    else:
+        conn.execute("INSERT INTO stock_region_overrides(code,province,extra_provinces_json) VALUES (?,?,?) "
+                     "ON CONFLICT(code) DO UPDATE SET province=excluded.province,extra_provinces_json=excluded.extra_provinces_json",
+                     (code, provinces[0], json.dumps(provinces[1:], ensure_ascii=False)))
 
 
 def save_stock_tags(conn, code, tags, revision, use_source=False, alias_revision=None, *, _commit=True):
@@ -942,19 +1013,33 @@ def archive_dates(conn, settings):
         (settings["range_start"], settings["range_end"]))]
 
 
-def meta(conn):
+def meta(conn, *, include_settings=True):
     settings = get_settings(conn)
     settings.pop("site_links", None)  # Link configuration has its own public, filtered response.
     start, end = settings["range_start"], settings["range_end"]
     dates = archive_dates(conn, settings)
-    counts = conn.execute("SELECT COUNT(*) records, COUNT(DISTINCT code) stocks FROM events WHERE date BETWEEN ? AND ?", (start, end)).fetchone()
+    # Aggregate in code order, looking up a company name once per stock rather than once per event.
+    summary = conn.execute("""
+        WITH observed AS (
+            SELECT code, MAX(boards) highest, COUNT(*) observations
+            FROM events INDEXED BY events_runs WHERE date BETWEEN ? AND ? GROUP BY code
+        ), totals AS (
+            SELECT COALESCE(SUM(observations),0) records, COUNT(*) stocks FROM observed
+        ), examples AS (
+            SELECT code,s.name,highest,observations FROM observed JOIN stocks s USING(code)
+            ORDER BY highest DESC,observations DESC,code LIMIT 6
+        )
+        SELECT * FROM totals LEFT JOIN examples ON TRUE ORDER BY highest DESC,observations DESC,code
+    """, (start, end)).fetchall()
+    counts = summary[0]
+    examples = [{field: row[field] for field in ("code", "name", "highest", "observations")}
+                for row in summary if row["code"] is not None]
     attempts = Counter(r["status"] for r in conn.execute("SELECT status FROM days WHERE date BETWEEN ? AND ?", (start, end)))
     last = conn.execute("SELECT MAX(fetched_at) FROM days").fetchone()[0]
     archive_updated = conn.execute("SELECT MAX(fetched_at) FROM days WHERE status='ok'").fetchone()[0]
     latest_limit_ups = [dict(r) for r in conn.execute(
         "SELECT code,boards FROM events WHERE date=? ORDER BY code", (dates[-1],))] if dates else []
-    examples = [dict(r) for r in conn.execute("SELECT e.code,s.name,MAX(e.boards) highest,COUNT(*) observations FROM events e JOIN stocks s USING(code) WHERE date BETWEEN ? AND ? GROUP BY e.code ORDER BY highest DESC,observations DESC LIMIT 6", (start, end))]
-    return {**settings, "latest_date": dates[-1] if dates else None, "dates": dates,
+    return {**(settings if include_settings else {}), "latest_date": dates[-1] if dates else None, "dates": dates,
             "suspension_updating": conn.execute("SELECT COUNT(*) FROM suspension_days WHERE status='updating'").fetchone()[0],
             "available_start": dates[0] if dates else None, "available_end": dates[-1] if dates else None,
             "coverage": {"days": len(dates), "stocks": counts["stocks"], "records": counts["records"],
@@ -1284,6 +1369,9 @@ def stock_view(conn, code, start, end):
     # Current company profiles are presentation metadata. Historical names,
     # cohort membership and win/loss evidence remain untouched.
     profiles = {peer["code"]: {"code": peer["code"]} for peer in peers}
+    for row in conn.execute("SELECT code FROM stock_blacklist"):
+        if row[0] in profiles:
+            profiles[row[0]]["blacklisted"] = True
     unique_profiles = list(profiles.values())
     for offset in range(0, len(unique_profiles), 500):
         enrich_industries(conn, unique_profiles[offset:offset + 500])

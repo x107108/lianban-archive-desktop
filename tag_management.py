@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from contextlib import nullcontext
 
 import database as db
 
@@ -140,7 +141,8 @@ def members(conn, name):
     union = {r["code"]: r for key in keys for r in groups.get(key, {}).get("rows", [])}
     direct = {r["code"] for r in group["rows"]}
     rows = [{"code": r["code"], "name": r["name"], "initials": db.stock_initials(r["name"]), "direct": r["code"] in direct,
-             "registered_province": r.get("registered_province", "")} for _, r in sorted(union.items())]
+             "registered_province": r.get("registered_province", ""),
+             "registered_provinces": r["registered_provinces"]} for _, r in sorted(union.items())]
     return {"name": group["name"], "rows": rows, "count": len(rows), "direct_count": len(direct), "revision": revision}
 
 
@@ -189,25 +191,87 @@ def _check_revision(actual, expected):
         raise db.TagConflictError("标签或所属股票已发生变化，请刷新列表后重试")
 
 
-def save_stock_tag_paths(conn, code, labels, revision, use_source=False, alias_revision=None):
-    """Save slash-separated hierarchy drafts and stock memberships together."""
-    if not isinstance(labels, list) or not any(isinstance(label, str) and "/" in label for label in labels):
-        return db.save_stock_tags(conn, code, labels, revision, use_source, alias_revision)
-    paths = [[tag_name(part) for part in label.split("/")] if isinstance(label, str) else [tag_name(label)] for label in labels]
-    if use_source:
-        raise ValueError("恢复默认标签时不能同时新建子标签")
+def save_stock_tag_edit(conn, data):
+    code = data.get("code")
+    tag_args = (data.get("tags"), data.get("revision"), data.get("use_source", False), data.get("tag_alias_revision"))
+    legacy = {"province_override", "previous_province_override"}
+    plural = {"province_overrides", "previous_province_overrides"}
+    fields = data.keys() & (legacy | plural)
+    if not fields:
+        return save_stock_tag_paths(conn, code, *tag_args)
+    if fields == legacy:
+        province, previous_province = data["province_override"], data["previous_province_override"]
+        provinces = [province] if province is not None else None
+        previous = [previous_province] if previous_province is not None else None
+    elif fields == plural:
+        provinces, previous = data["province_overrides"], data["previous_province_overrides"]
+    else:
+        raise ValueError("地区编辑状态无效，请重新打开编辑窗口")
     with conn:
         conn.execute("BEGIN IMMEDIATE")
-        groups, _ = _inventory(conn, profiles=False)
+        db.save_stock_region_overrides(conn, code, provinces, previous)
+        if "tags" in data:
+            return save_stock_tag_paths(conn, code, *tag_args, _commit=False)
+        return db.get_stock_tags(conn, code)
+
+
+def _path_names(conn, labels, nodes):
+    """Only resolve the literal labels and path segments used by this edit."""
+    names = {key: node["name"] for key, node in nodes.items()}
+    wanted = {part.strip().casefold() for label in labels if isinstance(label, str)
+              for part in (label, *label.split("/"))} - names.keys()
+    if not wanted:
+        return names
+    aliases = db.get_tag_aliases(conn)
+    source = ("SELECT d.code,t.value FROM stock_default_tags d,json_each(d.tags_json) t"
+              if db.get_settings(conn).get("default_tag_mode") == "concept_intersection"
+              else "SELECT code,industry FROM stock_industries")
+    raw = conn.execute("SELECT o.code,t.value FROM stock_tag_overrides o,json_each(o.tags_json) t UNION ALL " + source)
+    matches = {}
+    for code, tag in raw:
+        key = aliases.get(tag.casefold(), tag).casefold()
+        if key in wanted:
+            matches.setdefault(key, []).append(code)
+    codes = sorted({code for stocks in matches.values() for code in stocks})
+    # Reuse the catalog's visibility rules and first spelling in stock code order.
+    for offset in range(0, len(codes), 500):
+        batch = codes[offset:offset + 500]
+        rows = [dict(row) for row in conn.execute(
+            "SELECT s.code,i.industry FROM stocks s LEFT JOIN stock_industries i USING(code) "
+            "WHERE s.code IN (SELECT value FROM json_each(?)) ORDER BY s.code", (json.dumps(batch),))]
+        db.enrich_stock_tags(conn, rows, batch, details=False)
+        for row in rows:
+            for name in row["tags"]:
+                names.setdefault(name.casefold(), name)
+        if matches.keys() <= names.keys():
+            break
+    return names
+
+
+def save_stock_tag_paths(conn, code, labels, revision, use_source=False, alias_revision=None, *, _commit=True):
+    """Save slash-separated hierarchy drafts and stock memberships together."""
+    if not isinstance(labels, list) or not any(isinstance(label, str) and "/" in label for label in labels):
+        return db.save_stock_tags(conn, code, labels, revision, use_source, alias_revision, _commit=_commit)
+    if use_source:
+        raise ValueError("恢复默认标签时不能同时新建子标签")
+    with (conn if _commit else nullcontext()):
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
         nodes = {node["name"].casefold(): node for node in hierarchy(conn)}
+        names = _path_names(conn, labels, nodes)
         original = dict(nodes)
         selected = []
-        for path in paths:
+        for label in labels:
+            # A catalog name containing a slash is one literal membership.
+            if isinstance(label, str) and label.strip().casefold() in names:
+                path = [tag_name(label)]
+            else:
+                path = [tag_name(part) for part in label.split("/")] if isinstance(label, str) else [tag_name(label)]
             parent = ""
             for index, entered in enumerate(path):
                 key = entered.casefold()
-                existing = nodes.get(key) or groups.get(key)
-                name = existing["name"] if existing else entered
+                existing = nodes[key]["name"] if key in nodes else names.get(key)
+                name = existing or entered
                 if index and existing and nodes.get(key, {}).get("parent", "").casefold() != parent.casefold():
                     raise ValueError(f"“{name}”已存在于其他位置，请在标签管理中修改父级")
                 if len(path) > 1:

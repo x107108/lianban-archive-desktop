@@ -84,10 +84,14 @@ class PublishedTagsTests(unittest.TestCase):
         self.assertTrue(published_tags.initialize_catalog(self.path))
         with closing(intraday.connect(intraday.store_path(self.path))) as conn, conn:
             count=conn.execute('SELECT COUNT(*) FROM universe').fetchone()[0]
-            self.assertGreater(count,3000)
+            self.assertGreater(count,4000)
+            self.assertGreater(conn.execute("SELECT COUNT(*) FROM universe WHERE market='创业板'").fetchone()[0],1000)
+            conn.execute("DELETE FROM universe WHERE market='创业板'")
             conn.execute("UPDATE universe SET name='用户已有更新' WHERE code=(SELECT MIN(code) FROM universe)")
+        self.assertTrue(published_tags.initialize_catalog(self.path))
         self.assertFalse(published_tags.initialize_catalog(self.path))
         with closing(intraday.connect(intraday.store_path(self.path))) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM universe").fetchone()[0],count)
             self.assertEqual(conn.execute('SELECT name FROM universe ORDER BY code LIMIT 1').fetchone()[0],'用户已有更新')
 
 

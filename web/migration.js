@@ -34,6 +34,7 @@ globalThis.LianbanMigration = (() => {
         row.notes = row.notes.map(note => ({content: note.content, occurred_at: note.occurred_at,
           updated_at: note.updated_at, note_date: note.note_date ?? note.occurred_at.slice(0,10), deleted_at: note.deleted_at || null}));
       }
+      if (entry.provinces) row.provinces = entry.provinces;
       if (entry.blacklist) row.blacklisted = entry.blacklist.value;
       if (Object.keys(row).length > 2) stocks.push(row);
     }
@@ -70,7 +71,7 @@ if (typeof document !== "undefined") {
   const description = document.createElement("p");
   description.textContent = online
     ? "导出当前浏览器的标签、标签层级、备注历史、黑名单和股东屏蔽选择。在 Windows 或 Mac 共享版点击“导入个人数据”，选择导出的文件即可。请在原来编辑数据的浏览器及域名操作。"
-    : "选择网页版导出的 JSON 文件。标签、备注历史、黑名单、最近查看和筛选偏好会合并到当前数据文件夹。同名标签的父级和已保存的偏好以本机为准。";
+    : "选择网页版导出的 JSON 文件。标签、自定义省份、备注历史、黑名单、最近查看和筛选偏好会合并到当前数据文件夹。已有自定义省份、同名标签的父级和已保存的偏好以本机为准。";
   const privacy = document.createElement("p");
   privacy.className = "muted";
   privacy.textContent = online ? "文件含你的私人备注，请自行保管。导出不会清除原数据，也不会将个人数据上传服务器。" : "导入前会在当前数据文件夹的 backups 子目录保存快照。重复导入会去重。";
@@ -128,7 +129,7 @@ if (typeof document !== "undefined") {
       const counts = await post("preview", value);
       if (input.files[0] !== file) return;
       pending = {value, directory: counts.directory};
-      status.textContent = `将导入 ${counts.directory}。文件包含 ${counts.tag_stocks} 只股票的标签、${counts.hierarchy} 个标签层级、${counts.notes} 条备注、${counts.blacklist} 只黑名单股票和 ${counts.preference_groups} 项个人偏好。`;
+      status.textContent = `将导入 ${counts.directory}。文件包含 ${counts.tag_stocks} 只股票的标签、${counts.region_stocks} 只股票的自定义省份、${counts.hierarchy} 个标签层级、${counts.notes} 条备注、${counts.blacklist} 只黑名单股票和 ${counts.preference_groups} 项个人偏好。`;
       primary.disabled = false;
     } catch (error) { if (input.files[0] === file) status.textContent = error.message; }
   };
@@ -154,7 +155,7 @@ if (typeof document !== "undefined") {
         input.disabled = true;
         const result = await post("import", pending.value, pending.directory);
         status.textContent = result.already_imported ? "这份文件已经导入过，未重复添加记录。"
-          : `已新增 ${result.added_tags} 个标签归属、${result.added_notes} 条备注、${result.added_blacklist} 只黑名单股票和 ${result.added_preferences} 项个人偏好。${result.hierarchy_conflicts ? `有 ${result.hierarchy_conflicts} 个同名标签父级采用本机设置。` : ""}备份位置为 ${result.backup}。`;
+          : `已新增 ${result.added_tags} 个标签归属、${result.added_regions} 只股票的自定义省份、${result.added_notes} 条备注、${result.added_blacklist} 只黑名单股票和 ${result.added_preferences} 项个人偏好。${result.hierarchy_conflicts ? `有 ${result.hierarchy_conflicts} 个同名标签父级采用本机设置。` : ""}备份位置为 ${result.backup}。`;
         imported = true;
         close.textContent = "完成并刷新";
         close.onclick = () => location.reload();

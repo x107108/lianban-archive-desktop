@@ -28,15 +28,33 @@ def _fill_from_minutes(archive_path, day, stocks):
     path = intraday.store_path(archive_path)
     # Keep the daily caches' connection lifecycle so an empty WAL does not invalidate ETags.
     with closing(sqlite3.connect(path)) as conn:
-        for code, source, tail in conn.execute(
-            "SELECT code,source,json_extract(points_json,'$[#-2]','$[#-1]') FROM sessions "
-            "WHERE date=? AND status='ok' AND code IN (SELECT value FROM json_each(?))",
-            (day, json.dumps(missing)),
+        for code, source, stamp, tail in conn.execute(
+            "SELECT code,source,fetched_at,json_extract(points_json,'$[#-2]','$[#-1]') FROM sessions "
+            "WHERE date=? AND status='ok' AND fetched_at>=? AND code IN (SELECT value FROM json_each(?))",
+            (day, f"{day}T{intraday.CLOSE_RECHECK}", json.dumps(missing)),
         ):
             start, close = json.loads(tail)
             if start and start["time"] == "14:59" and close["time"] == "15:00":
-                stocks[code].update(start_price=start["price"], close=close["price"], source=source)
+                reference = stocks[code].get("reference_close")
+                if reference and round(close["price"] * 100) != round(reference * 100):
+                    continue
+                stocks[code].update(start_price=start["price"], close=close["price"], source=source, minute_checked_at=stamp)
                 stocks[code].pop("error", None)
+
+
+def _snapshot(day, payload):
+    snapshot = json.loads(payload)
+    # Legacy snapshots can contain a pre-close 15:00 placeholder even on an
+    # otherwise complete day. Reuse only independently verified historical
+    # quotes or a minute series read after the closing feed has settled.
+    for stock in snapshot.get("stocks", {}).values():
+        if (stock.get("source") and stock["source"] != SOURCE and "start_price" in stock
+                and stock.get("minute_checked_at", "") < f"{day}T{intraday.CLOSE_RECHECK}"):
+            for key in ("start_price", "close", "source", "minute_checked_at"):
+                stock.pop(key, None)
+            if snapshot["status"] == "ok":
+                snapshot["status"] = "partial"
+    return snapshot
 
 
 def cached(archive_path, day, *, include_minutes=False):
@@ -50,7 +68,7 @@ def cached(archive_path, day, *, include_minutes=False):
         row = conn.execute("SELECT payload FROM closing_speed_days WHERE date=?", (day,)).fetchone()
     if not row:
         return None
-    snapshot = json.loads(row[0])
+    snapshot = _snapshot(day, row[0])
     if include_minutes and snapshot["status"] != "ok" and snapshot.get("stocks"):
         stocks = snapshot["stocks"]
         _fill_from_minutes(archive_path, day, stocks)
@@ -235,11 +253,10 @@ class Collector:
                 path = intraday.store_path(self.archive_path)
                 if path.is_file():
                     with closing(sqlite3.connect(path)) as conn:
-                        conn.row_factory = sqlite3.Row
                         if conn.execute("SELECT 1 FROM sqlite_master WHERE name='closing_speed_days'").fetchone():
-                            fields = ",".join(f"json_extract(payload,'$.{field}') AS {field}" for field in SCHEDULE_FIELDS)
-                            self.scheduled_snapshots = {row["date"]: dict(row) for row in conn.execute(
-                                "SELECT date," + fields + " FROM closing_speed_days")}
+                            for day, payload in conn.execute("SELECT date,payload FROM closing_speed_days"):
+                                snapshot = _snapshot(day, payload)
+                                self.scheduled_snapshots[day] = {field: snapshot.get(field) for field in SCHEDULE_FIELDS}
             latest = dates[0]
             if latest not in self.scheduled_snapshots:
                 self._launch(latest)

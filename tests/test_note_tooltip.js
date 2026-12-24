@@ -58,5 +58,18 @@ const rows=[{occurred_at:"2026-10-25T22:00:01+08:00",content:"最新 <script>纯
   const none=context.showStockNoteTooltip(empty);pending[6].resolve({entries:[]});await none;
   assert.equal(tooltip.hidden,true,"stocks without note history have no tooltip");
   await context.showStockNoteTooltip(anchor("bad"));assert.equal(pending.length,7);
+  const preview=anchor("000001");
+  preview.dataset={notePreviewCode:"000001"};
+  const card=context.showStockNoteTooltip(preview);
+  pending.at(-1).resolve({entries:rows});await card;
+  assert.match(tooltip.innerHTML,/较早的备注也显示/);
+  const reader={showModal(){this.open=true;}},body={},title={};
+  context.$=id=>({"stock-note-tooltip":tooltip,"stock-note-reader":reader,"stock-note-reader-title":title,"stock-note-reader-body":body}[id]);
+  const reading=context.openStockNoteReader("000001");
+  assert.ok(reader.open && tooltip.hidden);
+  assert.equal(pending.at(-1).route, "/api/stock-note?code=000001");
+  pending.at(-1).resolve({name:"股票",entries:rows});await reading;
+  assert.equal(title.textContent,"股票 · 3 条备注");
+  assert.match(body.innerHTML,/&lt;script&gt;纯文本&lt;\/script&gt;\n完整第二行/);
   console.log("Full-history note tooltip: dates/content, empty entries, escaping, viewport bounds, refresh races, dismissal, failures and cleared summaries: passed.");
 })().catch(error=>{console.error(error);process.exitCode=1;});

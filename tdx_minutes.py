@@ -123,11 +123,13 @@ def _decode_session(payload):
     return previous_close, points
 
 
-def decode_prices(payload):
+def decode_prices(payload, *, require_volume=False):
     """A complete session has 240 records, ending at 14:59 and 15:00."""
     _, points = _decode_session(payload)
     if len(points) != 240:
         raise ValueError("通达信未提供完整交易日分时")
+    if require_volume and not points[-1][1]:
+        raise ValueError("收盘成交量待盘后复核")
     return {"start_price": points[-2][0] / 100, "close": points[-1][0] / 100}
 
 
@@ -152,8 +154,8 @@ def _history(symbol, day):
         raise
 
 
-def close_prices(symbol, day):
-    return decode_prices(_history(symbol, day))
+def close_prices(symbol, day, *, require_volume=False):
+    return decode_prices(_history(symbol, day), require_volume=require_volume)
 
 
 def index_history(symbol, day):

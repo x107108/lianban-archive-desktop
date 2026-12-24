@@ -52,7 +52,7 @@ const loader = vm.createContext({URLSearchParams, Date: {now: () => clock, parse
     if (pending) await pending;
     return {date: daily.date, cached: false};
   }});
-vm.runInContext(source.slice(source.indexOf('async function loadDate'), source.indexOf('function renderDate')), loader);
+vm.runInContext(source.slice(source.indexOf('function updateDateSector('), source.indexOf('function renderDate')), loader);
 (async () => {
   await loader.loadDate();
   assert.equal(requests.filter(r => r.channel === 'date-times').length, 1);

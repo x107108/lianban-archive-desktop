@@ -83,6 +83,21 @@ class PublicMarketTests(unittest.TestCase):
             with self.subTest(length=len(invalid)), self.assertRaises(ValueError):
                 tdx_minutes.decode_prices(invalid)
 
+    def test_close_auction_zero_volume_requires_a_post_close_recheck(self):
+        payload = pack("<H", 240) + bytes(4) + wire_integer(329) + bytes(2 + 239 * 3)
+        tencent = session(DAY, "1459 3.29 200", "1500 3.29 200")
+        with patch.object(market.db, "now_iso", return_value=DAY + "T15:00:01+08:00") as clock, \
+                patch.object(tdx_minutes, "_history", return_value=payload), \
+                patch.object(market, "minute_dates", return_value={DAY.replace("-", "")}), \
+                patch.object(market, "_minute_sessions", return_value=[tencent]) as fallback:
+            with self.assertRaisesRegex(ValueError, "待盘后复核"):
+                market.close_prices("sz000850", DAY)
+            fallback.assert_called_once()
+            tencent["data"] = ["1459 3.29 200", "1500 3.4 201"]
+            self.assertEqual(market.close_prices("sz000850", DAY)["close"], 3.4)
+            clock.return_value = DAY + "T15:05:00+08:00"
+            self.assertEqual(market.close_prices("sz000850", DAY)["close"], 3.29)
+
     def test_composite_source_prefers_dated_tdx_and_bounds_tencent_fallback(self):
         prices = {"start_price": 3.29, "close": 3.4}
         with patch.object(tdx_minutes, "close_prices", return_value=prices) as primary, \

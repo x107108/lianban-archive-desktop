@@ -70,7 +70,7 @@ for (const key of ["morning", "micro", "tail"]) {
   assert.match(element(`${key}-leaders`).innerHTML, /class="stock-tag">金融/);
   assert.match(element(`${key}-leaders`).innerHTML, /&lt;自定义&quot;标签&gt;/);
   assert.doesNotMatch(element(`${key}-leaders`).innerHTML, />黑名单</);
-  for (const text of ['blacklisted-stock', '>债<', 'YBGP', '>安徽<', '备注 &lt;纯文本&gt;', 'data-shareholder-code="000001"', 'data-edit-stock-tags="000001"', 'data-edit-stock-note="000001"']) {
+  for (const text of ['blacklisted-stock', '>债<', 'YBGP', '>安徽<', '备注 &lt;纯文本&gt;', 'data-shareholder-code="000001"', 'data-edit-stock-tags="000001"', 'data-note-preview-code="000001"', 'stock-card-footer', 'stock-card-edit']) {
     assert.ok(element(`${key}-leaders`).innerHTML.includes(text), `${key} must preserve the shared card's ${text}`);
   }
   assert.match(element(`${key}-leaders`).innerHTML, /class="date-leader-rank">1/);

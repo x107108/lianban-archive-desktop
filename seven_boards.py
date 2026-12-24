@@ -42,7 +42,8 @@ def source_revision(archive_path):
 
 def archive_runs(archive, cache, *, since=None):
     settings = db.get_settings(archive)
-    confirmed = {r[0] for r in archive.execute("SELECT date FROM days WHERE status='ok'")}
+    coverage = dict(archive.execute("SELECT date,status FROM days"))
+    confirmed = {day for day, status in coverage.items() if status == "ok"}
     calendar = sorted(confirmed | set(settings.get("calendar_dates") or []))
     index = {day: i for i, day in enumerate(calendar)}
     suspensions = {(row["date"], row["code"]) for row in archive.execute(
@@ -62,43 +63,60 @@ def archive_runs(archive, cache, *, since=None):
                 return {row["code"]: row for row in json.loads(saved[0])}, saved[1]
         return {}, ""
 
-    columns = "e.date,e.code,e.name,e.market,e.industry,e.boards,e.close,e.pct_change,e.first_time,e.open_times"
-    # A reconstructed height can differ from the source only when a verified halt joins two runs.
-    candidates = {r[0] for r in archive.execute("SELECT DISTINCT code FROM events WHERE boards IN (6,7)")}
-    candidates.update(code for _, code in suspensions)
-    if not candidates:
-        return [], set()
-    rows = [dict(row) for row in archive.execute(f"SELECT {columns} FROM events e "
-            "JOIN days d ON d.date=e.date AND d.status='ok' WHERE e.code IN (" +
-            ",".join("?" for _ in candidates) + ") ORDER BY e.code,e.date", tuple(candidates))]
+    # Start with the reported sixth/seventh boards. Only a verified halt
+    # can join two runs and change their heights, including later boards.
+    heights = {(code, day): boards for code, day, boards in archive.execute(
+        "SELECT code,date,boards FROM events WHERE boards IN (6,7)") if day in confirmed}
     by_code = {}
     for day, code in suspensions:
         by_code.setdefault(code, set()).add(day)
-    coverage = {row["date"]: row["status"] for row in archive.execute("SELECT date,status FROM days")}
-    heights = {(run["code"], row["date"]): row["boards"]
-               for run in observed_runs(rows, calendar, coverage, by_code) for row in run["dates"]}
-    events = {(row["code"], row["date"]): {**row, "boards": heights[row["code"], row["date"]]} for row in rows}
-    seeds = [row for row in events.values() if row["boards"] in (6, 7)]
+    if since:
+        # Include the preceding session: its sixth board may break on the
+        # first requested day. A halt there can carry an even older run in.
+        boundary = max((day for day in calendar if day < since), default=since)
+        active = {row[0] for row in archive.execute("SELECT DISTINCT code FROM events WHERE date>=?", (boundary,))}
+        active.update(code for day, code in suspensions if day == boundary)
+        heights = {key: height for key, height in heights.items() if key[0] in active}
+        by_code = {code: days for code, days in by_code.items() if code in active}
+    if by_code:
+        rows = archive.execute(
+            "SELECT code,date,boards,name FROM events WHERE code IN (" + ",".join("?" for _ in by_code) +
+            ") ORDER BY code,date", tuple(by_code))
+        confirmed_rows = (row for row in rows if row["date"] in confirmed)
+        for run in observed_runs(confirmed_rows, calendar, coverage, by_code):
+            if run["suspension_dates"]:
+                for row in run["dates"]:
+                    heights[run["code"], row["date"]] = row["boards"]
+
+    def event(code, day):
+        # Only load full price and timing fields for the days in a cycle.
+        row = archive.execute(
+            "SELECT date,code,name,market,industry,boards,close,pct_change,first_time,open_times "
+            "FROM events WHERE code=? AND date=?", (code, day)).fetchone()
+        if row:
+            return {**row, "boards": heights.get((code, day), row["boards"])}
+
     seventh, unchecked = [], set()
-    for row in seeds:
-        if row["boards"] == 7:
-            if row["date"] >= start:
-                seventh.append((dict(row), "resealed" if row["open_times"] else "sealed"))
+    for (code, trade_date), boards in heights.items():
+        if boards == 7 and trade_date >= start:
+            row = event(code, trade_date)
+            seventh.append((row, "resealed" if row["open_times"] else "sealed"))
+        if boards != 6:
             continue
-        next_index = index[row["date"]] + 1
-        while next_index < len(calendar) and (calendar[next_index], row["code"]) in suspensions:
+        next_index = index[trade_date] + 1
+        while next_index < len(calendar) and (calendar[next_index], code) in suspensions:
             next_index += 1
         if next_index == len(calendar):
             continue
         day = calendar[next_index]
         if day < refresh_start or day not in confirmed or archive.execute(
-                "SELECT 1 FROM events WHERE date=? AND code=?", (day, row["code"])).fetchone():
+                "SELECT 1 FROM events WHERE date=? AND code=?", (day, code)).fetchone():
             continue
         broken, source = broken_on(day)
         if source != BROKEN_POOL_SOURCE:
             unchecked.add(day)
-        if row["code"] in broken:
-            seventh.append((broken[row["code"]], "broken"))
+        if code in broken:
+            seventh.append((broken[code], "broken"))
 
     runs = []
     seventh.sort(key=lambda item: item[0]["code"])
@@ -111,25 +129,25 @@ def archive_runs(archive, cache, *, since=None):
                 i -= 1
             if i < 0 or calendar[i] not in confirmed:
                 break
-            row = events.get((final["code"], calendar[i]))
+            row = event(final["code"], calendar[i])
             if row is None or row["boards"] != 7 - offset:
                 break
-            board_days[6 - offset] = dict(row)
+            board_days[6 - offset] = row
         if outcome != "broken":
             for day in calendar[index[final["date"]] + 1:]:
                 if day not in confirmed:
                     break
                 if (day, final["code"]) in suspensions:
                     continue
-                row = events.get((final["code"], day))
+                row = event(final["code"], day)
                 if row and row["boards"] == len(board_days) + 1:
-                    board_days.append(dict(row))
+                    board_days.append(row)
                     continue
                 broken, source = broken_on(day) if not row else ({}, "")
                 if not row and day >= refresh_start and source != BROKEN_POOL_SOURCE:
                     unchecked.add(day)
                 failed = broken.get(final["code"]) if not row else None
-                attempt = dict(row) if row else failed or {"date": day, "code": final["code"]}
+                attempt = row or failed or {"date": day, "code": final["code"]}
                 board_days.append({**attempt, "terminal": "broken" if failed else "reset" if row else "unsealed"})
                 break
         if not since or board_days[-1]["date"] >= since:
@@ -150,6 +168,34 @@ def board_type(day, *, broken=False):
     return "t_shape" if day["open_times"] > 0 else "one_price"
 
 
+def _attach_prices(cache, runs, since=""):
+    tables = {r[0] for r in cache.execute("SELECT name FROM sqlite_master WHERE type='table'")} if cache else set()
+    openings = {row[:2]: row[2:] for row in cache.execute(
+        "SELECT date,code,open_price,previous_close,close,source FROM seven_openings WHERE date>=?", (since,))} if "seven_openings" in tables else {}
+    for run in runs:
+        for day in run["days"]:
+            if day is None or day["date"] < since:
+                continue
+            key = (day["date"], run["code"])
+            minute = cache.execute("SELECT previous_close,points_json,status,source FROM sessions WHERE date=? AND code=?", key).fetchone() if "sessions" in tables else None
+            history = cache.execute("SELECT previous_close,points_json,interval FROM seven_minutes WHERE date=? AND code=?", key).fetchone() if "seven_minutes" in tables else None
+            if minute and (minute[2] == "ok" or not history):
+                day.update(previous_close=minute[0], points=[[p["slot"], p["price"]] for p in json.loads(minute[1])],
+                           status=minute[2], minute_source=minute[3])
+            elif history:
+                interval = history[2]
+                day.update(previous_close=history[0], points=json.loads(history[1]), status="ok", interval=interval,
+                           minute_source="公开 1 分钟行情" if interval == 1 else "BaoStock 5 分钟行情")
+            opening = openings.get(key)
+            if (opening and day.get("points") and day["points"][0][0] > 0
+                    and abs(opening[1] - day["previous_close"]) <= max(0.02, opening[1] * 0.0005)
+                    and day["points"][-1][0] == 240
+                    and abs(opening[2] - day["points"][-1][1]) <= max(0.02, opening[2] * 0.0005)):
+                day.update(open_price=opening[0], opening_source=opening[3])
+            if day.get("terminal") == "unsealed" and day.get("status") == "ok":
+                day["pct_change"] = round((day["points"][-1][1] / day["previous_close"] - 1) * 100, 2)
+
+
 def view(archive_path, *, exclude_st=True, exclude_gem=True, exclude_bse=True, include_notes=True):
     path = intraday.store_path(archive_path)
     cached = closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) if path.is_file() else nullcontext()
@@ -163,9 +209,7 @@ def view(archive_path, *, exclude_st=True, exclude_gem=True, exclude_bse=True, i
         db.enrich_industries(archive, runs)
         board_types = [dict.fromkeys(("one_price", "t_shape", "intraday", "broken", "unknown", "opened"), 0) for _ in range(7)]
         board_types_by_year = {year: [counts.copy() for counts in board_types] for year in yearly_sealed}
-        tables = {r[0] for r in cache.execute("SELECT name FROM sqlite_master WHERE type='table'")} if cache else set()
-        openings = {row[:2]: row[2:] for row in cache.execute(
-            "SELECT date,code,open_price,previous_close,close,source FROM seven_openings")} if "seven_openings" in tables else {}
+        _attach_prices(cache, runs)
         for run in runs:
             run["initials"] = db.stock_initials(run["name"])
             summaries = [board_types]
@@ -182,26 +226,6 @@ def view(archive_path, *, exclude_st=True, exclude_gem=True, exclude_bse=True, i
                         summary[board][kind] += 1
                         if opened:
                             summary[board]["opened"] += 1
-                if day is None:
-                    continue
-                key = (day["date"], run["code"])
-                minute = cache.execute("SELECT previous_close,points_json,status,source FROM sessions WHERE date=? AND code=?", key).fetchone() if "sessions" in tables else None
-                history = cache.execute("SELECT previous_close,points_json,interval FROM seven_minutes WHERE date=? AND code=?", key).fetchone() if "seven_minutes" in tables else None
-                if minute and (minute[2] == "ok" or not history):
-                    day.update(previous_close=minute[0], points=[[p["slot"], p["price"]] for p in json.loads(minute[1])],
-                               status=minute[2], minute_source=minute[3])
-                elif history:
-                    interval = history[2]
-                    day.update(previous_close=history[0], points=json.loads(history[1]), status="ok", interval=interval,
-                               minute_source="公开 1 分钟行情" if interval == 1 else "BaoStock 5 分钟行情")
-                opening = openings.get(key)
-                if (opening and day.get("points") and day["points"][0][0] > 0
-                        and abs(opening[1] - day["previous_close"]) <= max(0.02, opening[1] * 0.0005)
-                        and day["points"][-1][0] == 240
-                        and abs(opening[2] - day["points"][-1][1]) <= max(0.02, opening[2] * 0.0005)):
-                    day.update(open_price=opening[0], opening_source=opening[3])
-                if day.get("terminal") == "unsealed" and day.get("status") == "ok":
-                    day["pct_change"] = round((day["points"][-1][1] / day["previous_close"] - 1) * 100, 2)
             if not include_notes:
                 run.pop("note")
     return {"rows": runs, "total": len(runs), "board_types": board_types, "board_types_by_year": board_types_by_year,
@@ -270,16 +294,18 @@ def baostock_openings(grouped):
                     print(f"777 开盘价 {trade_date} {code}: {exc}", flush=True)
 
 
-def collect_openings(archive_path, *, recent=False, five_minute=False):
+def collect_openings(archive_path, *, recent=False, five_minute=False, runs=None):
     """Keep the independently dated opening price without altering cached minute samples."""
 
     since = (datetime.now(db.TZ).date() - timedelta(days=14)).isoformat() if recent else ""
-    data = view(archive_path, exclude_st=False, exclude_gem=False, exclude_bse=False, include_notes=False)
-    with closing(db.connect(archive_path)) as archive:
+    with closing(db.connect(archive_path)) as archive, closing(intraday.connect(intraday.store_path(archive_path))) as cache:
+        if runs is None:
+            runs, _ = archive_runs(archive, cache, since=since)
+        _attach_prices(cache, runs, since)
         calendar = sorted(set(db.get_settings(archive).get("calendar_dates") or []) |
                           {row[0] for row in archive.execute("SELECT date FROM days WHERE status='ok'")})
     indices = {day: i for i, day in enumerate(calendar)}
-    pending = {(day["date"], run["code"]): day for run in data["rows"] for day in run["days"]
+    pending = {(day["date"], run["code"]): day for run in runs for day in run["days"]
                if day and day["date"] >= since and day.get("points") and day["points"][0][0] > 0
                and day["points"][-1][0] == 240 and not day.get("open_price")}
     grouped = {}
@@ -362,10 +388,13 @@ def collect(archive_path, *, recent=False, five_minute=False):
             print(f"777 破板池 {day}: {exc}", flush=True)
 
     with closing(db.connect(archive_path)) as archive, closing(intraday.connect(intraday.store_path(archive_path))) as cache:
-        _, unchecked = archive_runs(archive, cache, since=since)
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            list(pool.map(broken, sorted(unchecked, reverse=True)))
         runs, unchecked = archive_runs(archive, cache, since=since)
+        if unchecked:
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                list(pool.map(broken, sorted(unchecked, reverse=True)))
+            runs, unchecked = archive_runs(archive, cache, since=since)
+        if not runs:
+            return
         ready = {tuple(row) for row in cache.execute("SELECT date,code FROM seven_minutes WHERE interval<=? "
                      "UNION SELECT date,code FROM sessions WHERE status='ok'", (5 if five_minute else 1,))}
         pending = {(day["date"], day["code"]): day for run in runs for day in run["days"]
@@ -373,7 +402,7 @@ def collect(archive_path, *, recent=False, five_minute=False):
                    and (day["date"], day["code"]) not in ready}
         print(f"777 周期 {len(runs)}，待核对破板日期 {len(unchecked)}，待补分时 {len(pending)}", flush=True)
         if not pending:
-            collect_openings(archive_path, recent=recent, five_minute=five_minute)
+            collect_openings(archive_path, recent=recent, five_minute=five_minute, runs=runs)
             return
 
         def save(rows):
@@ -386,7 +415,7 @@ def collect(archive_path, *, recent=False, five_minute=False):
                                       "WHERE excluded.interval < seven_minutes.interval", row)
                     saved += 1
             print(f"777 分时已补 {saved}/{len(pending)}", flush=True)
-            collect_openings(archive_path, recent=recent, five_minute=five_minute)
+            collect_openings(archive_path, recent=recent, five_minute=five_minute, runs=runs)
 
         if five_minute:
             save(five_minute_prices(pending.values(), cache))

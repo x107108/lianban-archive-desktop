@@ -163,6 +163,12 @@
   .minute-list-heading h2 { @apply text-headline-medium; }
   .minute-compare-filter { padding-block: 12px; }
   .minute-compare-filter input[type=search] { height: 36px; padding: 8px 10px; background: var(--color-background-secondary-default); border-radius: 10px; }
+  .minute-stock-search { position: relative; }
+  #minute-compare-search { padding-inline-end: 40px; }
+  #minute-compare-search::-webkit-search-cancel-button { display: none; }
+  #minute-compare-search:placeholder-shown + #minute-search-clear { display: none; }
+  #minute-search-clear { color: var(--color-button-ghost-foreground); }
+  #minute-search-clear:hover { background: var(--color-accent-50); }
   .minute-compare-filter p { color: var(--color-text-secondary); }
   .minute-stock-row { border-radius: 10px; border-color: transparent; }
   .minute-stock-row:hover { background: var(--color-background-secondary-default); }

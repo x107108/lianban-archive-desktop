@@ -151,16 +151,28 @@ def save_batch(conn, codes, records_by_scope, *, keep_unavailable=False):
         if unavailable and not keep_unavailable:
             raise ValueError(f"{min(unavailable)} 股东资料缺失或倒退，保留缓存")
         eligible = set(codes) - unavailable
+        # Daily checks usually return the same quarterly disclosures. Compare
+        # before taking the archive's write lock, including same-date corrections.
+        columns = "code,scope,holder_key,holder_name,holder_type,report_date,holding_ratio,holding_shares"
+        previous = {row[:3]: row[3:] for row in conn.execute(
+            f"SELECT {columns} FROM stock_shareholders WHERE code IN ({placeholders})", codes)
+            if row[0] in eligible and row[1] in records_by_scope}
+        current = {}
         for scope, records in records_by_scope.items():
             latest = latest_by_scope[scope]
-            for code in eligible:
-                conn.execute("DELETE FROM stock_shareholders WHERE code=? AND scope=?", (code, scope))
-                conn.execute("INSERT INTO shareholder_profiles(code,scope,report_date,source,fetched_at,ratio_checked,shares_checked) VALUES (?,?,?,?,?,1,1) ON CONFLICT(code,scope) DO UPDATE SET "
-                             "report_date=excluded.report_date,source=excluded.source,fetched_at=excluded.fetched_at,ratio_checked=1,shares_checked=1",
-                             (code, scope, latest.get(code), SOURCE, fetched_at))
-            conn.executemany("INSERT OR IGNORE INTO stock_shareholders(code,scope,holder_key,holder_name,holder_type,report_date,holding_ratio,holding_shares) VALUES (?,?,?,?,?,?,?,?)",
-                [(r["code"], scope, r["holder_key"], r["holder_name"], r["holder_type"], r["report_date"], r.get("holding_ratio"), r.get("holding_shares"))
-                 for r in records if r["code"] in eligible and r["report_date"] == latest[r["code"]]])
+            for r in records:
+                if r["code"] in eligible and r["report_date"] == latest[r["code"]]:
+                    current.setdefault((r["code"], scope, r["holder_key"]),
+                                       (r["holder_name"], r["holder_type"], r["report_date"],
+                                        r.get("holding_ratio"), r.get("holding_shares")))
+        changed = [key + values for key, values in current.items() if previous.get(key) != values]
+        removed = previous.keys() - current.keys()
+        conn.executemany("INSERT INTO shareholder_profiles(code,scope,report_date,source,fetched_at,ratio_checked,shares_checked) VALUES (?,?,?,?,?,1,1) ON CONFLICT(code,scope) DO UPDATE SET "
+                         "report_date=excluded.report_date,source=excluded.source,fetched_at=excluded.fetched_at,ratio_checked=1,shares_checked=1",
+                         [(code, scope, latest.get(code), SOURCE, fetched_at)
+                          for scope, latest in latest_by_scope.items() for code in eligible])
+        conn.executemany("DELETE FROM stock_shareholders WHERE code=? AND scope=? AND holder_key=?", removed)
+        conn.executemany(f"INSERT OR REPLACE INTO stock_shareholders({columns}) VALUES (?,?,?,?,?,?,?,?)", changed)
     return unavailable
 
 

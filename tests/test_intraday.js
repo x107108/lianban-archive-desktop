@@ -13,6 +13,7 @@ function $(id) {
   if (!elements.has(id)) {
     const element = {value: "", textContent: "", hidden: false, scrollTop: 0, listeners: new Map(),
     addEventListener(type, listener) {this.listeners.set(type, listener);},
+    dispatchEvent(event) {this.listeners.get(event.type)?.(event);},
     append(...nodes) {nodes.forEach(node => {node.parentElement = this;});},
     classList: {toggle(name, force) {this[name] = force;}}, getComputedTextLength() {return this.textContent.length * 8;}, setAttribute(k,v) {this[k] = v;}, getAttribute(k) {return this[k];}, removeAttribute(k) {delete this[k];},
     setCustomValidity() {}, focus() {this.focused = true;}, scrollIntoView() {this.scrolled = true;}, querySelector(selector) {
@@ -84,7 +85,7 @@ let held, visits = [], availableDates = ["2026-10-21", "2026-10-20"];
 const location = {pathname: "/", search: ""};
 const storage = new Map();
 const context = vm.createContext({
-  $, location, URLSearchParams, Option: function(label, value) {this.text = label; this.value = value;},
+  $, location, URLSearchParams, Event, Option: function(label, value) {this.text = label; this.value = value;},
   localStorage: {getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value)},
   document: {documentElement: {classList: {toggle() {}}}},
   state: {tab: "date", requests: {}, intradayDate: "2026-10-21", meta: {}, intradayData: {rows, total: 2}},
@@ -308,7 +309,17 @@ const hasLine = code => $("minute-chart").innerHTML.includes(`data-minute-price-
   $("minute-compare-search").value = "600";
   context.renderMinuteList();
   assert.deepEqual(visualCodes(), ["600004", "600002", "600001", "600003", "600005"], "search keeps its normal ranking and excludes a non-matching selected stock");
-  $("minute-compare-search").value = "";
+  context.state.intradayData.rows.push({code: "301001", name: "创业样本", boards: 0, market: "创业板"});
+  $("minute-compare-search").value = "301001";
+  context.renderMinuteList();
+  assert.deepEqual(visualCodes(), ["301001"], "GEM stocks are searchable even without a board streak");
+  load('$("minute-compare-search").addEventListener("input"', '$("minute-stock-list").addEventListener("scroll"');
+  $("minute-search-clear").listeners.get("click")();
+  assert.equal($("minute-compare-search").value, "");
+  assert.ok($("minute-compare-search").focused);
+  assert.equal(visualCodes().length, 7);
+  assert.deepEqual(Array.from(context.state.minuteCompareCodes), ["000001"]);
+  context.state.intradayData.rows.pop();
   context.state.minuteListLimit = 1;
   context.renderMinuteList();
   assert.deepEqual(visualCodes(), ["000001"], "a selected ordinary stock remains visible before pagination");
@@ -474,7 +485,7 @@ const hasLine = code => $("minute-chart").innerHTML.includes(`data-minute-price-
   const sharedComparison = new URLSearchParams(location.search);
   assert.equal(sharedComparison.has("timeline_gem"), false);
   assert.equal(sharedComparison.get("minute_compare"), "300001,600001");
-  assert.ok(!context.minuteRows().some(row => row.code === "300001"), "the combined picker stays main-board-only even when the timeline includes GEM");
+  assert.ok(!context.minuteRows().some(row => row.code === "300001"), "timeline-only rows do not get inserted into the stock directory");
   assert.match($("minute-compare-legend").innerHTML, /创业测试/);
 
   const comparisonURL = location.search;
@@ -558,6 +569,13 @@ const hasLine = code => $("minute-chart").innerHTML.includes(`data-minute-price-
   assert.match(volumeNodes[1].reading.textContent, /09:25 \/ 09:30 · 3 手/);
   assert.equal(context.minuteDisplayPoint(base, points[0]).volume, 0, "auction volume is not counted twice");
   assert.equal(base.points[0].volume, 100, "chart drawing keeps original volume");
+  const rounded = {auction: {rounded_opening: true, points: [
+    {time: "09:25", price: 10.25, volume: 7000650, amount: 71756662.5}]}};
+  const snapshot = {time: "09:30", price: 10.25, volume: 7000600, amount: 71756150};
+  const display = context.minuteDisplayPoint(rounded, snapshot);
+  assert.deepEqual([display.volume, display.amount], [0, 0]);
+  assert.equal(context.minuteDisplayPoint(rounded, rounded.auction.points[0]).volume, 7000650);
+  assert.equal(context.minuteDisplayPoint(rounded, {...snapshot, time: "09:31"}).volume, 7000600);
   const auctionVertex = context.state.minuteChartScale.priceSeries[0].vertices[0];
   const hit = context.minutePriceHit(x(0), auctionVertex.y, 1, 1);
   assert.equal(hit.point.time, "09:25");
@@ -1049,7 +1067,7 @@ const hasLine = code => $("minute-chart").innerHTML.includes(`data-minute-price-
   assert.equal($("minute-sector-panel").hidden, true);
   assert.ok(!hasLine(`sector:${lithium.code}`));
 
-  console.log("Grouped volumes, shared scale, independent auction points, no double counting, missing auctions, on-demand POST races/read-only guards and bounded main-board lists: passed.");
+  console.log("Grouped volumes, shared scale, independent auction points, no double counting, missing auctions, on-demand POST races/read-only guards and bounded stock lists: passed.");
   console.log("Minute calendar: full calendar navigation, selected-date-only collection, retained selections, non-trading day guards and cache reuse: passed.");
   console.log("Multi-stock comparison: return-normalized paths, multiple peers, separate requests, independent series, selected-node stability, missing data, errors and date/cancellation races: passed.");
   console.log("Minute loading: stable list nodes/scroll, retained charts and failed series, duplicate selection and stale replies: passed.");

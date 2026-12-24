@@ -15,7 +15,8 @@ import seven_revisions
 
 EASTMONEY_URL = "https://push2his.eastmoney.com/api/qt/stock/trends2/get"
 TENCENT_URL = "https://web.ifzq.gtimg.cn/appstock/app/day/query"
-SCOPE = "沪深 A 股主板。按所选交易日的证券简称筛除 ST、*ST，无当日记录时使用目录简称。未缓存个股选中后按需采集。"
+CLOSE_RECHECK = "15:05:00"
+SCOPE = "沪深 A 股主板及创业板。按所选交易日的证券简称筛除 ST、*ST，无当日记录时使用目录简称。未缓存个股选中后按需采集。"
 
 
 def store_path(archive_path):
@@ -35,6 +36,7 @@ def connect(path):
             raw_path TEXT NOT NULL, previous_close REAL NOT NULL,
             points_json TEXT NOT NULL, PRIMARY KEY(date,code)
         );
+        CREATE INDEX IF NOT EXISTS sessions_overview ON sessions(date,code,status,source,json_array_length(points_json));
         CREATE TABLE IF NOT EXISTS attempts (
             date TEXT NOT NULL, code TEXT NOT NULL, checked_at TEXT NOT NULL,
             error TEXT NOT NULL, PRIMARY KEY(date,code)
@@ -133,6 +135,11 @@ def previous_close(event):
 
 
 def validate_points(points, event):
+    # A feed may label its next, unfinished bucket 15:00 before the closing match.
+    if points and points[-1]["time"] == "15:00":
+        now = datetime.now(db.TZ)
+        if now.hour < 15 and now.date().isoformat() == event["date"]:
+            points.pop()
     if not points:
         raise ValueError("来源未返回该交易日的分时数据")
     times, slots = set(), set()
@@ -157,6 +164,14 @@ def validate_points(points, event):
     status = "ok" if not missing else "partial"
     note = "241 个交易分钟已覆盖" if not missing else f"缺少 {missing} 个交易分钟，按实际返回展示，未补造数据"
     return status, note
+
+
+def tencent_rounded_opening(source, point, match):
+    """Tencent reports the opening match in whole lots and its value to the yuan."""
+    return (source == "腾讯财经分时" and point["time"] == "09:30"
+            and point["price"] == match["price"] and point["volume"] > 0 and point["volume"] % 100 == 0
+            and 0 < abs(match["volume"] - point["volume"]) < 100
+            and abs(point["amount"] - round(point["price"] * point["volume"], 2)) <= .5)
 
 
 def normalize_eastmoney(payload, event):
@@ -188,7 +203,8 @@ def normalize_tencent(payload, event):
     symbol = stock_symbol(event["code"])
     if not isinstance(payload, dict) or payload.get("code") != 0 or symbol not in payload.get("data", {}):
         raise ValueError("腾讯返回状态或股票代码不一致")
-    days = payload["data"][symbol].get("data", [])
+    data = payload["data"][symbol]
+    days = data.get("data", [])
     day = next((item for item in days if item.get("date") == event["date"].replace("-", "")), None)
     if day is None:
         available = sorted({item["date"] for item in days if isinstance(item, dict) and re.fullmatch(r"\d{8}", str(item.get("date", "")))})
@@ -208,16 +224,27 @@ def normalize_tencent(payload, event):
         points.append({"time": clock, "price": cells[1], "volume": volume - last_volume,
                        "amount": amount - last_amount, "average": amount / volume if volume else None})
         last_volume, last_amount = volume, amount
+    # The quote may still be pre-close even when the response arrived after 15:00.
+    # It only describes its own date. After-hours trades can change the quote's total volume.
+    quote = data.get("qt", {}).get(symbol, [])
+    stamp = str(quote[30]) if len(quote) > 30 else ""
+    if points and points[-1]["time"] == "15:00" and stamp[:8] == day["date"] and re.fullmatch(r"\d{14}", stamp):
+        clock = stamp[8:]
+        if (clock < "150000" or (quote[3] and number(quote[3]) != number(points[-1]["price"]))
+                or (clock < "150500" and quote[6] and number(quote[6]) * 100 != last_volume)):
+            points.pop()
     return points
 
 
 def save_session(conn, event, points, source, raw_path):
     status, note = validate_points(points, event)
-    prior = conn.execute("SELECT status,points_json FROM sessions WHERE date=? AND code=?", (event["date"], event["code"])).fetchone()
+    prior = conn.execute("SELECT status,points_json,fetched_at FROM sessions WHERE date=? AND code=?", (event["date"], event["code"])).fetchone()
     if prior and prior["status"] == "ok" and status != "ok":
         return False
     # A complete session can label the lunch boundary 11:30 instead of 13:00.
-    if prior and (status != "ok" or prior["status"] == "ok"):
+    stamp = db.now_iso()
+    cutoff = f"{event['date']}T{CLOSE_RECHECK}"
+    if prior and (status != "ok" or prior["status"] == "ok" and not prior["fetched_at"] < cutoff <= stamp):
         prior_times = {p["time"] for p in json.loads(prior["points_json"])}
         if not prior_times.issubset({p["time"] for p in points}):
             return False
@@ -225,7 +252,7 @@ def save_session(conn, event, points, source, raw_path):
         conn.execute("""INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(date,code) DO UPDATE SET
             source=excluded.source,status=excluded.status,note=excluded.note,fetched_at=excluded.fetched_at,
             raw_path=excluded.raw_path,previous_close=excluded.previous_close,points_json=excluded.points_json""",
-            (event["date"], event["code"], source, status, note, db.now_iso(), str(raw_path),
+            (event["date"], event["code"], source, status, note, stamp, str(raw_path),
              previous_close(event), json.dumps(points, ensure_ascii=False, allow_nan=False)))
         conn.execute("DELETE FROM attempts WHERE date=? AND code=?", (event["date"], event["code"]))
         conn.execute("INSERT INTO session_context VALUES (?,?,?,?) ON CONFLICT(date,code) DO UPDATE SET stock_json=excluded.stock_json,reference_basis=excluded.reference_basis",
@@ -262,7 +289,11 @@ def is_mainboard(code):
     return bool(re.fullmatch(r"(?:00|60)\d{4}", str(code)))
 
 
-def catalog(archive_path):
+def in_stock_picker(code):
+    return is_mainboard(code) or bool(re.fullmatch(r"(?:300|301)[0-9]{3}", str(code)))
+
+
+def catalog(archive_path, *, code=None):
     path = store_path(archive_path)
     if not path.is_file():
         return []
@@ -270,6 +301,8 @@ def catalog(archive_path):
         conn.row_factory = sqlite3.Row
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='universe'").fetchone():
             return []
+        if code is not None:
+            return [dict(row) for row in conn.execute("SELECT * FROM universe WHERE code=?", (code,))]
         return [dict(row) for row in conn.execute("SELECT * FROM universe ORDER BY code")]
 
 
@@ -303,6 +336,17 @@ def trading_dates(conn, *, include_live=False):
         known.update(live_pool.metadata(conn)["dates"])
     today = datetime.now(db.TZ).date().isoformat()
     return sorted((day for day in known if isinstance(day, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) and day <= today), reverse=True)
+
+
+def is_trading_day(conn, day, *, include_live=False):
+    """Check the selected date without building the full picker on each stock change."""
+    if day > datetime.now(db.TZ).date().isoformat():
+        return False
+    if conn.execute("SELECT 1 FROM days WHERE date=? AND status='ok'", (day,)).fetchone():
+        return True
+    if day in (db.get_settings(conn).get("calendar_dates") or []):
+        return True
+    return include_live and day in live_pool.metadata(conn)["dates"]
 
 
 def broken_pool_view(archive_path, day, *, include_fallback=False):
@@ -347,7 +391,7 @@ def halted_codes(conn, day):
         "UNION SELECT code FROM verified_suspension_days WHERE date=?", (day, day))}
 
 
-def overview(archive_path, day=None, *, include_live=False):
+def overview(archive_path, day=None, *, include_live=False, picker=False):
     if day:
         validate_day(day)
     universe = catalog(archive_path)
@@ -364,11 +408,13 @@ def overview(archive_path, day=None, *, include_live=False):
                                **{k: r[k] for k in ("code", "name", "market")}}
                    for r in universe} if selected else {}
         for code, event in events.items():
-            if is_mainboard(code):
+            if in_stock_picker(code):
                 members[code] = {**members.get(code, {}), **event}
         rows = [r for r in members.values() if not db.is_st_name(r["name"])]
-        for start in range(0, len(rows), 250):
-            db.enrich_industries(conn, rows[start:start + 250])
+        # The picker only lists symbols. The selected chart already returns its full profile.
+        if not picker:
+            for start in range(0, len(rows), 500):
+                db.enrich_industries(conn, rows[start:start + 500])
         halted = halted_codes(conn, selected)
         pool = conn.execute("SELECT status,source FROM days WHERE date=?", (selected,)).fetchone()
     sessions, errors = _cached(archive_path, day=selected) if selected else ({}, {})
@@ -386,7 +432,7 @@ def overview(archive_path, day=None, *, include_live=False):
     return {"date": selected, "dates": dates, "rows": rows, "total": len(rows),
             "halted": sum(r["status"] == "halted" for r in rows),
             "ready": sum(r["status"] == "ok" for r in rows), "partial": sum(r["status"] == "partial" for r in rows),
-            "missing": sum(r["status"] == "missing" for r in rows), "scope_note": SCOPE if universe else "主板目录尚未同步，当前仅展示本地已收录的非 ST 主板个股。",
+            "missing": sum(r["status"] == "missing" for r in rows), "scope_note": SCOPE if universe else "股票目录尚未同步，当前仅展示本地已收录的非 ST 主板及创业板个股。",
             "provisional": bool(snapshot),
             "broken_pool": {key: value for key, value in broken.items() if key != "rows"},
             "catalog_complete": bool(universe), "catalog_fetched_at": universe[0]["fetched_at"] if universe else None,
@@ -397,7 +443,7 @@ def stock_view(archive_path, day, code, *, include_live=False, cached_match=Fals
     validate_day(day)
     if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
         raise ValueError("请输入六位股票代码")
-    member = next((r for r in catalog(archive_path) if r["code"] == code), None)
+    member = next(iter(catalog(archive_path, code=code)), None)
     if cached_match:
         path = store_path(archive_path)
         if path.is_file():
@@ -407,7 +453,7 @@ def stock_view(archive_path, day, code, *, include_live=False, cached_match=Fals
                     if context:
                         member = json.loads(context[0])
     with closing(db.connect(archive_path)) as conn:
-        if day not in trading_dates(conn, include_live=include_live):
+        if not is_trading_day(conn, day, include_live=include_live):
             raise ValueError("该日期不在项目已知交易日历中，请选择交易日")
         row = conn.execute("SELECT date,code,name,boards,close,pct_change,first_time,last_time,industry FROM events WHERE date=? AND code=?", (day, code)).fetchone()
         snapshot = live_pool.snapshot(conn, day) if include_live else None
@@ -425,7 +471,7 @@ def stock_view(archive_path, day, code, *, include_live=False, cached_match=Fals
             row["initials"] = db.stock_initials(row["name"])
             row["blacklisted"] = conn.execute("SELECT 1 FROM stock_blacklist WHERE code=?", (code,)).fetchone() is not None
     if row is None:
-        raise ValueError("该股票不在沪深主板目录或本地分时档案中")
+        raise ValueError("该股票不在分时股票目录或本地分时档案中")
     broken = next((stock for stock in minute_broken_pool(archive_path, day)["rows"] if stock["code"] == code), None)
     if not row["boards"] and broken:
         row.update(broken)
@@ -449,6 +495,9 @@ def stock_view(archive_path, day, code, *, include_live=False, cached_match=Fals
                 if context:
                     result["reference_basis"] = context[0]
     result["auction"] = auction_view(archive_path, day, code)
+    matches = result["auction"]["points"]
+    if result["points"] and matches and tencent_rounded_opening(result["source"], result["points"][0], matches[0]):
+        result["auction"]["rounded_opening"] = True
     current = datetime.now(db.TZ)
     today = current.date().isoformat()
     ended = day < today or (day == today and current.time() >= time(15))

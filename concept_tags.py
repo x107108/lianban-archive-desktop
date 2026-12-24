@@ -305,9 +305,11 @@ def refresh(path=db.DEFAULT_DB, *, force=False, workers=4, progress=None):
             codes = [r[0] for r in conn.execute("SELECT code FROM stocks ORDER BY last_seen DESC,code")]
             db.set_settings(conn, concept_status="updating", concept_requested=len(codes))
         report = {"source": SOURCE, "started_at": db.now_iso(), "requested": len(codes), "rows": []}
+        report_path = root / "last-report.json"
+        next_report = 0
         batch = []
         stop = threading.Event()
-        with ThreadPoolExecutor(max_workers=max(1, min(workers, 8))) as executor:
+        with closing(db.connect_initialized(path)) as conn, ThreadPoolExecutor(max_workers=max(1, min(workers, 8))) as executor:
             jobs = {executor.submit(collect_stock, root, code, force, stop): code for code in codes}
             for future in as_completed(jobs):
                 row = future.result()
@@ -316,13 +318,15 @@ def refresh(path=db.DEFAULT_DB, *, force=False, workers=4, progress=None):
                     batch.append(row)
                 done = len(report["rows"])
                 if done % 50 == 0 or done == len(codes):
-                    with closing(db.connect(path)) as conn:
-                        db.save_default_tags(conn, batch, SOURCE)
-                        db.set_settings(conn, concept_completed=done)
+                    db.save_default_tags(conn, batch, SOURCE)
+                    db.set_settings(conn, concept_completed=done)
                     batch.clear()
-                    report_path = root / "last-report.json"
-                    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-                    if progress:
+                    # Cached batches can finish milliseconds apart. Keep reporting
+                    # each one above without repeatedly formatting the entire file.
+                    if done < len(codes) and time.monotonic() >= next_report:
+                        report_path.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+                        next_report = time.monotonic() + 2
+                    if progress and done < len(codes):
                         progress(done, len(codes))
         errors = sum(r["status"] in ("error", "deferred") for r in report["rows"])
         with closing(db.connect(path)) as conn:
@@ -331,11 +335,13 @@ def refresh(path=db.DEFAULT_DB, *, force=False, workers=4, progress=None):
         report.update(finished_at=db.now_iso(), errors=errors, resolved=len(saved_defaults),
                       unavailable=sum(r["status"] == "unavailable" for r in report["rows"]),
                       tagged=sum(bool(tags) for tags in saved_defaults))
-        (root / "last-report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         with closing(db.connect(path)) as conn:
             db.set_settings(conn, default_tag_mode="concept_intersection", concept_source=SOURCE,
                             concept_status="partial" if errors else "ok", concept_fetched_at=db.now_iso(),
                             concept_errors=errors, concept_tagged=report["tagged"], concept_unavailable=report["unavailable"])
+        if progress and codes:
+            progress(len(codes), len(codes))
         return report
 
 

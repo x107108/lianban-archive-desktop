@@ -303,6 +303,27 @@ class ClosingSpeedTests(unittest.TestCase):
                 collector.wait()
                 members.assert_not_called()
 
+    def test_restart_rechecks_only_unverified_minute_prices_from_the_legacy_cache(self):
+        stocks = directory(("000850", "华茂股份"), ("000001", "样本首板"))
+        stocks["000850"].update(start_price=3.29, close=3.29, source="腾讯财经分时")
+        stocks["000001"].update(start_price=10, close=11, source="腾讯财经分时",
+                                minute_checked_at=DAY + "T15:05:00+08:00")
+        speed.save(self.archive, DAY, {"scope": speed.SCOPE, "status": "ok", "stocks": stocks,
+                                      "fetched_at": DAY + "T15:00:01+08:00", "catalog_as_of": DAY})
+        early = speed.cached(self.archive, DAY)
+        self.assertEqual(early["status"], "partial")
+        self.assertNotIn("start_price", early["stocks"]["000850"])
+        with local_clock(datetime.fromisoformat(DAY + "T15:06:00+08:00")), source({DAY: stocks}) as (members, quote):
+            collector = speed.Collector(self.archive)
+            collector.check_scheduled()
+            collector.wait()
+            members.assert_not_called()
+            quote.assert_called_once_with("sz000850", DAY)
+        settled = speed.cached(self.archive, DAY)
+        self.assertEqual(settled["status"], "ok")
+        self.assertEqual(settled["stocks"]["000850"]["close"], 3.4)
+        self.assertEqual(settled["stocks"]["000001"]["close"], 11)
+
     def test_expired_source_window_keeps_confirmed_same_day_prices(self):
         dated = directory(("000001", "已确认样本"), ("301001", "缺失样本"))
         dated["000001"].update(PRICES)

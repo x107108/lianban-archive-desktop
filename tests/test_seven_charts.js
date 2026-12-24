@@ -9,6 +9,20 @@ const context = vm.createContext({
   numberValue: (value, digits) => Number(value).toFixed(digits),
 });
 vm.runInContext(source.slice(source.indexOf("function sevenChartHTML"), source.indexOf("function renderSevenRun")), context);
+// A mobile viewport resize must not navigate from search to the seven-board page.
+const viewport = {scrollWidth: 600, clientWidth: 330, scrollLeft: 50};
+const scrollbar = {hidden: true, firstElementChild: {style: {}}};
+const resize = vm.createContext({state: {tab: "date"}, $: id => id === "seven-scroll" ? viewport : scrollbar});
+vm.runInContext(source.slice(source.indexOf("function updateSevenScrollbar()"), source.indexOf("function renderSevenTypes(")), resize);
+resize.updateSevenScrollbar();
+assert.equal(resize.state.tab, "date");
+assert.equal(scrollbar.hidden, true);
+resize.state.tab = "seven";
+resize.updateSevenScrollbar();
+assert.equal(scrollbar.hidden, false);
+assert.equal(scrollbar.scrollLeft, 50);
+assert.equal(scrollbar.firstElementChild.style.width, "600px");
+
 const day = {
   date: "2026-09-04", previous_close: 14.14, open_price: 14.22,
   points: [[1, 15.50], [2, 15.55], [3, 15.55]],

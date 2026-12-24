@@ -84,7 +84,7 @@ function anchor(code){return {dataset:{shareholderCode:code},isConnected:true,at
   assert.ok(empty.includes("暂未获取成功")&&empty.includes("暂不标记同涨停"));
   const absent=context.renderShareholderTooltip({...data,profiles:[{scope:"total",report_date:null},{scope:"float",report_date:null}],rows:[],total:0,status:"current"});
   assert.ok(absent.includes("来源暂无可用股东资料"));
-  Object.assign(context, {regionLabel:()=>"", stockTags:()=>[], nameInitials:()=>"", canEditTags:()=>false, renderStockNote:()=>""});
+  Object.assign(context, {regionLabel:()=>"", stockTags:()=>[], nameInitials:()=>"", canEditTags:()=>false, canEditNotes:()=>false, renderStockNote:()=>""});
   vm.runInContext(source.slice(source.indexOf("function renderStockCard("),source.indexOf("function renderSuspensionNote(")),context);
   const dailyCard=context.renderStockCard({code:"000001",name:"测试股"});
   assert.ok(dailyCard.includes('</button><button type="button" class="shareholder-icon'),"daily cards have a separate sibling icon");

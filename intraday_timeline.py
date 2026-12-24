@@ -341,7 +341,7 @@ def rapid_moves(points, previous_close):
     return moves
 
 
-def stock_events(stock, points, auction=None, multiple=10, *, previous_close=None):
+def stock_events(stock, points, auction=None, multiple=10, *, previous_close=None, source=None):
     """Minute observations never claim to reconstruct intra-minute order books."""
     events = []
     limit = cents(stock["close"]) if stock.get("close") and math.isfinite(float(stock["close"])) and float(stock["close"]) > 0 else None
@@ -369,7 +369,9 @@ def stock_events(stock, points, auction=None, multiple=10, *, previous_close=Non
     match = next((p for p in match if p.get("time") == "09:25"), None)
     if match:
         for point in adjusted:
-            if point["time"] == "09:30" and point["volume"] >= match["volume"]:
+            if intraday.tencent_rounded_opening(source, point, match):
+                point["volume"] = 0
+            elif point["time"] == "09:30" and point["volume"] >= match["volume"]:
                 point["volume"] -= match["volume"]
     day_volume = sum(p["volume"] for p in adjusted)
     first_minute = first_second // 60 if first_second is not None and (regular_time(first) or first_second == 33900) else next(
@@ -508,9 +510,12 @@ def timeline(archive_path, day, window=2, multiple=10, *, exclude_gem=True, incl
         if points:
             analyzed += 1
             partial += cached["status"] != "ok"
-        if not points or cached["status"] != "ok" or auction.get("status") == "unchecked":
-            jobs.append({"code": stock["code"], "name": stock["name"], "force": bool(points and cached["status"] != "ok")})
-        events.extend(stock_events(stock, points, auction, multiple, previous_close=cached["previous_close"] if cached else None))
+        if not points or cached["status"] != "ok":
+            jobs.append({"code": stock["code"], "name": stock["name"], "force": bool(points)})
+        elif auction.get("status", "unchecked") == "unchecked" or auction.get("retryable"):
+            jobs.append({"code": stock["code"], "name": stock["name"], "force": False, "auction_only": True})
+        events.extend(stock_events(stock, points, auction, multiple, previous_close=cached["previous_close"] if cached else None,
+                                   source=cached["source"] if cached else None))
     events = associate(events, window)
     return {"date": day, "window": window, "multiple": multiple, "pool": pool, "provisional": bool(snapshot),
             "scope": {"start_time": "09:30", "exclude_st": True, "exclude_gem": exclude_gem},

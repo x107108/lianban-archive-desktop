@@ -7,7 +7,7 @@ const source = fs.readFileSync(path.join(__dirname, "../web/app.js"), "utf8");
 const elements = new Map();
 function element(id) {
   if (!elements.has(id)) elements.set(id, {
-    value: "", classList: {toggle() {}},
+    value: "", hidden: false, classList: {toggle() {}},
     setAttribute(name, value) { this[name] = value; },
     querySelector() { return null; },
   });
@@ -324,7 +324,7 @@ element("trade-date").value = first;
   const firstBoard = {...trading, code: "600124", name: "首板样本", boards: 1, industry: "汽车"};
   const compact = {...upData, rows: [firstBoard, trading], suspended_rows: []};
   context.renderDateDetails(compact);
-  assert.equal(element("date-grouping-switch").hidden, true);
+  assert.equal(element("date-grouping-switch").hidden, false);
   assert.equal(element("industry-layout-switch").hidden, true);
   assert.match(area.innerHTML, /class="round-opponents date-compact-board".*当日涨停 2 只 · 2 个梯队/);
   assert.deepEqual([...area.innerHTML.matchAll(/data-boards="(\d+)"/g)].map(match => match[1]), ["5", "1"]);
@@ -334,21 +334,41 @@ element("trade-date").value = first;
   assert.match(area.innerHTML, /行业待补充/);
   assert.equal(pending.length, 0, "简约模式直接使用行情里的行业字段");
 
+  state.shareholderAlertTypes = new Map([[firstBoard.code, ["个人"]]]);
+  context.shareholderTypeBlocked = type => type === "基金";
+  context.renderDateDetails(compact);
+  assert.match(area.innerHTML, /shareholder-icon has-shareholder-alert" data-shareholder-code="600124"/);
+  state.shareholderAlertTypes.set(firstBoard.code, ["基金"]);
+  context.renderDateDetails(compact);
+  assert.doesNotMatch(area.innerHTML, /has-shareholder-alert/);
   const blocked = {...firstBoard, blacklisted: true};
   const sample = {...compact, stats: {total: 2}, rows: [blocked, trading]};
   for (const tab of ["up", "broken", "down"]) {
     state.dateDetail = tab;
     if (tab !== "up") state[tab === "down" ? "dateDown" : "dateBroken"] = {query: query(), data: sample};
     context.renderDateDetails(sample);
-    const cards = area.innerHTML.match(/<button[^>]*data-card-code[^>]*>[\s\S]*?<\/button>/g);
+    const cards = area.innerHTML.match(/<div[^>]*data-card-code[^>]*>[\s\S]*?<\/div>/g);
     assert.equal(cards.length, 2);
+    assert.match(cards[0], /data-stock-code=.*?<\/button><button type="button" class="shareholder-icon/);
+    assert.equal((area.innerHTML.match(/data-shareholder-code=/g) || []).length, 2);
+    for (const grouping of ["region", "code", "pinyin"]) {
+      state.grouping = grouping;
+      context.renderDateDetails(sample);
+      assert.match(area.innerHTML, /date-compact-groups/);
+      assert.match(area.innerHTML, /data-group-label=/);
+      assert.match(area.innerHTML, /data-shareholder-code="600124"/);
+      assert.match(area.innerHTML, /data-shareholder-code="600123"/);
+      assert.doesNotMatch(area.innerHTML, /matrix-tier-stocks/);
+    }
+    state.grouping = "industry";
     assert.match(cards.find(card => card.includes(blocked.code)), /blacklisted-stock[\s\S]*汽车.*stock-blacklist-badge">黑名单</);
     assert.doesNotMatch(cards.find(card => card.includes(trading.code)), /blacklisted-stock|黑名单/);
   }
   state.dateDetail = "up";
   context.renderDateDetails(compact);
   assert.doesNotMatch(area.innerHTML, /blacklisted-stock|黑名单/, "移出黑名单后恢复普通卡片");
-  assert.doesNotMatch(context.renderRoundPeer(blocked), /blacklisted-stock|黑名单/, "个股竞争页保持原样");
+  assert.match(context.renderRoundPeer(blocked), /blacklisted-stock/, "历史竞争卡片保留黑名单标记");
+  assert.match(context.renderRoundPeer({...trading, blacklisted:true}), /latest-limit-up blacklisted-stock[\s\S]*>黑名单</);
 
   const timed = {...compact, rows: [
     firstBoard, trading, {...firstBoard, code: "000001", first_time: null},
