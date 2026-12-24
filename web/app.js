@@ -1446,7 +1446,13 @@ function renderMeta(meta) {
 }
 
 async function refreshMeta() {
+  // Returning to the tab already triggers a refresh. Leave hidden tabs idle.
   if (document.hidden) return;
+  if ($("tag-dialog").open) {
+    clearTimeout(state.metaPoll);
+    state.metaPoll = setTimeout(refreshMeta, 3000);
+    return;
+  }
   try {
     const previousIndustry = state.meta?.industry_fetched_at;
     const previousConcepts = state.meta?.concept_fetched_at;
@@ -1526,7 +1532,7 @@ async function refreshMeta() {
         }
       }
       if (state.tab === "date" && (retryDate || archiveChanged || profilesChanged || liveChanged || closingChanged || queryDateChanged || marketReady ||
-          missingTodayTimes || auctionReadDue || marketCapsReadDue || meta.suspension_revision !== previousSuspension)) loadDate({quiet: true});
+          state.dateRefreshDeferred || missingTodayTimes || auctionReadDue || marketCapsReadDue || meta.suspension_revision !== previousSuspension)) loadDate({quiet: true});
       else if (state.tab === "date" && state.dateData) renderDateStatus(state.dateData);
       if (state.tab === "stock" && (archiveChanged || profilesChanged || meta.suspension_revision !== previousSuspension)) loadStock({remember: false, quiet: true});
       if (state.tab === "intraday" && profilesChanged) loadIntraday();
@@ -1588,6 +1594,7 @@ function updateDateSector(data, query, sameQuery) {
 
 async function loadDate({quiet = false} = {}) {
   if (!state.meta) return;
+  state.dateRefreshDeferred = false;
   if (state.dateSharesTimer) { clearTimeout(state.dateSharesTimer); state.dateSharesTimer = null; }
   if (state.dateClosingTimer) { clearTimeout(state.dateClosingTimer); state.dateClosingTimer = null; }
   loadShareholderAlerts();
@@ -1689,8 +1696,13 @@ async function loadDate({quiet = false} = {}) {
     const missingAuctions = leaders?.morning?.auction_missing || leaders?.consecutive?.morning?.auction_missing;
     const retryAt = micro?.retry_at || consecutiveMicro?.retry_at;
     const needsLeaders = leaders?.needs_collection || retryAt && Date.parse(retryAt) <= Date.now();
+    const refreshRankings = () => {
+      if (state.tab !== "date" || query !== String(getDateQuery())) return;
+      if (document.hidden || $("tag-dialog").open) state.dateRefreshDeferred = true;
+      else return loadDate({quiet: true});
+    };
     if (retryAt && state.meta?.capabilities?.edit_tags === true) {
-      state.dateSharesTimer = setTimeout(() => { if (state.tab === "date" && query === String(getDateQuery())) loadDate({quiet: true}); }, Math.max(60000, Date.parse(retryAt) - Date.now()));
+      state.dateSharesTimer = setTimeout(refreshRankings, Math.max(60000, Date.parse(retryAt) - Date.now()));
     }
     const tail = leaders?.tail;
     let tailCollecting = tail?.status === "collecting";
@@ -1709,7 +1721,7 @@ async function loadDate({quiet = false} = {}) {
     }
     if (tailCollecting && state.tab === "date" && state.dateData === data && query === String(getDateQuery())) {
       clearTimeout(state.dateClosingTimer);
-      state.dateClosingTimer = setTimeout(() => { if (state.tab === "date" && query === String(getDateQuery())) loadDate({quiet: true}); }, 2500);
+      state.dateClosingTimer = setTimeout(refreshRankings, 2500);
     }
     let retryInterval = today ? 60000 : micro?.missing || consecutiveMicro?.missing ? 600000 : 3600000;
     if (missingAuctions && !(today && data.time_coverage?.missing)) retryInterval = 300000;

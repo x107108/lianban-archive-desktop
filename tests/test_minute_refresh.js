@@ -87,6 +87,14 @@ function normalResponder(url, channel, options) {
   context.state.tab = "date"; context.state.meta = {...base, query_dates: [previous]}; $("trade-date").value = previous;
   nextMeta = {...base, live: {enabled: true, today: day, date: day, dates: [day], fetched_at: "10:00"}};
   responder = () => nextMeta;
+  const readsBeforeEditing = requests.length;
+  context.document.hidden = true;
+  await context.refreshMeta();
+  context.document.hidden = false;
+  $("tag-dialog").open = true;
+  await context.refreshMeta();
+  assert.equal(requests.length, readsBeforeEditing, "hidden and editing states defer background requests");
+  $("tag-dialog").open = false;
   await context.refreshMeta();
   assert.equal($("trade-date").value, day);
   assert.deepEqual(replacedDates, [day], "reloading after rollover must keep the new session");

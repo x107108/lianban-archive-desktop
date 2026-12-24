@@ -1,5 +1,5 @@
 {
-  "id": "f175c6f9070a70a3",
+  "id": "31e26556572aaead",
   "runtime": "vendor/python-3.13.16-embed-amd64.zip",
   "wheels": [
     "vendor/wheels/baostock-0.9.2-py3-none-any.whl",
@@ -34,7 +34,7 @@
   "seed": "resources/archive-seed.sqlite3.gz",
   "seed_database_sha256": "cd5a17441e5e40a82d32fb8e46021f5d338ea0c2ebfff54c6a4ac6b55b167708",
   "sha256": {
-    "SOURCE_BASELINE.json": "00343379dc0f6c95c4a8846aa38bce4d399fcf9eae39cf287b4fa6226b226482",
+    "SOURCE_BASELINE.json": "dee702198588a9e8bf78f7b3953f55d102e8627270cc1d6d212cd38e82d22ab2",
     "VERSION.json": "255f4aacfedd622e486e4c6d92fb9e9421e47d470da7a09a5cd36e4741d49396",
     "abnormal.py": "3ec21b34561d79e952d20655e8caee0125e36ad79821ce8789f8b02819bd193f",
     "abnormal_daily.py": "b13430925f22d101a492a0e075a767a2e74d2879617d678a829e22e7beaa52cb",
@@ -144,7 +144,7 @@
     "verify.cmd": "f4c923b410186203dc34ac01ef8f6942efaacde5909f124bba94b40a768f7da7",
     "web/abnormal.css": "b7bb1d75efefb0259b0f84cbb0aab71c468a54ee1c7310e4c7cebf1fec6c8bda",
     "web/abnormal.js": "cd2e026d5eb2db78d7d008622c06baf2aed0f2a42761ce5e9bd81f576e78b060",
-    "web/app.js": "f6bb0ec902d550e89c715d8e9f4444a2eb7b8694c2edbe77b20a303db8c34830",
+    "web/app.js": "186e23a5002c758b9a76465e7f25859655280817436d53b8b8b230fe95dd882b",
     "web/boardui-home.css": "631703cc7f37f828924f46ae981a09e52cd21d18bea959f131499f223732e823",
     "web/fonts/NotoSansSC-VF.woff2": "7fabc1ef45ba1bd4d8dea904f51f408cfb515cf56c5ad813836df34c01171159",
     "web/fonts/OFL.txt": "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9",
@@ -156,7 +156,7 @@
     "web/migration.css": "0acffd793a07f6776a922d873bc33946ebd3caeaa0aa17a078c15e4fbeb38f0e",
     "web/migration.js": "d46fb4dca9266dc48957a84b6ded0a34fa51fb3750d9bd269f330810e14058ee",
     "web/personal-preferences.js": "5532c2d0b6bb14a9f620f3a41020d337ae2e700f280d3bf80592a2e6ecef981d",
-    "web/realtime.js": "c2d515306900938157a6f9d3b5ef543d0aa8f664c7bf0f67b9cb4f2012bf01fb",
+    "web/realtime.js": "f506190c95af6f64ca05b71f6c1724ec0404fd2fc06ecf9f6da67f0e95d13df7",
     "web/styles.css": "105af80a855c8785d83736353d7f46f2754a406e6978cceee4b1277f3388b178",
     "web/trading-calendar.css": "4b95bd9b921cc3c0f1478431b978246dc2c6e2c2e1f7b4ce6ab91ccd218cda40",
     "web/trading-calendar.js": "a17c9ee32c0470e7f292437d12237b2ee86ce764f34b714762c880e2196111fe",
