@@ -1,6 +1,8 @@
 """Real installed-runtime acceptance; all data stays in an isolated copy."""
 from pathlib import Path
+import hashlib
 import json
+import re
 import socket
 import subprocess
 import sys
@@ -49,7 +51,14 @@ try:
     assert repaired['rows'] and len(repaired['rows']) == 60, 'Missing verified December 10 archive on fresh install'
     print('DECEMBER_10_ARCHIVE_OK', len(repaired['rows']))
     assert json.loads(get('/api/stock?code=' + day['rows'][0]['code']))
-    assert b'/migration.js' in get('/')
+    html = get('/').decode()
+    script, = re.findall(r'<script[^>]* src="(/archive\.js\?v=[a-f0-9]+)"', html)
+    bundle = get(script)
+    assert script.endswith(hashlib.sha256(bundle).hexdigest()[:16])
+    for name in ('app.js', 'migration.js', 'updates.js', 'model-validation.js'):
+        assert (root / 'web' / name).read_bytes() in bundle, name
+    assert 'id="nav-validation"' in html
+    assert len(json.loads(get('/api/model-validation?model=afternoon-first&period=20'))['presets']) == 4
     assert get('/migration.js') and get('/fonts/NotoSansSC-VF.woff2') and get('/images/title-companions.jpg')
     print('MACOS_ACCEPTANCE_OK', sys.platform, session['port'], version, len(day['rows']))
 finally:
