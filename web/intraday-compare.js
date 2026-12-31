@@ -39,8 +39,19 @@ const IntradayCompare = (() => {
     }
     return elapsed;
   }
+  // Some sources report both 11:30 and 13:00, others only one boundary.
+  // Compare on the shared trading-minute grid without creating a price or volume.
+  const singleBoundary = stock => Boolean(stock?.points?.[120]) !== Boolean(stock?.points?.[121]);
+  const tradingSlot = slot => slot > 120 ? slot - 1 : slot;
+  const tradingPoints = points => [...points.slice(0, 120), points[120] || points[121], ...points.slice(122)];
   function windowStats(stock, start, end) {
-    const points = stock?.points?.slice(start, end + 1);
+    return singleBoundary(stock)
+      ? measureWindow(tradingPoints(stock.points), tradingSlot(start), tradingSlot(end))
+      : measureWindow(stock?.points, start, end);
+  }
+  function measureWindow(series, start, end) {
+    if (end <= start) return null;
+    const points = series?.slice(start, end + 1);
     if (!points || points.length !== end - start + 1 || points.some(point => !point)) return null;
     const changes = points.slice(1).map((point, index) => point.pct - points[index].pct);
     // Find the time span of the middle 80% of movement inside the selection.
@@ -56,17 +67,17 @@ const IntradayCompare = (() => {
     if (moveMinutes) {
       // Only extend a move whose main portion reaches the selection edge.
       const minChange = Math.min(.25, movement / changes.length / 4);
-      if (!firstMove) moveMinutes += continuationMinutes(stock.points, start, -1, -Math.sign(changes[0]), minChange);
-      if (lastMove === changes.length) moveMinutes += continuationMinutes(stock.points, end, 1, Math.sign(changes.at(-1)), minChange);
+      if (!firstMove) moveMinutes += continuationMinutes(series, start, -1, -Math.sign(changes[0]), minChange);
+      if (lastMove === changes.length) moveMinutes += continuationMinutes(series, end, 1, Math.sign(changes.at(-1)), minChange);
     }
-    const before = stock.points.slice(Math.max(0, start - 5), start).filter(Boolean);
+    const before = series.slice(Math.max(0, start - 5), start).filter(Boolean);
     const volume = points.reduce((sum, point) => sum + point.volume, 0);
     const baseline = before.length ? before.reduce((sum, point) => sum + point.volume, 0) / before.length : null;
     const onset = changes.findIndex(change => Math.abs(change) >= .25);
     return {points, changes, moveMinutes, from: points[0].pct, to: points.at(-1).pct, delta: points.at(-1).pct - points[0].pct, volume, volumeRatio: baseline ? volume / points.length / baseline : null, onset: onset < 0 ? start : start + onset + 1};
   }
   function inCandidatePool(stock, options) {
-    return stock.boards !== null && !(options.excludeST && stock.is_st) && !(options.excludeGEM && stock.is_gem) &&
+    return stock.status !== "halted" && stock.boards !== null && !(options.excludeST && stock.is_st) && !(options.excludeGEM && stock.is_gem) &&
       !(options.excludeBSE && stock.is_bse) && (options.range === "non_limit_up" ? stock.boards === 0 : stock.boards >= 1);
   }
   function findMatches(options, universe = []) {
@@ -74,6 +85,18 @@ const IntradayCompare = (() => {
     const reference = validWindow(options.start, options.end) ? windowStats(source, options.start, options.end) : null;
     const candidates = universe.filter(stock => stock.code !== options.source && inCandidatePool(stock, options));
     if (!reference) return {rows: [], total: candidates.length, analyzed: 0, missing: candidates.length, reference};
+    const full = [], compressed = [], single = singleBoundary(source);
+    for (const stock of candidates) (single || singleBoundary(stock) ? compressed : full).push(stock);
+    const rows = full.length ? matchWindows(options, reference, full, false) : [];
+    if (compressed.length) {
+      const start = tradingSlot(options.start), end = tradingSlot(options.end);
+      const shared = single ? reference : measureWindow(tradingPoints(source.points), start, end);
+      if (shared) rows.push(...matchWindows({...options, start, end}, shared, compressed, true));
+    }
+    rows.sort((a, b) => b.quality - a.quality || a.stock.code.localeCompare(b.stock.code));
+    return {rows, total: candidates.length, analyzed: rows.length, missing: candidates.length - rows.length, reference};
+  }
+  function matchWindows(options, reference, candidates, compressed) {
     const referenceValues = reference.points.map(point => point.pct), referenceMean = referenceValues.reduce((sum, value) => sum + value, 0) / referenceValues.length;
     const centeredReference = referenceValues.map(value => value - referenceMean), referenceSpan = Math.max(...referenceValues) - Math.min(...referenceValues);
     const referenceShapeNorm = Math.hypot(...centeredReference);
@@ -85,20 +108,17 @@ const IntradayCompare = (() => {
     const starts = [options.start];
     if (options.mode === "lag") {
       // Visit equally good windows closest to the target time first.
-      for (let distance = 1; distance <= Math.max(options.start, 241 - options.end); distance++) {
+      const lastSlot = compressed ? 240 : 241;
+      for (let distance = 1; distance <= Math.max(options.start, lastSlot - options.end); distance++) {
         if (options.start >= distance) starts.push(options.start - distance);
-        if (options.end + distance <= 241) starts.push(options.start + distance);
+        if (options.end + distance <= lastSlot) starts.push(options.start + distance);
       }
     }
     const rows = [];
-    let missing = 0;
     for (const stock of candidates) {
       let best = null;
-      const points = stock.points;
-      if (!points) {
-        missing++;
-        continue;
-      }
+      if (!stock.points) continue;
+      const points = compressed ? tradingPoints(stock.points) : stock.points;
       for (const start of starts) {
         const end = start + duration;
         if (!points[start] || !points[end]) continue;
@@ -132,19 +152,17 @@ const IntradayCompare = (() => {
         }
         // Duration can only reduce the score. Compute detailed stats only for contenders.
         if (best && upperScore <= best.quality) continue;
-        const stats = windowStats(stock, start, end);
+        const stats = measureWindow(points, start, end);
         const lengthRatio = reference.moveMinutes && stats.moveMinutes
           ? Math.min(reference.moveMinutes, stats.moveMinutes) / Math.max(reference.moveMinutes, stats.moveMinutes) : 0;
         const quality = upperScore * lengthRatio;
         if (best && quality <= best.quality) continue;
         const relation = !referenceSpan ? "目标区间横盘" : !span ? "区间横盘" : alignedShape <= 0 ? "方向不同" : quality >= .75 ? "走势相近" : "相似度较低";
-        best = {stock, start, end, offset: start - options.start, stats, shape, quality, relation, matchScore: Math.round(quality * 1000) / 10, lag: stats.onset - reference.onset};
+        best = {stock, start: points[start].slot, end: points[end].slot, offset: start - options.start, stats, shape, quality, relation, matchScore: Math.round(quality * 1000) / 10, lag: stats.onset - reference.onset};
       }
       if (best) rows.push(best);
-      else missing++;
     }
-    rows.sort((a, b) => b.quality - a.quality || a.stock.code.localeCompare(b.stock.code));
-    return {rows, total: candidates.length, analyzed: candidates.length - missing, missing, reference};
+    return rows;
   }
   const signed = value => `${value >= 0 ? "+" : ""}${value.toFixed(2)}`;
   const timing = lag => !lag ? "同一分钟内观察到启动" : `${lag > 0 ? "晚" : "早"}约 ${Math.abs(lag)} 个交易分钟`;
@@ -156,7 +174,8 @@ const IntradayCompare = (() => {
     let stocks = [], result = findMatches(config), hover = 30, dragStart = null, dragOrigin = null;
     let loadedDate = "", pendingDate = "", pending = null, generation = 0, loading = false, loadError = "", poolKnown = null;
     let collection = null, pageRows = [], page = 0;
-    const attempted = new Set();
+    const attempted = new Map();
+    let customWindow = false;
     let calendar = [];
     let recentTargets = targetHistory?.read() || [];
     root.innerHTML = `
@@ -218,9 +237,14 @@ const IntradayCompare = (() => {
       </section>`;
     const field = id => root.querySelector(`#${id}`);
     const source = () => stocks.find(stock => stock.code === config.source);
+    function applyOpeningWindow() {
+      // Historical interval bars begin at 09:31. Never invent a 09:30 sample.
+      const stock = source();
+      if (!customWindow && stock?.pointCount) config.start = stock.status === "ok" && !stock.points[0] ? 1 : 0;
+    }
     function renderTargetPicker() {
       field("demo-source-summary").textContent = source() ? `${source().name} ${source().code}` : "选择目标股票";
-      field("demo-source-options").innerHTML = targetStocks(field("demo-source-search").value, stocks).slice(0, 80).map(stock => `<label class="minute-stock-option"><input type="radio" name="demo-target-stock" data-demo-source="${stock.code}" aria-label="目标 ${escape(stock.name)} ${stock.code}"${stock.code === config.source ? " checked" : ""}><span><span>${escape(stock.name)}</span><small>${stock.code} · ${stock.initials} · ${stock.pointCount ? "已缓存" : "暂无分时"}</small></span></label>`).join("") || '<p class="minute-stock-picker-empty">没有匹配的股票</p>';
+      field("demo-source-options").innerHTML = targetStocks(field("demo-source-search").value, stocks).slice(0, 80).map(stock => `<label class="minute-stock-option"><input type="radio" name="demo-target-stock" data-demo-source="${stock.code}" aria-label="目标 ${escape(stock.name)} ${stock.code}"${stock.code === config.source ? " checked" : ""}><span><span>${escape(stock.name)}</span><small>${stock.code} · ${stock.initials} · ${stock.status === "halted" ? "全天停牌" : stock.pointCount ? "已缓存" : "暂无分时"}</small></span></label>`).join("") || '<p class="minute-stock-picker-empty">没有匹配的股票</p>';
     }
     function renderRecentTargets() {
       field("demo-recent-targets").hidden = !recentTargets.length;
@@ -273,8 +297,9 @@ const IntradayCompare = (() => {
           stocks = decodeRows(payload).sort((a, b) => Number(b.pointCount > 0) - Number(a.pointCount > 0) || (b.boards || 0) - (a.boards || 0) || a.code.localeCompare(b.code));
           poolKnown = payload.pool_known; loadedDate = day;
           const targets = targetStocks("", stocks);
-          const target = targets.find(stock => stock.code === config.source) || targets[0];
+          const target = targets.find(stock => stock.code === config.source) || targets.find(stock => stock.status !== "halted") || targets[0];
           config.source = target?.code || "";
+          applyOpeningWindow();
           if (target && targetHistory) recentTargets = targetHistory.remember(target, recentTargets);
           result = findMatches(config, stocks);
         } catch (error) {
@@ -321,18 +346,27 @@ const IntradayCompare = (() => {
       const key = collectionScope();
       // Finish the active batch before switching scopes so its outstanding
       // candidates cannot be mistaken for a completed search.
-      if (collecting() || collection?.key === key) return;
-      const jobs = stocks.filter(stock => stock.status !== "ok" && !attempted.has(`${day}:${stock.code}`) &&
+      if (collecting()) return;
+      const target = source();
+      if (!target || target.status === "halted") {
+        collection = null;
+        renderResults();
+        return;
+      }
+      const now = Date.now();
+      const jobs = stocks.filter(stock => stock.status !== "ok" && stock.status !== "halted" && now - (attempted.get(`${day}:${stock.code}`) || 0) >= 300000 &&
         (stock.code === config.source || inCandidatePool(stock, config)))
         .sort((a, b) => Number(b.code === config.source) - Number(a.code === config.source));
+      if (!jobs.length && collection?.key === key) return;
       const task = {key, done: 0, total: jobs.length, failed: 0};
       collection = jobs.length ? task : null;
+      if (jobs[0]?.code === config.source && !jobs[0].pointCount) field("demo-data-status").textContent = "正在补齐目标股票分时…";
       renderResults();
       if (!jobs.length) return;
       (async () => {
         while (task.done < jobs.length && getContext().active !== false) {
           const batch = jobs.slice(task.done, task.done + 3);
-          batch.forEach(stock => attempted.add(`${day}:${stock.code}`));
+          batch.forEach(stock => attempted.set(`${day}:${stock.code}`, Date.now()));
           const replies = await Promise.allSettled(batch.map((stock, worker) => collectData(day, stock.code, `${loadGeneration}-${worker}`)));
           if (collection !== task || day !== config.date) return;
           for (let i = 0; i < replies.length; i++) {
@@ -340,6 +374,7 @@ const IntradayCompare = (() => {
             if (reply.status === "fulfilled" && reply.value?.date === day && reply.value.rows?.[0]?.code === batch[i].code) {
               const [row] = decodeRows(reply.value), index = stocks.findIndex(stock => stock.code === row.code);
               stocks[index] = row;
+              if (row.code === config.source) applyOpeningWindow();
               if (row.status !== "ok") task.failed++;
             } else task.failed++;
           }
@@ -383,7 +418,11 @@ const IntradayCompare = (() => {
       const ticks = [0, 30, 60, 90, 120, 151, 181, 211, 241];
       axes += ticks.map(slot => `<text x="${x(slot)}" y="${height - 10}" text-anchor="middle">${slot === 120 ? "11:30 / 13:00" : clock(slot)}</text>`).join("");
       const color = colors[stocks.indexOf(stock) % colors.length];
-      const paths = `<path d="${points.map((point, index) => `${index && point.slot === points[index - 1].slot + 1 ? "L" : "M"}${x(point.slot).toFixed(2)},${y(value(point)).toFixed(2)}`).join(" ")}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
+      const paths = `<path d="${points.map((point, index) => {
+        const previous = points[index - 1];
+        const connected = previous && (point.slot === previous.slot + 1 || tradingSlot(point.slot) === tradingSlot(previous.slot) + 1);
+        return `${connected ? "L" : "M"}${x(point.slot).toFixed(2)},${y(value(point)).toFixed(2)}`;
+      }).join(" ")}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
       const selection = `<rect data-demo-selection x="${x(selectionStart)}" y="${top}" width="${x(selectionEnd) - x(selectionStart)}" height="${bottom - top}" fill="#367cc4" opacity=".09"/><line data-demo-selection-start x1="${x(selectionStart)}" x2="${x(selectionStart)}" y1="${top}" y2="${bottom}" class="compare-demo-selection-edge"/><line data-demo-selection-end x1="${x(selectionEnd)}" x2="${x(selectionEnd)}" y1="${top}" y2="${bottom}" class="compare-demo-selection-edge"/>`;
       return `<svg class="compare-demo-svg" viewBox="0 0 980 ${height}" role="img" aria-label="${escape(stock.name)} ${clock(left)}至${clock(right)} 分钟涨跌幅折线，${axisLabel}" ${reference ? 'data-demo-brush tabindex="0"' : ""} data-demo-left="${left}" data-demo-right="${right}">${axes}${selection}${paths}<g data-demo-cursor hidden><line y1="${top}" y2="${bottom}" class="compare-demo-cursor"/><rect y="${height - 26}" width="62" height="21" rx="3"/><text y="${height - 10}" text-anchor="middle"></text></g></svg>`;
     }
@@ -420,6 +459,7 @@ const IntradayCompare = (() => {
       const status = field("demo-data-status");
       const statusText = loading ? "正在读取当日分时…" : loadError || (hasPoints ? ""
         : !dayAvailable ? "请选择有数据的交易日。"
+        : currentStock?.status === "halted" ? "该股票当日全天停牌。"
         : currentStock ? "该股票暂无当日分时数据，可更换目标股票或交易日。"
         : "所选交易日没有可用的目标股票，可更换交易日。");
       status.hidden = !statusText;
@@ -427,7 +467,7 @@ const IntradayCompare = (() => {
       const stats = windowStats(currentStock, config.start, config.end);
       const selectionStatus = field("demo-window-change");
       selectionStatus.hidden = !hasPoints;
-      selectionStatus.textContent = stats ? `已选 ${clock(config.start)}—${clock(config.end)} · ${config.end - config.start} 个交易分钟 · 走势长度 ${stats.moveMinutes} 分钟 · ${signed(stats.from)}% → ${signed(stats.to)}% · ${signed(stats.delta)} 个百分点` : hasPoints ? "所选区间存在缺失分钟，请重新框选。" : "";
+      selectionStatus.textContent = stats ? `已选 ${clock(stats.points[0].slot)}—${clock(stats.points.at(-1).slot)} · ${stats.changes.length} 个交易分钟 · 走势长度 ${stats.moveMinutes} 分钟 · ${signed(stats.from)}% → ${signed(stats.to)}% · ${signed(stats.delta)} 个百分点` : hasPoints ? "所选区间存在缺失分钟，请重新框选。" : "";
       field("demo-reference-hint").hidden = !hasPoints;
       if (!preserveBrush) {
         field("demo-source-chart").setAttribute("aria-busy", String(loading));
@@ -503,12 +543,14 @@ const IntradayCompare = (() => {
     }
     function selectWindow(start, end, preserveBrush = false) {
       if (!validWindow(start, end)) return;
+      customWindow = true;
       config.start = start; config.end = end; config.scoreBand = null; hover = end; page = 0; result = findMatches(config, stocks); render(preserveBrush);
     }
     function selectTarget(code) {
       const stock = stocks.find(item => item.code === code && !item.is_st);
       if (!stock || code === config.source) return;
       config.source = code;
+      applyOpeningWindow();
       config.scoreBand = null;
       page = 0;
       if (targetHistory) recentTargets = targetHistory.remember(stock, recentTargets);

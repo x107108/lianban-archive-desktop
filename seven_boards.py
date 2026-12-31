@@ -7,6 +7,7 @@ from functools import cache as memoize
 import hashlib
 import json
 from pathlib import Path
+import re
 import sqlite3
 
 import database as db
@@ -168,17 +169,23 @@ def board_type(day, *, broken=False):
     return "t_shape" if day["open_times"] > 0 else "one_price"
 
 
-def _attach_prices(cache, runs, since=""):
+def _attach_prices(cache, runs, since="", *, include_changes=False):
     tables = {r[0] for r in cache.execute("SELECT name FROM sqlite_master WHERE type='table'")} if cache else set()
-    openings = {row[:2]: row[2:] for row in cache.execute(
-        "SELECT date,code,open_price,previous_close,close,source FROM seven_openings WHERE date>=?", (since,))} if "seven_openings" in tables else {}
+    openings = {}
+    if "seven_openings" in tables and runs:
+        codes = {run["code"] for run in runs}
+        openings = {row[:2]: row[2:] for row in cache.execute(
+            "SELECT date,code,open_price,previous_close,close,source FROM seven_openings WHERE date>=? AND code IN ("
+            + ",".join("?" for _ in codes) + ")", (since, *codes))}
     for run in runs:
         for day in run["days"]:
             if day is None or day["date"] < since:
                 continue
             key = (day["date"], run["code"])
             minute = cache.execute("SELECT previous_close,points_json,status,source FROM sessions WHERE date=? AND code=?", key).fetchone() if "sessions" in tables else None
-            history = cache.execute("SELECT previous_close,points_json,interval FROM seven_minutes WHERE date=? AND code=?", key).fetchone() if "seven_minutes" in tables else None
+            history = None
+            if "seven_minutes" in tables and (not minute or minute[2] != "ok"):
+                history = cache.execute("SELECT previous_close,points_json,interval FROM seven_minutes WHERE date=? AND code=?", key).fetchone()
             if minute and (minute[2] == "ok" or not history):
                 day.update(previous_close=minute[0], points=[[p["slot"], p["price"]] for p in json.loads(minute[1])],
                            status=minute[2], minute_source=minute[3])
@@ -192,14 +199,39 @@ def _attach_prices(cache, runs, since=""):
                     and day["points"][-1][0] == 240
                     and abs(opening[2] - day["points"][-1][1]) <= max(0.02, opening[2] * 0.0005)):
                 day.update(open_price=opening[0], opening_source=opening[3])
-            if day.get("terminal") == "unsealed" and day.get("status") == "ok":
+            if (include_changes or day.get("terminal") == "unsealed") and day.get("status") == "ok" and day.get("points"):
                 day["pct_change"] = round((day["points"][-1][1] / day["previous_close"] - 1) * 100, 2)
 
 
-def view(archive_path, *, exclude_st=True, exclude_gem=True, exclude_bse=True, include_notes=True):
+def charts(archive_path, keys):
+    """Read a viewport of archived minutes. This endpoint never schedules collection."""
+    entries = keys.split(",")
+    if len(entries) > 200:
+        raise ValueError("一次最多读取 200 个股票日")
+    runs = {}
+    prices = {}
+    for key in dict.fromkeys(entries):
+        code, _, day = key.partition(":")
+        if not re.fullmatch(r"[0-9]{6}", code):
+            raise ValueError("请输入六位股票代码")
+        record = {"date": intraday.validate_day(day)}
+        runs.setdefault(code, {"code": code, "days": []})["days"].append(record)
+        prices[key] = record
+    path = intraday.store_path(archive_path)
+    if path.is_file():
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as cache:
+            cache.execute("BEGIN")
+            _attach_prices(cache, runs.values(), min(row["date"] for row in prices.values()), include_changes=True)
+    return {"charts": prices}
+
+
+def view(archive_path, *, exclude_st=True, exclude_gem=True, exclude_bse=True, include_notes=True, summary=False):
     path = intraday.store_path(archive_path)
     cached = closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) if path.is_file() else nullcontext()
-    with closing(db.connect(archive_path)) as archive, cached as cache:
+    with closing(db.connect_initialized(archive_path)) as archive, cached as cache:
+        archive.execute("BEGIN")
+        if cache:
+            cache.execute("BEGIN")
         runs, unchecked = archive_runs(archive, cache)
         yearly_sealed = {first["date"][:4]: set() for run in runs if (first := run["days"][0])}
         runs = [run for run in runs
@@ -209,7 +241,8 @@ def view(archive_path, *, exclude_st=True, exclude_gem=True, exclude_bse=True, i
         db.enrich_industries(archive, runs)
         board_types = [dict.fromkeys(("one_price", "t_shape", "intraday", "broken", "unknown", "opened"), 0) for _ in range(7)]
         board_types_by_year = {year: [counts.copy() for counts in board_types] for year in yearly_sealed}
-        _attach_prices(cache, runs)
+        if not summary:
+            _attach_prices(cache, runs)
         for run in runs:
             run["initials"] = db.stock_initials(run["name"])
             summaries = [board_types]
@@ -222,13 +255,16 @@ def view(archive_path, *, exclude_st=True, exclude_gem=True, exclude_bse=True, i
                 if board < 7:
                     kind = board_type(day, broken=board == 6 and run["outcome"] == "broken")
                     opened = kind == "broken" or (day and (day.get("open_times") or 0) > 0)
-                    for summary in summaries:
-                        summary[board][kind] += 1
+                    for counts in summaries:
+                        counts[board][kind] += 1
                         if opened:
-                            summary[board]["opened"] += 1
+                            counts[board]["opened"] += 1
+                if summary and day:
+                    run["days"][board] = {k: day[k] for k in ("date", "boards", "close", "pct_change", "open_times", "terminal") if k in day}
             if not include_notes:
                 run.pop("note")
-    return {"rows": runs, "total": len(runs), "board_types": board_types, "board_types_by_year": board_types_by_year,
+    return {**({"charts_deferred": True} if summary else {}),
+            "rows": runs, "total": len(runs), "board_types": board_types, "board_types_by_year": board_types_by_year,
             "unchecked_dates": len(unchecked),
             "yearly_sealed": {year: len(codes) for year, codes in yearly_sealed.items()}}
 
@@ -241,6 +277,17 @@ def checked_prices(day, points, interval, *, reference=None):
     previous = (intraday.previous_close(day) if close is not None and reference is None
                 else intraday.number(reference, positive=True))
     return day["date"], day["code"], previous, json.dumps(points, separators=(",", ":")), interval
+
+
+def checked_tdx_prices(day, series, *, reference=None):
+    if series.code != day["code"] or not series.trading_date or series.trading_date.isoformat() != day["date"]:
+        raise ValueError("行情日期或代码不一致")
+    if day.get("close") is None:
+        if not any(point.volume > 0 for point in series.points):
+            raise ValueError("缺少当日成交记录")
+        reference = series.prev_close
+    points = [[intraday.session_slot(p.time_label), intraday.number(p.price, positive=True)] for p in series.points]
+    return checked_prices(day, points, 1, reference=reference)
 
 
 def opening_record(day, opening, previous, close, source):
@@ -421,25 +468,27 @@ def collect(archive_path, *, recent=False, five_minute=False):
             save(five_minute_prices(pending.values(), cache))
             return
 
-
+        import tdx_minutes
         raw_dir = Path(archive_path).resolve().parent / "intraday_raw"
 
         def fetch(day):
             code, trade_date = day["code"], day["date"]
-            if code.startswith(("4", "8", "92")):
-                return None
-            symbol = ("sh" if code.startswith("6") else "sz") + code
+            symbol = intraday.stock_symbol(code)
             try:
                 payload, _ = fetch_json(intraday.TENCENT_URL, {"code": symbol}, raw_dir, f"seven_{code}")
                 points = intraday.normalize_tencent(payload, day)
                 if day.get("close") is None and not any(point["volume"] > 0 for point in points):
-                    return None
+                    raise ValueError("缺少当日成交记录")
                 reference = tencent_reference(payload, symbol, trade_date)[0] if day.get("close") is None else None
                 prices = [[intraday.session_slot(point["time"]), intraday.number(point["price"], positive=True)]
                           for point in points]
                 return checked_prices(day, [point for point in prices if point[0] > 0], 1, reference=reference)
             except (requests.RequestException, ProviderError, ValueError, TypeError, KeyError) as exc:
-                print(f"777 分时 {trade_date} {code}: {exc}", flush=True)
+                print(f"777 腾讯分时 {trade_date} {code}: {exc}", flush=True)
+            try:
+                return checked_tdx_prices(day, tdx_minutes.minute_history(symbol, trade_date))
+            except (OSError, ValueError) as exc:
+                print(f"777 通达信分时 {trade_date} {code}: {exc}", flush=True)
                 return None
 
         with ThreadPoolExecutor(max_workers=3) as pool:

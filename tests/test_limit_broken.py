@@ -29,6 +29,7 @@ def record(code="000001", name="测试银行", **fields):
 
 class BrokenDetailTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("requests.post", side_effect=requests.Timeout))
         self.archive = Path(mkdtemp(prefix="lianban-broken-")) / "archive.sqlite3"
         self.local = SimpleNamespace(db_path=self.archive)
         self.conn = db.connect(self.archive)
@@ -180,6 +181,26 @@ class BrokenDetailTests(unittest.TestCase):
             self.assertEqual(result["source"], limit_broken.EASTMONEY_SOURCE)
             self.assertEqual((row["first_time"], row["broken_time"], row["close"], row["pct_change"], row["broken_count"]),
                              ("09:34:07", None, 11.0, 6.8, 2))
+
+    def test_tdx_fallback_requires_the_same_day_and_preserves_unknown_fields(self):
+        def reply(columns, *rows):
+            table = {"ColName": columns, "Content": list(rows), "Count": len(rows)}
+            return Mock(json=lambda: {"ErrorCode": 0, "ResultSets": [table]})
+        overview = reply(["N001"], [DAY])
+        columns = ["rqex", "ztlb", "ZQDM", "ZQJC", "sshy"]
+        stock = [DAY.replace("-", ""), 3, "600001", "样本", "制造"]
+        details = reply(columns, stock, [stock[0], 0, "600002", "跌停股", "制造"])
+        with (patch.object(intraday_sources, "fetch_broken_pool", side_effect=requests.Timeout),
+              patch.object(limit_broken, "_eastmoney_rows", return_value=[]),
+              patch("requests.post", side_effect=[overview, details])):
+            result = self.query(more="&refresh=1")
+        self.assertEqual(result["source"], limit_broken.TDX_SOURCE)
+        row, = result["rows"]
+        self.assertEqual(row["code"], "600001")
+        self.assertEqual((row["close"], row["broken_time"], row["first_time"]), (None, None, None))
+        with patch("requests.post", side_effect=[overview, reply(columns, ["19990101", *stock[1:]])]):
+            with self.assertRaises(limit_broken.provider.ProviderError):
+                limit_broken._tdx_rows(DAY)
 
     def test_refresh_capability_is_local_and_filters_are_validated(self):
         readonly = SimpleNamespace(db_path=self.archive, read_only=True)

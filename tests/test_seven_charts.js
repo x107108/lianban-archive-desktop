@@ -47,12 +47,11 @@ const closed = context.renderMinuteReplayCell({...partial, pct_change: -1.05});
 assert.match(closed.split("</div>")[0], /class="seven-down">-1\.05%/);
 assert.match(closed, /部分缺失/);
 assert.doesNotMatch(closed, /截至|10\.04%/);
-const deferred = [];
 const details = context.renderSevenDays({days: [
   {...day, pct_change: 9.98, open_times: 2}, partial, {date: "2026-09-08", status: "halted"}, null,
   {...day, terminal: "broken", pct_change: -1.05},
-]}, deferred);
-assert.equal(deferred.length, 3);
+]});
+assert.equal(details.filter(html => html.includes("<svg")).length, 3);
 assert.match(details[0], /首板.*\+9\.98%.*2026-09-04.*开板 2 次/s);
 assert.match(details[1], /截至 11:03 .*\+10\.04%/);
 assert.match(details[2], /停牌/);

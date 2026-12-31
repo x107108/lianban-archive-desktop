@@ -9,11 +9,13 @@ from threading import Lock
 import zlib
 
 
-def install_revisions(conn, *, minute=False):
+def install_revisions(conn, *, minute=False, seal=False):
     """Track committed inputs, so today's ticker writes don't evict historical pages."""
     if conn.execute("SELECT 1 FROM sqlite_master WHERE name='query_revisions'").fetchone():
         return
-    if minute:
+    if seal:
+        shared, dated = "", "seal_days"
+    elif minute:
         shared = "universe universe_meta"
         dated = "sessions attempts session_context auctions seal_times free_float_history broken_pools " \
                 "broken_detail_fallbacks seven_minutes seven_halts seven_openings closing_speed_days"

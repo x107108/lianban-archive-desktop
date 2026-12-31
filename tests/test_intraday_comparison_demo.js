@@ -180,6 +180,30 @@ assert.equal(decoded[0].points[120].time,"11:30");assert.equal(decoded[0].points
 const gapPayload=compact("2026-11-11");gapPayload.rows[0].points=gapPayload.rows[0].points.filter(p=>p[0]!=="09:44");
 assert.equal(demo.decodeRows(gapPayload)[0].points[14],null,"missing real samples are never interpolated");
 assert.equal(demo.windowStats(demo.decodeRows(gapPayload)[0],13,16),null);
+const lunchData = compact("2026-10-21").rows[0];
+const lunchSeries = (code, omit) => ({...lunchData, code, boards: 1,
+  points: lunchData.points.filter(([time]) => !omit.includes(time))});
+const mixed = demo.decodeRows({rows: [
+  lunchSeries("002242", ["13:00"]), lunchSeries("600001", ["09:30", "13:00"]),
+  lunchSeries("600002", []), lunchSeries("600003", ["11:30"]),
+  lunchSeries("600004", ["13:00", "13:02"]), lunchSeries("600005", ["11:30", "13:00"])
+]});
+const acrossLunch = {...options, source: "002242", start: 90, end: 151};
+const lunchStats = demo.windowStats(mixed[0], 90, 151);
+assert.equal(lunchStats.points.length, 61, "11:00 to 13:30 spans 60 trading minutes on a 241-point grid");
+assert.deepEqual(lunchStats.points.slice(30, 32).map(p => p.time), ["11:30", "13:01"]);
+assert.equal(mixed[0].points[121], null, "a missing 13:00 is never manufactured");
+assert.equal(mixed[2].points[121].time, "13:00", "the original chart keeps both lunch samples");
+assert.equal(demo.windowStats(mixed[4], 90, 151), null, "an actual missing trading minute remains a gap");
+for (const mode of ["sync", "inverse"]) {
+  const result = match({...acrossLunch, mode}, mixed);
+  assert.equal(result.analyzed, 3);
+  assert.equal(result.missing, 2);
+  assert.ok(result.rows.every(row => row.start === 90 && row.end === 151 && row.offset === 0));
+}
+assert.equal(match({...acrossLunch, source: "600002"}, mixed).analyzed, 3, "dual-boundary source accepts single-boundary candidates");
+assert.equal(match({...acrossLunch, mode: "lag"}, mixed.slice(0, 2)).rows[0].matchScore, 100);
+assert.equal(match({...acrossLunch, end: 241}, mixed.slice(0, 2)).rows[0].end, 241, "15:00 keeps its real display slot");
 assert.equal(match({...options,source:"does-not-exist"}).reference,null);
 async function checkUI(){
 // Exercise a held pointer, not just the final mouse-up: matching must update live
@@ -561,6 +585,36 @@ fillRoot.listeners.get("change")({target: beijing});
 assert.equal(fills.at(-1).code, "920871", "unhiding Beijing fetches the newly eligible missing candidate");
 releases.get("2026-11-12:920871").resolve(filled("2026-11-12","920871"));
 await new Promise(resolve=>setImmediate(resolve));
+nodes.clear();
+const retryRoot = node("retry-root"); retryRoot.querySelector = selector => node(selector.replace(/^#/, ""));
+const restoreNow = Date.now;
+let now = Date.parse("2026-11-14T00:00:00+08:00");
+Date.now = () => now;
+const retryCalls = [];
+const tdxRow = {...sourceRow, status: "ok", points: sourceRow.points.filter(([time]) => !["09:30", "13:00"].includes(time))};
+const retryController = demo.mount(retryRoot, {
+  getContext: () => ({date: "2026-11-11", dates, code: sourceRow.code}),
+  loadData: async date => ({date, pool_known: true, rows: [
+    {...sourceRow, status: "missing", points: []}, {...tdxRow, code: "600555", boards: 1},
+    {...sourceRow, code: "600556", status: "halted", boards: 1, points: []}, ...missingRows
+  ]}),
+  collectData: async (date, code) => {
+    retryCalls.push(code);
+    if (retryCalls.length === 1) throw new Error("unavailable");
+    return {date, rows: [tdxRow]};
+  }
+});
+await retryController.syncContext();
+await new Promise(resolve => setImmediate(resolve));
+await retryController.syncContext();
+assert.deepEqual(retryCalls, [sourceRow.code], "the default range never sweeps ordinary non-limit stocks or confirmed halts");
+now += 301000;
+await retryController.syncContext();
+await new Promise(resolve => setImmediate(resolve));
+Date.now = restoreNow;
+assert.deepEqual(retryCalls, [sourceRow.code, sourceRow.code], "reopening after cooldown retries only the still incomplete target");
+assert.match(node("demo-window-change").textContent, /09:31—10:00/, "a complete 240-bar session starts at its real first minute");
+assert.match(node("demo-comparison-charts").innerHTML, /data-demo-match-code="600555"/);
 nodes.clear();
 const fallbackRoot=node("target-fallback");fallbackRoot.querySelector=selector=>node(selector.replace(/^#/,""));
 const fallbackPayload=compact("2026-11-11");fallbackPayload.rows.unshift({...fallbackPayload.rows[0],code:"000013",name:"*ST石化A",is_st:true});

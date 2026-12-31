@@ -13,7 +13,7 @@ def confirmed_suspensions(conn, codes, end):
     marks = ",".join("?" for _ in codes)
     rows = conn.execute(
         f"SELECT date,code FROM suspension_records WHERE full_day=1 AND date<=? AND code IN ({marks}) "
-        f"UNION SELECT date,code FROM verified_suspension_days WHERE date<=? AND code IN ({marks})",
+        f"UNION ALL SELECT date,code FROM verified_suspension_days WHERE date<=? AND code IN ({marks})",
         [end, *codes, end, *codes])
     result = defaultdict(set)
     for day, code in rows:
@@ -169,9 +169,11 @@ def stock_relationships(conn, code, start, end, settings):
     next_dates = {day: calendar[i + 1] for i, day in enumerate(calendar[:-1])}
     needed = {row["date"] for row in target_days}
     needed.update(next_dates[day] for day in tuple(needed) if coverage.get(next_dates.get(day)) == "ok")
-    by_date = {day: {row["code"]: row for row in conn.execute(
-        "SELECT code,name,market,boards FROM events WHERE date=? ORDER BY code", (day,))}
-        for day in needed}
+    by_date = {day: {} for day in needed}
+    marks = ",".join("?" for _ in needed)
+    for day, symbol, name, market, boards in conn.execute(
+            f"SELECT date,code,name,market,boards FROM events WHERE date IN ({marks}) ORDER BY date,code", tuple(needed)):
+        by_date[day][symbol] = {"code": symbol, "name": name, "market": market, "boards": boards}
     opponents, cooccurrences, rounds = {}, {}, []
 
     for target in target_days:

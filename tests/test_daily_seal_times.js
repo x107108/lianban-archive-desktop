@@ -142,5 +142,40 @@ vm.runInContext(source.slice(source.indexOf('function updateDateSector('), sourc
   element('trade-date').value = '2026-10-29';
   release(); await old;
   assert.equal(requests.filter(r => r.channel === 'date').length, 1, 'a completed old collection cannot reload a newly selected date');
+  const saved = {...daily, date: '2026-10-29', time_coverage: {missing: 0}};
+  loader.state.meta.live = {today: '2026-10-30'};
+  const painted = [];
+  loader.renderDate = data => painted.push(data);
+  loader.renderDateStatus = () => {};
+  let cached = saved, checked = clock;
+  loader.request = (_, channel, options) => {
+    assert.equal(channel, 'date');
+    options.onCached(cached, checked);
+    return new Promise(resolve => {release = resolve;});
+  };
+  const revisit = loader.loadDate();
+  assert.deepEqual(painted, [saved], 'display a matching recent day before revalidation returns');
+  assert.match(element('date-subtitle').textContent, /正在核对归档记录/);
+  release(saved);
+  await revisit;
+  assert.equal(painted.length, 1, 'an unchanged response must not replace the list');
+  loader.state.dateQuery = null;
+  const changed = loader.loadDate();
+  const newer = {...saved, rows: []};
+  release(newer);
+  await changed;
+  assert.equal(painted.at(-1), newer, 'an updated response replaces the snapshot');
+  for (const [record, timestamp] of [[saved, clock - 60001], [saved, null], [{...saved, provisional: true}, clock],
+      [{...saved, date: '2026-10-28'}, clock], [daily, clock]]) {
+    loader.state.dateQuery = null;
+    element('trade-date').value = record === daily ? daily.date : saved.date;
+    cached = record;
+    checked = timestamp;
+    painted.length = 0;
+    const refresh = loader.loadDate();
+    assert.equal(painted.length, 0, 'ignore expired, edited, provisional, mismatched or current-day snapshots');
+    release(null);
+    await refresh;
+  }
   console.log('Daily first-seal clocks, AM/PM totals, hierarchy deduplication, missing data, per-height filters and collection lifecycle: passed.');
 })().catch(error => {console.error(error); process.exitCode = 1;});

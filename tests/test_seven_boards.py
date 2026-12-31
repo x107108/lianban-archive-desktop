@@ -10,10 +10,34 @@ from uuid import uuid4
 import app
 import database as db
 import intraday
+import seven_boards
+import tdx_minutes
 from seven_boards import BROKEN_POOL_SOURCE, archive_runs, checked_openings, checked_prices
 
 
 class SevenBoardTests(unittest.TestCase):
+    def test_tdx_supplies_only_missing_one_minute_charts_after_tencent_fails(self):
+        path = Path(__file__).parent / "test-data" / ("seven-" + uuid4().hex) / "archive.sqlite3"
+        day = {"date": "2026-09-04", "code": "605577", "boards": 7, "close": 11, "pct_change": 10}
+        runs = [{"date": day["date"], "days": [day]}]
+        series = SimpleNamespace(code=day["code"], trading_date=datetime.fromisoformat(day["date"]).date(),
+                                 points=[SimpleNamespace(time_label=f"{m // 60:02}:{m % 60:02}", price=11, volume=1)
+                                         for m in [*range(571, 691), *range(781, 901)]])
+        with (patch.object(seven_boards, "archive_runs", return_value=(runs, [])),
+              patch.object(seven_boards, "collect_openings"),
+              patch.object(seven_boards, "fetch_json", side_effect=ValueError("no recent minutes")),
+              patch.object(tdx_minutes, "minute_history", return_value=series) as fetch):
+            seven_boards.collect(path)
+            seven_boards.collect(path)
+        fetch.assert_called_once_with("sh605577", day["date"])
+        with closing(intraday.connect(intraday.store_path(path))) as cache:
+            prices, interval = cache.execute("SELECT points_json,interval FROM seven_minutes").fetchone()
+        self.assertEqual((len(json.loads(prices)), interval), (240, 1))
+        with self.assertRaises(ValueError):
+            seven_boards.checked_tdx_prices({**day, "close": 12}, series)
+        with self.assertRaises(ValueError):
+            seven_boards.checked_tdx_prices({**day, "date": "2026-09-03"}, series)
+
     def test_verified_open_is_separate_from_minute_cache_and_incompatible_prices_are_ignored(self):
         path = Path(__file__).parent / "test-data" / ("seven-" + uuid4().hex) / "archive.sqlite3"
         day = {"date": "2026-09-04", "code": "605577", "name": "龙版传媒", "boards": 7,
@@ -35,6 +59,17 @@ class SevenBoardTests(unittest.TestCase):
             shown = app.read_api(server, "/api/seven-boards")["rows"][0]["days"][6]
         self.assertEqual((shown["open_price"], shown["points"][0]), (14.22, [1, 15.5]))
         self.assertIn("日行情", shown["opening_source"])
+        with patch.object(seven_boards, "_attach_prices", side_effect=AssertionError("summary must skip charts")):
+            summary = app.read_api(server, "/api/seven-boards?summary=1")
+        self.assertTrue(summary["charts_deferred"])
+        self.assertNotIn("points", summary["rows"][0]["days"][6])
+        self.assertNotEqual(app.seven_query_key("summary=1"), app.seven_query_key(""))
+        keys = "605577:2026-09-04"
+        charts = app.read_api(server, "/api/seven-boards/charts?keys=" + keys)["charts"]
+        self.assertEqual(charts[keys]["points"], shown["points"])
+        self.assertEqual(charts[keys]["open_price"], shown["open_price"])
+        with self.assertRaises(ValueError):
+            app.read_api(server, "/api/seven-boards/charts?keys=" + ",".join([keys] * 201))
         with closing(intraday.connect(intraday.store_path(path))) as cache, cache:
             cache.execute("UPDATE seven_openings SET previous_close=10")
         self.assertNotIn("open_price", app.read_api(server, "/api/seven-boards")["rows"][0]["days"][6])

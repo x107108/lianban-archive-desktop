@@ -169,20 +169,21 @@ class IntradayComparisonTests(unittest.TestCase):
         with closing(db.connect(self.path)) as conn:
             db.save_day(conn, "2026-11-04", [event("920871", "派特尔", day="2026-11-04")], "test")
         clocks = [*range(570, 691), *range(780, 901)]
-        bars = [f"{minute // 60:02}{minute % 60:02} 10.5 {i + 1} {(i + 1) * 1050}" for i, minute in enumerate(clocks)]
+        bars = [f"{minute // 60:02}{minute % 60:02} 11 {i + 1} {(i + 1) * 1100}" for i, minute in enumerate(clocks)]
         for code, symbol in [("000001", "sz000001"), ("600002", "sh600002"), ("300001", "sz300001"), ("920871", "bj920871")]:
             with self.subTest(code=code):
                 payload = {"code": 0, "data": {symbol: {"data": [
                     {"date": "20261111", "data": bars}, {"date": "20261110", "data": ["1500 10 100 100000"]}]}}}
-                with patch.object(sources, "fetch_json", return_value=(payload, "test/raw.json")) as fetch:
+                with patch("requests.get", return_value=Mock(content=b"{}", json=lambda: payload)) as fetch, \
+                        patch("collect_intraday.fetch_tdx_history", side_effect=AssertionError("complete Tencent data")):
                     result = intraday_comparison.collect(self.path, "2026-11-11", code)
                 row, = result["rows"]
                 self.assertEqual(fetch.call_count, 1, "comparison fills minutes without an extra auction request per candidate")
-                self.assertEqual(fetch.call_args.args[1], {"code": symbol})
+                self.assertEqual(fetch.call_args.kwargs["params"], {"code": symbol})
                 self.assertEqual((row["code"], row["previous_close"], row["status"], len(row["points"])), (code, 10, "ok", 242))
                 self.assertEqual(row["boards"], 0 if code in ("000001", "920871") else 2)
                 self.assertEqual(row["is_bse"], code == "920871")
-                with patch.object(sources, "fetch_json", side_effect=AssertionError("completed dates are reused")):
+                with patch.object(sources, "ensure_minutes", side_effect=AssertionError("completed dates are reused")):
                     self.assertEqual(intraday_comparison.collect(self.path, "2026-11-11", code)["rows"][0]["status"], "ok")
         with closing(intraday.connect(intraday.store_path(self.path))) as conn:
             self.assertEqual([row[0] for row in conn.execute("SELECT DISTINCT date FROM sessions")], ["2026-11-11"])
@@ -191,14 +192,31 @@ class IntradayComparisonTests(unittest.TestCase):
 
     def test_collection_rejects_wrong_dates_and_unknown_codes_without_inventing_data(self):
         payload = {"code": 0, "data": {"sh600001": {"data": [{"date": "20261112", "data": ["1500 11 100 110000"]}]}}}
-        with patch.object(sources, "fetch_json", return_value=(payload, "test/raw.json")):
+        with patch("requests.get", return_value=Mock(content=b"{}", json=lambda: payload)), \
+                patch("collect_intraday.fetch_tdx_history", side_effect=ValueError("wrong date")):
             with self.assertRaises(ValueError):
                 intraday_comparison.collect(self.path, "2026-11-11", "600001")
         self.assertEqual(intraday_comparison.view(self.path, "2026-11-11", code="600001")["rows"][0]["points"], [])
-        with patch.object(sources, "fetch_json", side_effect=AssertionError("invalid inputs never reach the source")):
+        with patch.object(sources, "ensure_minutes", side_effect=AssertionError("invalid inputs never reach the source")):
             for day, code in [("2026-11-11", "999999"), ("2026-11-11", "600999"), ("2026-11-14", "600001")]:
                 with self.subTest(day=day, code=code), self.assertRaises(ValueError):
                     intraday_comparison.collect(self.path, day, code)
+
+    def test_comparison_falls_back_to_dated_history_when_recent_sources_lack_the_day(self):
+        day = "2026-11-11"
+        def history(stock, _raw_dir):
+            self.assertEqual((stock["code"], stock["date"]), ("600001", day))
+            bars = [{"time": f"{m // 60:02}:{m % 60:02}", "price": 11, "volume": 100, "amount": 1100}
+                    for m in [*range(571, 691), *range(781, 901)]]
+            return ({**stock, "minute_grid": intraday.TDX_MINUTE_GRID, "previous_close": 10}, bars,
+                    intraday.TDX_MINUTE_SOURCE, "test/history.bin")
+
+        with patch("requests.get", return_value=Mock(content=b"{}", json=lambda: {})), \
+                patch("collect_intraday.fetch_tdx_history", side_effect=history) as fallback:
+            row, = intraday_comparison.collect(self.path, day, "600001")["rows"]
+        fallback.assert_called_once()
+        self.assertEqual((row["source"], row["status"], len(row["points"])), (intraday.TDX_MINUTE_SOURCE, "ok", 240))
+        self.assertEqual((row["points"][0][0], row["points"][-1][0]), ("09:31", "15:00"))
 
     def test_read_only_site_cannot_start_comparison_collection(self):
         handler = SimpleNamespace(path="/api/intraday/comparison/collect", server=SimpleNamespace(read_only=True), reply=Mock())
@@ -206,3 +224,11 @@ class IntradayComparisonTests(unittest.TestCase):
             app.Handler.do_POST(handler)
         handler.reply.assert_called_once_with({"error": "公开版本仅供查询"}, 403)
         collect.assert_not_called()
+
+    def test_confirmed_halt_does_not_start_minute_fetch(self):
+        day = "2026-11-11"
+        with closing(db.connect(self.path)) as conn, conn:
+            conn.execute("INSERT INTO verified_suspension_days VALUES (?,?,?,?)", (day, "600001", "test", db.now_iso()))
+        with patch.object(sources, "ensure_minutes", side_effect=AssertionError("halted stock must stay offline")):
+            row, = intraday_comparison.collect(self.path, day, "600001")["rows"]
+        self.assertEqual((row["status"], row["points"]), ("halted", []))

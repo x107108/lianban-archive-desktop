@@ -194,11 +194,13 @@ def normalize_auction(payload, symbol, points, *, source=None):
     row = rows[0]
     price = intraday.number(row["price"], positive=True)
     volume = intraday.number(row["volume"], positive=True)
-    opening = next((p for p in points if p["time"] == "09:30"), None)
     match = {"time": "09:25", "price": price, "volume": volume, "amount": round(price * volume, 2)}
-    if (opening and (abs(price - opening["price"]) > 0.011 or volume > opening["volume"])
-            and not intraday.tencent_rounded_opening(source, opening, match)):
-        raise ValueError("竞价撮合价量与所选日期分时开盘记录不一致")
+    opening = next((p for p in points if p["time"] == "09:30" or "open_price" in p), None)
+    if opening:
+        matches = (intraday.tdx_opening_overlap(opening, match) if "open_price" in opening
+                   else abs(price - opening["price"]) <= .011 and volume <= opening["volume"])
+        if not matches and not intraday.tencent_rounded_opening(source, opening, match):
+            raise ValueError("竞价撮合价量与所选日期分时开盘记录不一致")
     return [match]
 
 
@@ -252,7 +254,7 @@ def _save_minutes(archive_path, event, *, historical, live_minute, closing_pair=
         from collect_intraday import fetch_stock
 
         raw_dir.mkdir(parents=True, exist_ok=True)
-        results, failures = fetch_stock([event], raw_dir, prefer_tencent=True)
+        results, failures = fetch_stock([event], raw_dir, prefer_tencent=True, tdx_history=True)
         if failures:
             raise ValueError(failures[0][1])
         event, points, source, raw_path = results[0]
@@ -344,7 +346,7 @@ def collect_requested(archive_path, day, code, *, force=False, backfill=False, l
                 event = dict(detail["stock"])
                 if historical and not event.get("close") and detail.get("previous_close"):
                     event.update(previous_close=detail["previous_close"], reference_basis=detail["reference_basis"])
-                _save_minutes(archive_path, event, historical=backfill or historical and bool(detail["points"]),
+                _save_minutes(archive_path, event, historical=backfill or historical,
                               live_minute=live_minute)
             except Exception as exc:
                 with closing(intraday.connect(intraday.store_path(archive_path))) as conn:

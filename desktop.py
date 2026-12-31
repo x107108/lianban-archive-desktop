@@ -43,16 +43,10 @@ def serve(port, no_updates=False):
     class DesktopHandler(app.LocalHandler):
         def send_head(self):
             path = urlsplit(self.path).path
-            if path in ('/', '/index.html', '/updates.js', '/updates.css', '/migration.js', '/migration.css'):
-                filename = 'index.html' if path in ('/', '/index.html') else path[1:]
+            if path in ('/updates.js', '/updates.css', '/migration.js', '/migration.css'):
+                filename = path[1:]
                 raw = (ROOT/'web'/filename).read_bytes()
-                if filename == 'index.html':
-                    extension = ('<link rel="stylesheet" href="/updates.css?v=' + version + '">'
-                                 '<script src="/updates.js?v=' + version + '" defer></script>'
-                                 '<link rel="stylesheet" href="/migration.css?v=' + version + '">'
-                                 '<script src="/migration.js?v=' + version + '" defer></script>')
-                    raw = raw.replace(b'</head>', extension.encode('utf-8') + b'</head>', 1)
-                content_type = {'index.html':'text/html', 'updates.js':'text/javascript',
+                content_type = {'updates.js':'text/javascript',
                                 'updates.css':'text/css', 'realtime.js':'text/javascript',
                                 'migration.js':'text/javascript', 'migration.css':'text/css'}[filename]
                 self.send_response(200)
@@ -134,6 +128,11 @@ def serve(port, no_updates=False):
 
     class DesktopServer(app.LocalServer):
         request_handler = DesktopHandler
+
+        page_extensions = (f'<link rel="stylesheet" href="/updates.css?v={version}">'
+                           f'<script src="/updates.js?v={version}" defer></script>'
+                           f'<link rel="stylesheet" href="/migration.css?v={version}">'
+                           f'<script src="/migration.js?v={version}" defer></script>')
 
         def pause_for_update(self):
             # Use the same write barrier as a change of data directory.

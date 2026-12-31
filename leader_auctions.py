@@ -27,10 +27,10 @@ _IN_PROGRESS = float("inf")
 _lock = Lock()
 
 
-def _matched_prices(conn, day):
+def matched_prices_between(conn, start, end):
     prices = {}
-    for code, encoded in conn.execute(
-        "SELECT code,points_json FROM auctions WHERE date=? AND status='match_only'", (day,)
+    for day, code, encoded in conn.execute(
+        "SELECT date,code,points_json FROM auctions WHERE date BETWEEN ? AND ? AND status='match_only'", (start, end)
     ):
         for point in json.loads(encoded):
             if point.get("time") == "09:25":
@@ -39,9 +39,13 @@ def _matched_prices(conn, day):
                     intraday.number(point.get("volume"), positive=True)
                 except (TypeError, ValueError):
                     continue
-                prices[code] = price
+                prices.setdefault(day, {})[code] = price
                 break
     return prices
+
+
+def _matched_prices(conn, day):
+    return matched_prices_between(conn, day, day).get(day, {})
 
 
 def cached_prices(archive_path, day):

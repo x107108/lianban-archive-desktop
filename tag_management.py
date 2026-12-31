@@ -100,35 +100,56 @@ def descendants(nodes, name):
         keys = expanded
 
 
-def _inventory(conn, *, profiles=True):
-    rows = [dict(row) for row in conn.execute("SELECT code,name,market FROM stocks ORDER BY code" if profiles else
-            "SELECT s.code,i.industry FROM stocks s LEFT JOIN stock_industries i USING(code) ORDER BY s.code")]
+# The catalog token covers memberships and hierarchy, but not names or regions.
+_last_inventory = (None, None)
+
+
+def _inventory(conn):
+    global _last_inventory
+    token = db.summary_token(conn, "tag-catalog")
+    previous, saved = _last_inventory
+    if token and previous == token:
+        return saved
+    rows = [dict(row) for row in conn.execute(
+        "SELECT s.code,i.industry FROM stocks s LEFT JOIN stock_industries i USING(code) ORDER BY s.code")]
     for offset in range(0, len(rows), 500):
         batch = rows[offset:offset + 500]
-        if profiles:
-            db.enrich_industries(conn, batch)
-        else:
-            db.enrich_stock_tags(conn, batch, [row["code"] for row in batch], details=False)
+        db.enrich_stock_tags(conn, batch, [row["code"] for row in batch], details=False)
     groups = {}
     for stock in rows:
         for name in stock["tags"]:
             key = name.casefold()
-            group = groups.setdefault(key, {"name": name, "rows": []})
-            group["rows"].append(stock)
+            if key not in groups:
+                groups[key] = {"name": name, "codes": set()}
+            groups[key]["codes"].add(stock["code"])
     nodes = hierarchy(conn)
     for node in nodes:
-        groups.setdefault(node["name"].casefold(), {"name": node["name"], "rows": []})
+        groups.setdefault(node["name"].casefold(), {"name": node["name"], "codes": set()})
     signature = json.dumps([db.tag_alias_revision(conn), nodes, [(r["code"], r["tags"]) for r in rows]], ensure_ascii=False, separators=(",", ":"))
-    return groups, hashlib.sha256(signature.encode("utf-8")).hexdigest()
+    result = groups, hashlib.sha256(signature.encode("utf-8")).hexdigest()
+    if token and db.summary_token(conn, "tag-catalog") == token:
+        _last_inventory = (token, result)
+    return result
+
+
+def _member_codes(groups, nodes, name):
+    return {code for key in descendants(nodes, name) if key in groups for code in groups[key]["codes"]}
 
 
 def catalog(conn):
-    groups, revision = _inventory(conn, profiles=False)
+    groups, revision = _inventory(conn)
     nodes = hierarchy(conn)
-    tags = sorted(({"name": group["name"], "count": len({r["code"] for key in descendants(nodes, group["name"]) for r in groups.get(key, {}).get("rows", [])})} for group in groups.values()),
+    parents = {node["name"].casefold(): node["parent"].casefold() for node in nodes if node["parent"]}
+    members = {key: group["codes"].copy() for key, group in groups.items()}
+    for key, group in groups.items():
+        parent = parents.get(key)
+        while parent in members:
+            members[parent].update(group["codes"])
+            parent = parents.get(parent)
+    tags = sorted(({"name": group["name"], "count": len(members[key])} for key, group in groups.items()),
                   key=lambda tag: (-tag["count"], tag["name"].casefold()))
-    return {"tags": tags, "total": len(tags), "stocks": len({r["code"] for group in groups.values() for r in group["rows"]}), "revision": revision,
-            "hierarchy": nodes, "direct_counts": {group["name"]: len(group["rows"]) for group in groups.values()}}
+    return {"tags": tags, "total": len(tags), "stocks": len(set().union(*members.values())), "revision": revision,
+            "hierarchy": nodes, "direct_counts": {group["name"]: len(group["codes"]) for group in groups.values()}}
 
 
 def members(conn, name):
@@ -137,12 +158,14 @@ def members(conn, name):
     group = groups.get(name.casefold())
     if group is None:
         raise ValueError("这个标签已不存在，请刷新标签列表")
-    keys = descendants(hierarchy(conn), group["name"])
-    union = {r["code"]: r for key in keys for r in groups.get(key, {}).get("rows", [])}
-    direct = {r["code"] for r in group["rows"]}
+    codes = sorted(_member_codes(groups, hierarchy(conn), group["name"]))
+    direct = group["codes"]
+    stocks = [dict(r) for r in conn.execute(
+        "SELECT code,name FROM stocks WHERE code IN (SELECT value FROM json_each(?)) ORDER BY code", (json.dumps(codes),))]
+    db.enrich_provinces(conn, stocks, codes)
     rows = [{"code": r["code"], "name": r["name"], "initials": db.stock_initials(r["name"]), "direct": r["code"] in direct,
              "registered_province": r.get("registered_province", ""),
-             "registered_provinces": r["registered_provinces"]} for _, r in sorted(union.items())]
+             "registered_provinces": r["registered_provinces"]} for r in stocks]
     return {"name": group["name"], "rows": rows, "count": len(rows), "direct_count": len(direct), "revision": revision}
 
 
@@ -306,8 +329,8 @@ def rename(conn, source, target, revision, merge=False):
         destination = groups.get(target.casefold())
         if destination and source.casefold() != target.casefold() and not merge:
             return {"needs_merge": True, "source": source, "target": destination["name"],
-                    "source_count": len(origin["rows"]), "target_count": len(destination["rows"]),
-                    "combined_count": len({r["code"] for r in origin["rows"] + destination["rows"]}), "revision": actual}
+                    "source_count": len(origin["codes"]), "target_count": len(destination["codes"]),
+                    "combined_count": len(origin["codes"] | destination["codes"]), "revision": actual}
         if destination and destination is not origin:
             target = destination["name"]
         aliases = db.get_tag_aliases(conn)
@@ -397,7 +420,7 @@ def delete_tag(conn, name, revision, confirm=False):
         group = groups.get(name.casefold())
         if group is None:
             raise ValueError("这个标签已不存在，请刷新列表")
-        name, count = group["name"], len(group["rows"])
+        name, count = group["name"], len(group["codes"])
         nodes = hierarchy(conn)
         children = [node for node in nodes if node["parent"].casefold() == name.casefold()]
         if not confirm:

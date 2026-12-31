@@ -81,7 +81,7 @@ function updateStockCardHighlights(container, day) {
     const boards = day === pool.date ? undefined : pool.limits?.get(card.dataset.cardCode);
     const marker = limitBadgeHTML(pool.date, boards, pool.provisional);
     card.classList.toggle("latest-limit-up", Boolean(marker));
-    if (card.dataset.highlightLatest === "compact") continue;
+    if (card.dataset.highlightLatest === "compact" || card.dataset.pendingCard != null) continue;
     const previous = card.querySelector(".latest-limit-badge");
     if (previous?.outerHTML === marker) continue;
     previous?.remove();
@@ -122,7 +122,7 @@ async function request(path, channel, {reuse = false, reconnect = false, onReadR
       pages.delete(key);
       pages.set(key, memory);
       if (prefetch) return memory.data;
-      if (local && reuse) onCached?.(memory.data);
+      if (local && reuse) onCached?.(memory.data, memory.validatedAt);
     }
     let cache = null, cached = null;
     if (read && state.meta && !local && typeof caches !== "undefined") {
@@ -141,7 +141,10 @@ async function request(path, channel, {reuse = false, reconnect = false, onReadR
     if (controller.signal.aborted) controller.signal.throwIfAborted();
     // Don't roll a completed save back when an earlier GET arrives late.
     if (profile && read && pages.has(key) && pages.get(key) !== memory) return pages.get(key).data;
-    if (response.status === 304 && memory) return reuse ? memory.data : JSON.parse(memory.raw);
+    if (response.status === 304 && memory) {
+      memory.validatedAt = Date.now();
+      return reuse ? memory.data : JSON.parse(memory.raw);
+    }
     const stored = response.status === 304 && cached;
     const data = stored ? await cached.json() : result;
     const etag = (stored || response).headers.get("ETag");
@@ -153,9 +156,10 @@ async function request(path, channel, {reuse = false, reconnect = false, onReadR
       const tags = state.queryPages?.get(tagKey);
       if (tags) state.queryPages.set(tagKey, {...tags, etag: null, data: {...tags.data, blacklisted: data.action === "add"}});
     }
-    if (local && !read && route.startsWith("/api/tag-")) {
+    if (local && !read && (profile || route === "/api/blacklist" || route.startsWith("/api/tag-"))) {
       for (const [id, entry] of state.queryPages || []) {
-        if (entry.route === "/api/stock-tags") state.queryPages.delete(id);
+        if (entry.route === "/api/date") entry.validatedAt = null;
+        if (route.startsWith("/api/tag-") && entry.route === "/api/stock-tags") state.queryPages.delete(id);
       }
     }
     if (pages && !controller.signal.aborted) {
@@ -163,9 +167,10 @@ async function request(path, channel, {reuse = false, reconnect = false, onReadR
       pages.delete(key);
       // Some sidebar values have no validator. Show the last good response
       // while fetching a fresh one, without persisting it outside this tab.
-      if (etag || !read || (local && reuse && onCached)) {
-        const bytes = Number((stored || response).headers.get("Content-Length")) || raw?.length || 0;
-        pages.set(key, reuse ? {route, etag, bytes, data} : {etag, bytes, raw});
+      if (etag || !read || (local && reuse && onCached && route !== "/api/date")) {
+        const headers = (stored || response).headers;
+        const bytes = Number(headers.get("X-Uncompressed-Length") || headers.get("Content-Length")) || raw?.length || 0;
+        pages.set(key, reuse ? {route, etag, bytes, data, validatedAt: etag ? Date.now() : null} : {etag, bytes, raw});
         let size = 0;
         for (const entry of pages.values()) size += entry.bytes;
         for (const [oldest, entry] of pages) {
@@ -264,6 +269,10 @@ function updateURL({replace = false} = {}) {
   if (state.tab === "settings") params.set("view", "settings");
   if (state.tab === "abnormal") abnormalPage.urlParams(params);
   if (state.tab === "seven") params.set("view", "777");
+  if (state.tab === "validation") {
+    params.set("view", "validation");
+    window.ModelValidation.urlParams(params);
+  }
   if (state.tab === "tags") { params.set("view", "tags"); if (state.tagManagerName) params.set("tag", state.tagManagerName); }
   if (state.tab === "date") {
     const grouping = ["region", "pinyin", "code"].includes(state.grouping) ? state.grouping : null;
@@ -332,6 +341,8 @@ function applySharedStockFilter([param, field, id], checked) {
 function setView(view, update = true) {
   if (state.tab !== view) {
     if (state.tab === "abnormal") abnormalPage.leave();
+    if (state.tab === "validation") window.ModelValidation.leave();
+    if (state.tab === "seven") stopSevenCharts();
     ["date", "stock", "blacklist", "intraday", "tags", "seven"].filter(channel => channel !== view).forEach(channel => state.requests[channel]?.abort());
     if (view !== "date") {
       if (state.dateSectorTimer) clearTimeout(state.dateSectorTimer);
@@ -357,9 +368,10 @@ function setView(view, update = true) {
   const tags = view === "tags";
   const minutes = view === "intraday";
   const seven = view === "seven";
+  const validation = view === "validation";
   const settings = view === "settings";
   const abnormal = view === "abnormal";
-  const separate = blacklist || minutes || tags || seven || settings || abnormal;
+  const separate = validation || blacklist || minutes || tags || seven || settings || abnormal;
   $("free-notice").hidden = settings;
   $("stock-sticky").hidden = separate;
   $("date-view").hidden = view !== "date";
@@ -368,17 +380,18 @@ function setView(view, update = true) {
   $("tag-management-view").hidden = !tags;
   $("intraday-view").hidden = !minutes;
   $("seven-view").hidden = !seven;
+  $("model-validation-view").hidden = !validation;
   $("settings-view").hidden = !settings;
   $("abnormal-view").hidden = !abnormal;
   $("search-workspace").hidden = separate;
   $("archive-range").hidden = separate;
-  const title = seven ? "777" : tags ? "标签管理" : minutes ? "股票分时" : blacklist ? "黑名单" : settings ? "设置" : abnormal ? "异动提醒" : "";
+  const title = validation ? "榜单验证" : seven ? "777" : tags ? "标签管理" : minutes ? "股票分时" : blacklist ? "黑名单" : settings ? "设置" : abnormal ? "异动提醒" : "";
   $("page-title").textContent = title || "连板档案";
   $("page-description").hidden = settings;
-  $("page-description").textContent = seven ? "按七板当天倒序查看历史连板，收录封住七板和七板当天破板。" : tags ? "查看全部标签，管理所属股票，统一改名与合并。" : minutes ? "查看沪深主板和创业板的分时、成交量与竞价，对比不同股票的走势。" : blacklist ? "管理你的黑名单股票，名单中的每一只都持续有效。" : abnormal ? "查看异动披露、临界价格与重点监控名单。" : "从交易日看市场高度，从个股看连板轨迹。";
+  $("page-description").textContent = validation ? "查看早盘换手板和午盘涨停前三的次日晋级率，与同日同板数的其他股票对照。" : seven ? "按七板当天倒序查看历史连板，收录封住七板和七板当天破板。" : tags ? "查看全部标签，管理所属股票，统一改名与合并。" : minutes ? "查看沪深主板和创业板的分时、成交量与竞价，对比不同股票的走势。" : blacklist ? "管理你的黑名单股票，名单中的每一只都持续有效。" : abnormal ? "查看异动披露、临界价格与重点监控名单。" : "从交易日看市场高度，从个股看连板轨迹。";
   $("breadcrumb-page").textContent = title || "历史连板";
   Object.entries({"nav-search": !separate, "nav-blacklist": blacklist, "nav-intraday": minutes,
-    "nav-tags": tags, "nav-seven": seven, "nav-settings": settings, "nav-abnormal": abnormal}).forEach(([id, active]) => {
+    "nav-tags": tags, "nav-seven": seven, "nav-validation": validation, "nav-settings": settings, "nav-abnormal": abnormal}).forEach(([id, active]) => {
     $(id).classList.toggle("active", active);
     if (active) $(id).setAttribute("aria-current", "page"); else $(id).removeAttribute("aria-current");
   });
@@ -434,20 +447,13 @@ function sevenChartHTML(day, limit) {
   </svg>`;
 }
 
-function renderMinuteReplayCell(day, {label = "", limit = 0.1, terminal = "", final = false, deferredCharts = null} = {}) {
+function renderMinuteReplayCell(day, {label = "", limit = 0.1, terminal = "", final = false} = {}) {
   const date = `<time>${escapeHTML(day?.date || "—")}</time>`;
   const interim = day?.pct_change == null && day?.intraday_pct_change != null;
   const change = day?.pct_change ?? day?.intraday_pct_change;
   const quote = change == null ? "" : `<span class="${change >= 0 ? "seven-up" : "seven-down"}">${change > 0 ? "+" : ""}${numberValue(change, 2)}%</span>`;
   const unavailable = !day ? "板次记录缺失" : day.status === "halted" ? "停牌" : "分时暂缺";
-  let chart;
-  if (day?.points?.length) {
-    chart = deferredCharts
-      ? `<div class="seven-chart" data-seven-chart="${deferredCharts.push({day, limit}) - 1}" aria-hidden="true"></div>`
-      : sevenChartHTML(day, limit);
-  } else {
-    chart = `<div class="seven-missing">${unavailable}</div>`;
-  }
+  const chart = day?.points?.length ? sevenChartHTML(day, limit) : `<div class="seven-missing">${unavailable}</div>`;
   const interval = day?.interval === 5 ? "5 分钟" : day?.status === "partial" ? "部分缺失" : "";
   return `<div class="seven-day${final ? " seven-final" : ""}"><div class="seven-day-head">${label ? `<strong>${escapeHTML(label)}</strong>` : date}${interim ? "" : quote}</div>
     ${label ? date : ""}${chart}
@@ -463,7 +469,7 @@ function renderSevenStockMetadata(stock) {
 }
 
 const sevenTerminalLabels = {broken: "收盘破板", reset: "连板中断", unsealed: "收盘未封板"};
-function renderSevenDays(run, deferredCharts = null) {
+function renderSevenDays(run) {
   let limit = 0.1;
   return run.days.map((day, i) => {
     const terminal = sevenTerminalLabels[day?.terminal] || (i === 6 && run.outcome === "broken" ? "收盘破板" : "");
@@ -472,11 +478,11 @@ function renderSevenDays(run, deferredCharts = null) {
     if (day?.boards > 0 && change > 0) {
       limit = day.close > day.previous_close ? day.close / day.previous_close - 1 : change / 100;
     }
-    return renderMinuteReplayCell(day, {label, limit, terminal, final: i === 6 || Boolean(terminal), deferredCharts});
+    return renderMinuteReplayCell(day, {label, limit, terminal, final: i === 6 || Boolean(terminal)});
   });
 }
 
-function renderSevenRun(run, deferredCharts, compact) {
+function renderSevenRun(run, lazy, compact) {
   const start = run.days[0]?.date;
   const lastDay = run.days.at(-1);
   const ending = run.outcome === "broken" ? "broken" : lastDay.terminal;
@@ -484,7 +490,9 @@ function renderSevenRun(run, deferredCharts, compact) {
   const height = run.days.length === 7 ? "七板" : `${run.days.length}板`;
   const outcome = ending ? {broken: "破板", reset: "未晋级", unsealed: "未封板"}[ending]
     : run.days.length === 7 && run.outcome === "resealed" ? "回封" : "封住";
-  const boards = compact ? "" : renderSevenDays(run, deferredCharts).join("");
+  const boards = compact ? "" : lazy
+    ? '<div class="seven-day" data-seven-pending style="min-height:165px"><span class="seven-missing">正在读取分时…</span></div>'
+    : renderSevenDays(run).join("");
   return `<article class="seven-run" aria-label="${escapeHTML(run.name)} ${escapeHTML(start || "首板待核")} 至 ${escapeHTML(end || "待确认")}">
     <header class="seven-stock">
       <button type="button" class="stock-name-button" data-seven-code="${escapeHTML(run.code)}">${escapeHTML(run.name)}</button>
@@ -524,37 +532,76 @@ function renderSevenTypes(data) {
 function stopSevenCharts() {
   state.sevenChartObserver?.disconnect();
   state.sevenChartObserver = null;
+  state.sevenMinutes?.abort();
+  state.sevenMinutes = null;
+}
+
+async function showSevenRows(items, signal) {
+  const details = state.sevenDetails;
+  const keys = items.flatMap(([, run]) => !details || details.has(run) ? []
+    : run.days.filter(Boolean).map(day => `${run.code}:${day.date}`));
+  const charts = {};
+  try {
+    for (let i = 0; i < keys.length; i += 200) {
+      const {response, data} = await fetchQueryJson("/api/seven-boards/charts?keys=" + keys.slice(i, i + 200).join(","),
+        {signal, cache: "no-store"});
+      if (!response.ok || !data?.charts) throw new Error("分时读取失败");
+      Object.assign(charts, data.charts);
+    }
+  } catch {
+    if (signal.aborted) return;
+    for (const [row, run] of items) {
+      const slot = row.querySelector("[data-seven-pending]");
+      slot.innerHTML = '<button class="button secondary small">重试读取分时</button>';
+      slot.firstElementChild.onclick = () => {
+        slot.textContent = "正在读取分时…";
+        void showSevenRows([[row, run]], signal);
+      };
+    }
+    return;
+  }
+  if (signal.aborted) return;
+  for (const [row, run] of items) {
+    if (details && !details.has(run)) {
+      const days = run.days.map(day => {
+        if (!day) return null;
+        const {pct_change, ...minute} = charts[`${run.code}:${day.date}`];
+        return {...day, ...minute, pct_change: day.terminal === "unsealed" ? pct_change : day.pct_change};
+      });
+      details.set(run, {...run, days});
+    }
+    const full = details?.get(run) || run;
+    row.querySelector("[data-seven-pending]").outerHTML = renderSevenDays(full).join("");
+  }
 }
 
 function renderSevenRows(cycles) {
   const runs = $("seven-runs");
   const compact = $("seven-scroll").classList.contains("is-compact");
   stopSevenCharts();
-  const chartRows = !compact && typeof IntersectionObserver === "function" ? cycles.map(() => []) : null;
+  const lazy = !compact && typeof IntersectionObserver === "function";
   runs.style.setProperty("--seven-columns", Math.max(7, ...cycles.map(run => run.days.length)));
-  runs.innerHTML = cycles.map((run, index) => renderSevenRun(run, chartRows?.[index], compact)).join("")
+  runs.innerHTML = cycles.map(run => renderSevenRun(run, lazy, compact)).join("")
     || emptyHTML("暂无七板记录", "当前筛选条件下没有可核验的七板周期。");
   updateSevenScrollbar();
-  if (!chartRows) return;
+  if (!lazy) return;
 
   const rows = [...runs.querySelectorAll(".seven-run")];
-  const pendingCharts = new Map(rows.map((row, index) => [row, chartRows[index]]));
+  state.sevenMinutes = new AbortController();
+  const {signal} = state.sevenMinutes;
+  const pending = new Map(rows.map((row, index) => [row, cycles[index]]));
   const observer = new IntersectionObserver(entries => {
+    if (signal.aborted) return;
+    const visible = [];
     for (const entry of entries) {
-      if (!entry.isIntersecting) continue;
-      const row = entry.target, charts = pendingCharts.get(row);
-      for (const placeholder of row.querySelectorAll("[data-seven-chart]")) {
-        const {day, limit} = charts[Number(placeholder.dataset.sevenChart)];
-        placeholder.outerHTML = sevenChartHTML(day, limit);
-      }
-      observer.unobserve(row);
-      pendingCharts.delete(row);
+      if (!entry.isIntersecting || !pending.has(entry.target)) continue;
+      visible.push([entry.target, pending.get(entry.target)]);
+      observer.unobserve(entry.target);
+      pending.delete(entry.target);
     }
+    if (visible.length) void showSevenRows(visible, signal);
   }, {rootMargin: "320px 0px"});
-  for (const [row, charts] of pendingCharts) {
-    if (charts.length) observer.observe(row);
-    else pendingCharts.delete(row);
-  }
+  for (const row of rows) observer.observe(row);
   state.sevenChartObserver = observer;
 }
 
@@ -636,6 +683,7 @@ async function loadSeven() {
   const params = new URLSearchParams({exclude_st: $("seven-exclude-st").checked ? "1" : "0",
                                       exclude_gem: $("seven-exclude-gem").checked ? "1" : "0",
                                       exclude_bse: $("seven-exclude-bse").checked ? "1" : "0"});
+  if (typeof IntersectionObserver === "function") params.set("summary", "1");
   const query = String(params);
   if (state.sevenQuery !== query) {
     stopSevenCharts();
@@ -654,7 +702,11 @@ async function loadSeven() {
   try {
     const data = await pending;
     if (!data || state.tab !== "seven" || state.requests.seven !== controller) return;
-    if (state.sevenQuery === query && data === state.sevenData) { updateSevenScrollbar(); return; }
+    if (state.sevenQuery === query && data === state.sevenData) {
+      if (!state.sevenChartObserver && runs.querySelector("[data-seven-pending]")) renderSevenYear();
+      else updateSevenScrollbar();
+      return;
+    }
     const years = Object.keys(data.yearly_sealed).filter(year => year !== "2019").reverse();
     if (!years.includes(state.sevenYear)) state.sevenYear = "";
     $("seven-year-tabs").innerHTML = ["", ...years].map(year => {
@@ -665,6 +717,7 @@ async function loadSeven() {
     }).join("");
     $("seven-year-panel").setAttribute("aria-labelledby", `seven-year-${state.sevenYear || "all"}`);
     state.sevenData = data;
+    state.sevenDetails = data.charts_deferred ? new Map() : null;
     renderSevenYear();
     $("seven-search").disabled = false;
     $("seven-types-disclosure").disabled = false;
@@ -1531,9 +1584,12 @@ async function refreshMeta() {
           void loadDateBroken(String(getDateQuery()), true);
         }
       }
-      if (state.tab === "date" && (retryDate || archiveChanged || profilesChanged || liveChanged || closingChanged || queryDateChanged || marketReady ||
+      if (state.tab === "date" && (retryDate || archiveChanged || profilesChanged || liveChanged || queryDateChanged || marketReady ||
           state.dateRefreshDeferred || missingTodayTimes || auctionReadDue || marketCapsReadDue || meta.suspension_revision !== previousSuspension)) loadDate({quiet: true});
-      else if (state.tab === "date" && state.dateData) renderDateStatus(state.dateData);
+      else if (state.tab === "date" && state.dateData) {
+        renderDateStatus(state.dateData);
+        if (closingChanged || state.dateClosingDeferred) void refreshClosingSpeed(state.dateData);
+      }
       if (state.tab === "stock" && (archiveChanged || profilesChanged || meta.suspension_revision !== previousSuspension)) loadStock({remember: false, quiet: true});
       if (state.tab === "intraday" && profilesChanged) loadIntraday();
       else if (state.tab === "intraday") refreshVisibleMinuteData();
@@ -1558,7 +1614,7 @@ function getDateQuery() {
 }
 
 function updateDateSector(data, query, sameQuery) {
-  // 尾盘排名每 2.5 秒刷新，只有首板名单、标签或历史档案变化才需要重算板块相似度。
+  // 只有首板名单、标签或历史档案变化才需要重算板块相似度。
   const meta = state.meta;
   const sectorKey = data.sector_pending && JSON.stringify([query, data.data_status, meta.archive_updated_at,
     meta.tag_catalog_revision, meta.tag_alias_revision, meta.industry_fetched_at, meta.concept_fetched_at,
@@ -1595,12 +1651,14 @@ function updateDateSector(data, query, sameQuery) {
 async function loadDate({quiet = false} = {}) {
   if (!state.meta) return;
   state.dateRefreshDeferred = false;
+  state.dateClosingDeferred = false;
+  state.requests["date-tail"]?.abort();
   if (state.dateSharesTimer) { clearTimeout(state.dateSharesTimer); state.dateSharesTimer = null; }
   if (state.dateClosingTimer) { clearTimeout(state.dateClosingTimer); state.dateClosingTimer = null; }
-  loadShareholderAlerts();
   if (!quiet) setView("date", false);
   $("date-detail-broken").hidden = !state.meta.capabilities?.limit_broken;
   const day = $("trade-date").value;
+  if (day !== state.dateData?.date) state.requests["date-market-caps"]?.abort();
   const waiting = day === state.meta.live?.news_date;
   $("date-waiting").hidden = !waiting;
   $("date-highlights").hidden = waiting;
@@ -1634,6 +1692,20 @@ async function loadDate({quiet = false} = {}) {
   const keepVisible = sameQuery || (quiet && state.dateData?.date === $("trade-date").value);
   const backgroundRefresh = quiet && sameQuery;
   if (!backgroundRefresh) clearError();
+  // Start the read before clearing the previous day's cards. A recent, validated
+  // archive in this tab can be painted immediately while its ETag is checked.
+  let recent;
+  state.dateLastReadAt = Date.now();
+  const main = requestDateWithNotes(`/api/date?${query}&sector=0`, "date", {
+    reuse: true, priority: "high",
+    onCached(data, validatedAt) {
+      if (!keepVisible && validatedAt && Date.now() - validatedAt < 60000 &&
+          day < state.meta.live?.today && data.date === day && data.data_status === "ok" && !data.provisional) recent = data;
+    },
+    onReadRetry() {
+      if (!keepVisible) $("date-subtitle").textContent = recent ? `${day} · 正在重新核对归档记录…` : "正在重新连接本地服务…";
+    },
+  });
   if (!keepVisible) {
     if (state.dateSectorTimer) clearTimeout(state.dateSectorTimer);
     state.dateSector = null;
@@ -1641,6 +1713,8 @@ async function loadDate({quiet = false} = {}) {
     state.dateData = null;
     state.dateQuery = null;
     state.dateFailureQuery = null;
+  }
+  if (!keepVisible && !recent) {
     $("date-provisional").hidden = true;
     $("date-subtitle").textContent = "正在读取当日数据…";
     renderHistoricalSimilarity(null, "正在对比历史首板数据…");
@@ -1652,30 +1726,30 @@ async function loadDate({quiet = false} = {}) {
     $("date-coverage-note").textContent = "仅供参考";
     $("date-coverage-note").title = "";
     setStats("date-stats");
-  } else if (!sameQuery) {
+  } else if (keepVisible && !sameQuery) {
     $("date-subtitle").textContent = "正在更新筛选结果…";
     $("date-table-area").setAttribute("aria-busy", "true");
   }
-  if (!quiet) {
-    updateDateNavigation();
-    updateURL();
-  }
-  if (state.meta?.capabilities?.limit_down) void loadDateDown(query, !quiet);
-  if (state.meta?.capabilities?.limit_broken) void loadDateBroken(query, !quiet);
   try {
-    state.dateLastReadAt = Date.now();
-    const data = await requestDateWithNotes(`/api/date?${query}&sector=0`, "date", {
-      reuse: true,
-      onReadRetry() {
-        if (!keepVisible) $("date-subtitle").textContent = "正在重新连接本地服务…";
-      },
-    });
+    if (!quiet) {
+      updateDateNavigation();
+      updateURL();
+    }
+    loadShareholderAlerts();
+    if (recent) {
+      state.dateData = recent;
+      renderDate(recent);
+      state.dateQuery = query;
+      $("date-subtitle").textContent = `${day} · 正在核对归档记录…`;
+    }
+    if (state.meta.capabilities?.limit_down) void loadDateDown(query, !quiet);
+    if (state.meta.capabilities?.limit_broken) void loadDateBroken(query, !quiet);
+    const data = await main;
     if (!data || state.tab !== "date" || query !== String(getDateQuery())) return;
     const marketCaps = state.dateMarketCaps;
     if (marketCaps && marketCaps.date === data.date) applyDateMarketCaps(dateMarketCapRows(data), marketCaps.quotes);
-    // 尾盘排名每 2.5 秒刷新，只有首板名单、标签或历史档案变化才需要重算板块相似度。
     updateDateSector(data, query, sameQuery);
-    if (!sameQuery || data !== state.dateData || state.dateGrouping !== state.grouping ||
+    if (state.dateQuery !== query || data !== state.dateData || state.dateGrouping !== state.grouping ||
         state.renderedIndustryLayout !== state.industryLayout || state.renderedSearchDefaultSort !== state.searchDefaultSort) {
       const scroll = quiet ? $("date-table-area").querySelector(".industry-board")?.scrollLeft : null;
       const position = quiet ? {left: window.scrollX, top: window.scrollY, behavior: "instant"} : null;
@@ -1721,7 +1795,7 @@ async function loadDate({quiet = false} = {}) {
     }
     if (tailCollecting && state.tab === "date" && state.dateData === data && query === String(getDateQuery())) {
       clearTimeout(state.dateClosingTimer);
-      state.dateClosingTimer = setTimeout(refreshRankings, 2500);
+      state.dateClosingTimer = setTimeout(() => refreshClosingSpeed(data), 2500);
     }
     let retryInterval = today ? 60000 : micro?.missing || consecutiveMicro?.missing ? 600000 : 3600000;
     if (missingAuctions && !(today && data.time_coverage?.missing)) retryInterval = 300000;
@@ -1737,9 +1811,10 @@ async function loadDate({quiet = false} = {}) {
   } catch (error) {
     if (backgroundRefresh || state.tab !== "date" || query !== String(getDateQuery())) return;
     showError(error, loadDate);
-    if (keepVisible) {
+    if (keepVisible || recent) {
       if ((state.dateDetail || "up") === "up") $("date-table-area").setAttribute("aria-busy", "false");
-      if (!sameQuery) $("date-subtitle").textContent = "筛选更新失败，仍显示上一次的结果";
+      if (recent) $("date-subtitle").textContent = `${day} · 核对失败，暂时显示上次读取的记录`;
+      else if (!sameQuery) $("date-subtitle").textContent = "筛选更新失败，仍显示上一次的结果";
       return;
     }
     state.dateFailureQuery = query;
@@ -1751,6 +1826,24 @@ async function loadDate({quiet = false} = {}) {
       $("date-table-area").setAttribute("aria-busy", "false");
     }
   }
+}
+
+async function refreshClosingSpeed(data) {
+  const query = state.dateQuery;
+  const current = () => state.tab === "date" && state.dateData === data && query === String(getDateQuery());
+  if (!current()) return;
+  clearTimeout(state.dateClosingTimer);
+  state.dateClosingDeferred = document.hidden || $("tag-dialog").open;
+  if (state.dateClosingDeferred) return;
+  const result = await request(`/api/date/closing-speed?${query}`, "date-tail", {priority: "low", reconnect: true}).catch(error => {
+    if (current()) $("tail-leaders-rule").title = error.message;
+  });
+  if (!result || !current()) return;
+  const tail = data.daily_leaders.tail = result.tail;
+  if (state.dateMarketCaps?.date === data.date) applyDateMarketCaps(tail.rows, state.dateMarketCaps.quotes);
+  renderDateLeaders(data, undefined, ["tail"]);
+  if (tail.rows.some(row => row.close > 0 && !(row.total_market_cap > 0))) void loadDateMarketCaps(data);
+  if (tail.status === "collecting") state.dateClosingTimer = setTimeout(() => refreshClosingSpeed(data), 2500);
 }
 
 function dateMarketCapRows(data) {
@@ -1799,8 +1892,9 @@ async function loadDateMarketCaps(data) {
   entry.pending = true;
   try {
     const params = new URLSearchParams({date: data.date, codes: batch.join(",")});
-    const result = await request(`/api/date/market-caps?${params}`, "date-market-caps");
+    const result = await request(`/api/date/market-caps?${params}`, "date-market-caps", {priority: "low"});
     if (result?.date === data.date) Object.assign(entry.quotes, result.quotes);
+    if (!result) for (const code of batch) entry.attempts.delete(code);
   } catch { /* Keep the archived prices and retry missing values on a later date refresh. */ }
   finally { entry.pending = false; }
 
@@ -2048,7 +2142,7 @@ async function loadDateBroken(query, reload = false) {
   try {
     const path = `/api/date/limit-broken?${query}`;
     if (!entry.data || reload) {
-      const data = await request(path, "date-broken", {reconnect: true});
+      const data = await request(path, "date-broken", {reconnect: true, priority: state.dateDetail === "broken" ? "high" : "low"});
       if (!current() || !data) return;
       const firstList = entry.data?.stats?.total == null && data.stats?.total != null;
       accept(data);
@@ -2112,7 +2206,8 @@ async function loadDateDown(query, refresh = false) {
     if (state.dateDetail === "down") renderDateDetails();
   }
   try {
-    const data = await requestDateWithNotes(`/api/date/limit-down?${query}`, "date-down");
+    const data = await requestDateWithNotes(`/api/date/limit-down?${query}`, "date-down",
+      {priority: state.dateDetail === "down" ? "high" : "low"});
     if (data && current()) {
       entry.data = entry.data?.stats?.total != null && data.stats?.total == null
         ? {...entry.data, stale: true, coverage_note: data.coverage_note, market_count: data.market_count ?? entry.data.market_count} : data;
@@ -2159,7 +2254,7 @@ function renderCompactBoard(rows, label, day, pool, summary, content) {
   return `<div class="round-opponents date-compact-board"><span>${count}${summary}${note}</span>${content}</div>`;
 }
 
-function renderCompactTiers(rows, {label, day, highlightLatest}) {
+function renderCompactTiers(rows, {label, day, highlightLatest, renderCard = renderCompactStock}) {
   const byFirstTime = label === "涨停";
   const pool = highlightLatest ? stockCardLimitPool() : null;
   const limits = pool && day !== pool.date ? pool.limits : null;
@@ -2173,7 +2268,7 @@ function renderCompactTiers(rows, {label, day, highlightLatest}) {
     const tierLabel = boards === 1 && label === "涨停" ? "首板" : boards > 0 ? `${numberValue(boards)} 板`
       : label === "炸板" ? label : "板数待核实";
     stocks.sort(byFirstTime ? compareStockFirstTime : (a, b) => a.code.localeCompare(b.code));
-    const cards = stocks.map(peer => renderCompactStock(peer, {highlightLatest, limits}));
+    const cards = stocks.map(peer => renderCard(peer, {highlightLatest, limits}));
     return `<section class="round-cohort-group" data-boards="${boards}" aria-label="${tierLabel}"><h5>${tierLabel} <span>${numberValue(stocks.length)} 只</span></h5><div class="round-cohort-grid">${cards.join("")}</div></section>`;
   }).join("");
   const tierCount = tiers.size - Number(tiers.has(0));
@@ -2225,16 +2320,140 @@ function renderDateDetails(up = state.dateQuery === String(getDateQuery()) ? sta
   state.tierRefreshPending = false;
   state.renderedIndustryLayout = state.industryLayout;
   state.renderedSearchDefaultSort = state.searchDefaultSort;
-  const options = {compactLabel: compact ? label : "", highlightLatest: !supplemental && !data?.provisional, limitDown: down, limitBroken: broken, suspendedRows, day,
-    tierNotes: data?.tier_notes, firstBoardNotes: data?.first_board_notes};
-  if (loading) area.innerHTML = loadingHTML();
-  else if (rows.length || suspendedRows.length) area.innerHTML = renderIndustryColumns(rows, data.tag_board_counts, options);
-  else area.innerHTML = failedUp ? emptyHTML("未能加载这个交易日", "请检查本地服务或点击上方「重新加载」。", "calendar")
-    : emptyHTML(!$("trade-date").value ? "请选择查询日期" : supplemental && total == null ? `暂无可用${label}数据` : `没有符合条件的${label}记录`,
-      data?.coverage_note || (supplemental ? `选择交易日查看${label}明细。` : "这个日期可能不是交易日、尚未收录，或没有满足当前筛选条件的股票。"), "calendar");
-  const verticalBoard = area.querySelector(".industry-board-vertical");
-  if (verticalBoard) verticalBoard.querySelectorAll(".board-matrix-row").forEach(alignVerticalIndustryRow);
+  state.cardObserver?.disconnect();
+  state.cardObserver = state.fillCard = null;
+  const pending = typeof IntersectionObserver === "function" ? [] : null;
+  if (!loading && (rows.length || suspendedRows.length)) {
+    updateDateBoard(area, data, {compactLabel: compact ? label : "", highlightLatest: !supplemental && !data.provisional,
+      limitDown: down, limitBroken: broken, suspendedRows, day, pending, tierNotes: data.tier_notes,
+      firstBoardNotes: data.first_board_notes});
+  } else {
+    state.dateBoard = null;
+    if (loading) area.innerHTML = loadingHTML();
+    else area.innerHTML = failedUp ? emptyHTML("未能加载这个交易日", "请检查本地服务或点击上方「重新加载」。", "calendar")
+      : emptyHTML(!$("trade-date").value ? "请选择查询日期" : supplemental && total == null ? `暂无可用${label}数据` : `没有符合条件的${label}记录`,
+        data?.coverage_note || (supplemental ? `选择交易日查看${label}明细。` : "这个日期可能不是交易日、尚未收录，或没有满足当前筛选条件的股票。"), "calendar");
+  }
+  if (pending?.some(Boolean)) {
+    // Read the current row when a card approaches, including changes made since the last tick.
+    const fill = card => {
+      if (card.dataset.pendingCard == null) return;
+      observer.unobserve(card);
+      const index = card.dataset.pendingCard;
+      card.innerHTML = pending[index]();
+      pending[index] = null;
+      delete card.dataset.pendingCard;
+    };
+    const observer = state.cardObserver = new IntersectionObserver(entries => {
+      if (state.cardObserver !== observer) return;
+      for (const {target, isIntersecting} of entries) if (isIntersecting && target.isConnected) fill(target);
+    }, {rootMargin: "800px", scrollMargin: "600px"});
+    for (const card of area.querySelectorAll("[data-pending-card]")) observer.observe(card);
+    state.fillCard = fill;
+  }
   updateIndustryNavigation();
+}
+
+function updateDateBoard(area, data, options) {
+  const compact = Boolean(options.compactLabel);
+  const scope = [getDateQuery(), state.dateDetail || "up", state.grouping, compact, state.industryLayout].join("|");
+  const board = state.dateBoard;
+  const reuse = board?.scope === scope && board.first === area.firstElementChild;
+  // Keep card contents separate from the layout. A new price or time doesn't
+  // require parsing the other cards or touching the surrounding groups.
+  const cards = [];
+  options.renderCard = (row, settings, deferred) => {
+    const render = compact ? renderCompactStock : renderStockCard;
+    if (!reuse) {
+      const html = render(row, settings, deferred);
+      cards.push(html);
+      return html;
+    }
+    cards.push(node => {
+      if (deferred && node.dataset.pendingCard == null && !node.hasAttribute("data-new-card")) {
+        // Already visible. Reserve its slot so other lazy cards keep their indices.
+        deferred.push(null);
+        return render(row, settings);
+      }
+      return render(row, settings, deferred);
+    });
+    const tag = compact ? "div" : settings.tableRow ? "tr" : "li";
+    return `<${tag} class="${compact ? "round-peer" : "industry-stock"}" data-card-code="${escapeHTML(row.code)}" data-new-card></${tag}>`;
+  };
+  const markup = renderIndustryColumns(data.rows || [], data.tag_board_counts, options);
+  if (reuse) {
+    if (board.layout !== markup) {
+      const template = document.createElement("template");
+      template.innerHTML = markup;
+      template.content.querySelectorAll(".industry-board-vertical .board-matrix-row").forEach(alignVerticalIndustryRow);
+      patchDateBoard(area, template.content);
+      board.layout = markup;
+    }
+    area.querySelectorAll("[data-card-code]").forEach((node, index) => {
+      const html = cards[index](node);
+      if (board.cards.get(node) === html) return;
+      const range = document.createRange();
+      range.selectNode(node);
+      const card = range.createContextualFragment(html).firstElementChild;
+      if (node.style.gridRow) card.style.gridRow = node.style.gridRow;
+      if (node.isEqualNode(card)) board.cards.set(node, html);
+      else {
+        node.replaceWith(card);
+        board.cards.set(card, html);
+      }
+    });
+    board.first = area.firstElementChild;
+  } else {
+    area.innerHTML = markup;
+    area.querySelector(".industry-board-vertical")?.querySelectorAll(".board-matrix-row").forEach(alignVerticalIndustryRow);
+    state.dateBoard = null;
+    if (area.firstElementChild) {
+      const rendered = new WeakMap();
+      area.querySelectorAll("[data-card-code]").forEach((node, index) => rendered.set(node, cards[index]));
+      state.dateBoard = {scope, first: area.firstElementChild, cards: rendered};
+    }
+  }
+}
+
+function patchDateBoard(parent, target) {
+  // A code can occur in several columns, and even in several subgroups of one table.
+  const key = node => {
+    const d = node.dataset;
+    return node.localName + "/" + (node.classList[0] || "") + "/" +
+      (d.cardCode ?? d.boardHeight ?? d.boards ?? d.groupLabel ?? d.childTag ?? "");
+  };
+  const existing = new Map();
+  for (const node of parent.children) {
+    const id = key(node);
+    if (!existing.has(id)) existing.set(id, []);
+    existing.get(id).push(node);
+  }
+  const pairs = [...target.children].map(incoming => [incoming, existing.get(key(incoming))?.shift()]);
+  for (const remaining of existing.values()) for (const node of remaining) node.remove();
+  let next = parent.firstElementChild;
+  for (const [incoming, node] of pairs) {
+    if (!node) {
+      parent.insertBefore(incoming, next);
+      continue;
+    }
+    if (node !== next) {
+      if (parent.moveBefore) parent.moveBefore(node, next);
+      else parent.insertBefore(node, next);
+    }
+    next = node.nextElementSibling;
+    if (incoming.dataset.cardCode) {
+      if (node.style.gridRow !== incoming.style.gridRow) node.style.gridRow = incoming.style.gridRow;
+      continue;
+    }
+    if (node.isEqualNode(incoming)) continue;
+    if (incoming.querySelector("[data-card-code]")) {
+      for (const {name} of [...node.attributes]) if (!incoming.hasAttribute(name)) node.removeAttribute(name);
+      for (const {name, value} of incoming.attributes) if (node.getAttribute(name) !== value) node.setAttribute(name, value);
+      patchDateBoard(node, incoming);
+    } else {
+      node.replaceWith(incoming);
+    }
+  }
 }
 
 function alignVerticalIndustryRow(row) {
@@ -2355,17 +2574,18 @@ function compareStockBrokenTime(a, b) {
   return (a.broken_time || "99:99:99").localeCompare(b.broken_time || "99:99:99") || compareStockFirstTime(a, b);
 }
 
-function renderIndustryStockList(rows, highlightLatest, layout = "", sectorRoots = [], {showBoard = false, boardInHeader = false, showCodeSuffix = false} = {}) {
+function renderIndustryStockList(rows, highlightLatest, layout = "", sectorRoots = [], {showBoard = false, boardInHeader = false, showCodeSuffix = false, pending, renderCard = renderStockCard} = {}) {
   const tableRow = layout === "horizontal";
   const sectorKeys = sectorRoots.length ? new Set(sectorRoots.map(root => root.toLocaleLowerCase())) : null;
-  const stocks = rows.map(row => renderStockCard(row, {highlightLatest, tableRow, vertical: !tableRow, sectorKeys, showBoard, boardInHeader, showCodeSuffix})).join("");
+  const options = {highlightLatest, tableRow, vertical: !tableRow, sectorKeys, showBoard, boardInHeader, showCodeSuffix};
+  const stocks = rows.map(row => renderCard(row, options, pending)).join("");
   return tableRow ? stocks : `<ul class="industry-stock-list" role="list">${stocks}</ul>`;
 }
 
-function renderHierarchyStockGroups(rows, roots, highlightLatest, layout = "") {
+function renderHierarchyStockGroups(rows, roots, highlightLatest, layout = "", pending, renderCard) {
   if (!Array.isArray(roots)) roots = [roots];
   if (!roots.some(root => tagHierarchy().parentKeys.has(root.toLocaleLowerCase()))) {
-    return renderIndustryStockList([...rows].sort(compareStockFirstTime), highlightLatest, layout, roots);
+    return renderIndustryStockList([...rows].sort(compareStockFirstTime), highlightLatest, layout, roots, {pending, renderCard});
   }
   const rootKeys = new Set(roots.map(root => root.toLocaleLowerCase()));
   const groups = new Map();
@@ -2394,7 +2614,7 @@ function renderHierarchyStockGroups(rows, roots, highlightLatest, layout = "") {
       const ancestors = tagAncestors(tag).reverse().slice(roots.length > 1 ? 0 : 1);
       return `${ancestors.length ? `<small>${escapeHTML(ancestors.join(" / "))} / </small>` : ""}${industryColumnHeading([tag], canManageTags(), {compact: true})}`;
     }).join('<span class="matrix-label-divider" aria-hidden="true"> / </span>')}<small>${boardStockCount(stocks, `${stocks.length} 只`)}</small></header>`;
-    const list = renderIndustryStockList(stocks, highlightLatest, layout, roots);
+    const list = renderIndustryStockList(stocks, highlightLatest, layout, roots, {pending, renderCard});
     if (layout === "horizontal") {
       return `<tr class="matrix-tier-subgroup" data-child-tag="${escapeHTML(name)}"><th colspan="11"><div class="matrix-tag-subgroup">${heading}</div></th></tr>${list}`;
     }
@@ -2633,12 +2853,19 @@ function renderShareholderIcon(stock, day = "") {
   return `<button type="button" class="shareholder-icon${active ? " has-shareholder-alert" : ""}" data-shareholder-code="${escapeHTML(stock.code)}"${date} aria-label="查看${escapeHTML(stock.name || stock.code)}的共同股东"${active ? ' aria-description="所选交易日有未屏蔽的共同股东同涨停"' : ""} aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6M21 20v-2a6 6 0 0 0-4-5"/></svg></button>`;
 }
 
-function renderStockCard(row, {highlightLatest = true, detailDate = "", leaderRank = null, closingRate = "", showFirstTime = true, tableRow = false, vertical = false, sectorKeys = null, showBoard = false, boardInHeader = false, showCodeSuffix = false} = {}) {
+function renderStockCard(row, options = {}, pending) {
+  const {highlightLatest = true, detailDate = "", leaderRank = null, closingRate = "", showFirstTime = true, tableRow = false, vertical = false, sectorKeys = null, showBoard = false, boardInHeader = false, showCodeSuffix = false, contentsOnly} = options;
   const pool = stockCardLimitPool();
   const canHighlight = highlightLatest && !row.suspended;
   const marker = canHighlight && (detailDate || row.date) !== pool.date
     ? limitBadgeHTML(pool.date, pool.limits?.get(String(row.code)), pool.provisional) : "";
   const blacklisted = row.blacklisted === true;
+  const attributes = `class="industry-stock ${marker ? "latest-limit-up" : ""}${blacklisted ? " blacklisted-stock" : ""}${leaderRank !== null ? " date-leader-stock" : ""}" data-card-code="${escapeHTML(row.code)}"${canHighlight ? " data-highlight-latest" : ""}`;
+  if (pending) {
+    const index = pending.push(() => renderStockCard(row, {...options, contentsOnly: true})) - 1;
+    return `<li ${attributes} data-pending-card="${index}">${escapeHTML(row.name)} ${escapeHTML(row.code)}</li>`;
+  }
+
   const blacklistBadge = blacklisted && marker ? renderStockBlacklistBadge() : "";
   const initials = nameInitials(row);
   const archiveEntry = row.archived !== false;
@@ -2662,7 +2889,6 @@ function renderStockCard(row, {highlightLatest = true, detailDate = "", leaderRa
     : showFirstTime && !row.suspended ? `<time class="stock-first-time"${time ? ` datetime="${time}"` : ""} title="${time ? `${timeLabel}时间：${time}` : `${timeLabel}时间暂缺`}">${timePrefix}${time || "—"}</time>` : "";
   const boardBadge = showBoard ? stockBoardBadge(row, boardInHeader) : "";
   const identity = `${leaderRank !== null ? `<span class="date-leader-rank">${leaderRank}</span>` : ""}${stockName}${detailDate || !archiveEntry ? "" : renderShareholderIcon(row)}${row.has_convertible_bond === true ? '<span class="stock-blacklist-badge stock-bond-badge" aria-label="可转债正股" title="可转债正股">债</span>' : ""}${tableRow ? boardBadge : ""}`;
-  const attributes = `class="industry-stock ${marker ? "latest-limit-up" : ""}${blacklisted ? " blacklisted-stock" : ""}${leaderRank !== null ? " date-leader-stock" : ""}" data-card-code="${escapeHTML(row.code)}"${canHighlight ? " data-highlight-latest" : ""}`;
   const suffix = showCodeSuffix && codeDigits(row);
   const fullCode = escapeHTML(row.code);
   const codeHTML = `<span class="row-stock-code"${suffix ? ` title="完整代码 ${fullCode}"` : ""}>${suffix || fullCode}</span>`;
@@ -2706,7 +2932,8 @@ function renderStockCard(row, {highlightLatest = true, detailDate = "", leaderRa
       : `<button type="button" class="stock-card-edit" ${attrs} aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16 13-13 4 4-13 13H4zM14 6l4 4M4 22h16"/></svg></button>`;
   }
   const footer = noteRow || edit ? `<div class="stock-card-footer">${noteRow}${edit}</div>` : "";
-  return `<li ${attributes}><div class="industry-stock-top">${header}</div>${body}${footer}</li>`;
+  const content = `<div class="industry-stock-top">${header}</div>${body}${footer}`;
+  return contentsOnly ? content : `<li ${attributes}>${content}</li>`;
 }
 
 function renderStockBlacklistBadge() {
@@ -2714,6 +2941,7 @@ function renderStockBlacklistBadge() {
 }
 
 function syncStockBlacklistBadge(card) {
+  if (card.dataset?.pendingCard != null) return;
   const compact = card.querySelector(".date-compact-meta");
   const slot = compact || card.querySelector(".date-leader-identity, .matrix-tier-status, .round-peer-heading");
   const show = card.classList.contains("blacklisted-stock") && (compact || card.classList.contains("latest-limit-up"));
@@ -2812,17 +3040,22 @@ function buildIndustryColumns(rows, dailyTagBoards, grouping = "industry") {
   const solitaryTags = new Set(Object.entries(tagBoards).filter(([, counts]) =>
     Object.values(counts).reduce((sum, count) => sum + Math.max(0, Number(count) || 0), 0) === 1).map(([tag]) => tag));
   rows.forEach(row => {
-    let labels = numeric ? [codeDigits(row) || unknown] : phonetic ? [nameInitials(row) || unknown] : regional ? regionLabels(row) : [...new Set(allStockTags(row).map(tagRoot))];
-    const solitary = !regional && !matchingMode && Number(row.boards) === 1 && labels.every(label => solitaryTags.has(label) && !tagHierarchy().parentKeys.has(label.toLocaleLowerCase()));
-    if (solitary) labels = [unknown];
-    else if (!regional && !matchingMode && Number(row.boards) === 1) {
-      const shared = labels.filter(label => !solitaryTags.has(label));
-      if (shared.length) labels = shared;
-    } else if (!regional && !matchingMode && Number(row.boards) > 1) {
-      const related = labels.filter(label => Object.entries(tagBoards[label] || {})
-        .some(([height, count]) => Number(height) !== Number(row.boards) && Number(count) > 0));
-      // Parent sectors use the same cross-height rule as standalone concepts.
-      labels = related.length ? related : labels.slice(0, 1);
+    let labels;
+    if (numeric) labels = [codeDigits(row) || unknown];
+    else if (phonetic) labels = [nameInitials(row) || unknown];
+    else if (regional) labels = regionLabels(row);
+    else {
+      labels = [...new Set(allStockTags(row).map(tagRoot))];
+      if (Number(row.boards) === 1) {
+        const shared = labels.filter(label => !solitaryTags.has(label));
+        if (shared.length) labels = shared;
+        else if (!row.limit_down || labels.every(label => !tagHierarchy().parentKeys.has(label.toLocaleLowerCase()))) labels = [unknown];
+      } else if (Number(row.boards) > 1) {
+        const related = labels.filter(label => Object.entries(tagBoards[label] || {})
+          .some(([height, count]) => Number(height) !== Number(row.boards) && Number(count) > 0));
+        // Parent sectors use the same cross-height rule as standalone concepts.
+        labels = related.length ? related : labels.slice(0, 1);
+      }
     }
     (labels.length ? labels : [unknown]).forEach(label => {
       if (!groups.has(label)) groups.set(label, []);
@@ -3023,6 +3256,9 @@ async function saveTierNote(key) {
     const data = direction === "down" ? state.dateDown?.data : state.dateData;
     const note = {...payload, content: result.content};
     if (data) applySavedTierNote(data, note);
+    if (direction === "up") for (const entry of state.queryPages?.values() || []) {
+      if (entry.route === "/api/date" && entry.data !== data) entry.validatedAt = null;
+    }
     state.tierNoteReads?.get(direction === "up" ? "date" : "date-down")?.push(note);
     draft.original = result.content;
     for (const peer of $("date-table-area").querySelectorAll("[data-tier-note]")) {
@@ -3079,14 +3315,14 @@ function industryCellTimeOrder(sortKey) {
   return (state.searchDefaultSort !== "subgroup") !== Boolean(state.industrySortOverrides?.has(sortKey));
 }
 
-function renderIndustryColumns(rows, dailyTagBoards = null, {compactLabel = "", highlightLatest = true, limitDown = false, limitBroken = false, suspendedRows = [], day, tierNotes = {}, firstBoardNotes = {}} = {}) {
+function renderIndustryColumns(rows, dailyTagBoards = null, {compactLabel = "", highlightLatest = true, limitDown = false, limitBroken = false, suspendedRows = [], day, tierNotes = {}, firstBoardNotes = {}, pending, renderCard} = {}) {
   if (suspendedRows.length) {
     rows = [...rows, ...suspendedRows];
     if (dailyTagBoards) dailyTagBoards = industryTagBoardCounts(suspendedRows, dailyTagBoards);
   }
   if (compactLabel) {
     rows = [...new Map(rows.map(row => [row.code, row])).values()];
-    if (state.grouping === "industry") return renderCompactTiers(rows, {label: compactLabel, day, highlightLatest});
+    if (state.grouping === "industry") return renderCompactTiers(rows, {label: compactLabel, day, highlightLatest, renderCard});
   }
   const {columns, groupCount, unknown, regional, numeric, matchingMode, groupType} =
     buildIndustryColumns(rows, dailyTagBoards, state.grouping);
@@ -3116,7 +3352,7 @@ function renderIndustryColumns(rows, dailyTagBoards = null, {compactLabel = "", 
     const limits = pool && day !== pool.date ? pool.limits : null;
     const groups = columns.map(({labels, stocks}) => {
       const title = escapeHTML(labels.join(" / "));
-      const cards = groupStocks(stocks).map(peer => renderCompactStock(peer, {highlightLatest, limits, showBoard: !limitBroken})).join("");
+      const cards = groupStocks(stocks).map(peer => (renderCard || renderCompactStock)(peer, {highlightLatest, limits, showBoard: !limitBroken})).join("");
       return `<section class="date-compact-group" data-group-label="${title}" aria-label="${title}"><h6>${title} <span>${stocks.length} 只</span></h6><div class="round-cohort-grid">${cards}</div></section>`;
     }).join("");
     const repeated = columns.reduce((total, column) => total + column.stocks.length, 0) > rows.length;
@@ -3144,7 +3380,7 @@ function renderIndustryColumns(rows, dailyTagBoards = null, {compactLabel = "", 
       sectionStart = `<section class="board-height-section" data-board-height="${height}" aria-label="${label}，${countLabel}"><header class="board-height-heading">${heading}</header>`;
     }
     if (horizontal && !groupedTable) {
-      const stocks = renderIndustryStockList(tier, highlightLatest, industryLayout);
+      const stocks = renderIndustryStockList(tier, highlightLatest, industryLayout, [], {renderCard});
       return `${sectionStart}${renderTierStockTable(label, `<tbody>${stocks}</tbody>`)}</section>`;
     }
     const cells = columns.map(({labels, stocks, deferredRank}, index) => {
@@ -3163,10 +3399,11 @@ function renderIndustryColumns(rows, dailyTagBoards = null, {compactLabel = "", 
       const sortable = !groupFirst && matching.length && labels.some(root => tagHierarchy().parentKeys.has(root.toLocaleLowerCase()));
       const sortLabel = flat ? "按细分排序" : "按时间排序";
       const sortButton = sortable ? `<button type="button" class="matrix-sort-toggle" data-industry-sort="${escapeHTML(sortKey)}" aria-label="${sortLabel}" title="${sortLabel}" aria-pressed="${flat}"><svg class="matrix-sort-grouped" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16m0-12h4m-4 8h4M12 5h8M12 9h8M12 15h8M12 19h8"/></svg><svg class="matrix-sort-flat" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5v14m-3-3 3 3 3-3M11 5h10M11 12h7M11 19h4"/></svg></button>` : "";
+      const deferredCards = !horizontal && industryLayout === "vertical" && index >= 7 ? pending : null;
       const content = matching.length ? (!groupFirst && !flat
-        ? renderHierarchyStockGroups(matching, labels, highlightLatest, industryLayout)
+        ? renderHierarchyStockGroups(matching, labels, highlightLatest, industryLayout, deferredCards, renderCard)
         : renderIndustryStockList(matching, highlightLatest, industryLayout, byIndustry ? labels : [], {
-          showBoard: groupFirst && !limitBroken, boardInHeader: groupFirst && !limitDown && !limitBroken, showCodeSuffix: numeric,
+          showBoard: groupFirst && !limitBroken, boardInHeader: groupFirst && !limitDown && !limitBroken, showCodeSuffix: numeric, pending: deferredCards, renderCard,
         })) : '<div class="matrix-empty" aria-label="本组没有这个板数的股票">—</div>';
       const suspended = matching.filter(row => row.suspended).length;
       const count = boardStockCount(matching, `${matching.length} 只股票`);
@@ -3231,6 +3468,7 @@ function toggleIndustryCellSort(button) {
   const flat = !industryCellTimeOrder(key), highlightLatest = !down && !data?.provisional;
   const overrides = state.industrySortOverrides ||= new Set();
   if (!overrides.delete(key)) overrides.add(key);
+  if (state.dateBoard) state.dateBoard.layout = null;
   const layout = dateIndustryLayout(down);
   const content = flat ? renderIndustryStockList(rows, highlightLatest, layout, roots) : renderHierarchyStockGroups(rows, roots, highlightLatest, layout);
   cell.querySelectorAll(tableRows ? ":scope > tr:not(.matrix-tier-group-heading)" : ":scope > .industry-stock-list, :scope > .matrix-tag-subgroup").forEach(node => node.remove());
@@ -3635,6 +3873,7 @@ async function saveTagEditor({tagsChanged = true, provinceOverrides} = {}) {
       return;
     }
     if (tab === "seven") return loadSeven();
+    if (tab === "validation") return window.ModelValidation.load();
     if (tab === "date" && $("trade-date").value === date && state.dateData) {
       const daily = state.dateData;
       if (tagsChanged) {
@@ -7035,6 +7274,11 @@ $("intraday-tabs").addEventListener("keydown", event => {
   $(pane === "compare" ? "intraday-comparison-tab" : "intraday-mainboard-tab").click();
   $(pane === "compare" ? "intraday-comparison-tab" : "intraday-mainboard-tab").focus();
 });
+$("nav-validation").addEventListener("click", () => {
+  setView("validation");
+  window.ModelValidation.load();
+  $("main").scrollIntoView({block: "start"});
+});
 $("nav-seven").addEventListener("click", () => { loadSeven(); $("main").scrollIntoView({block: "start"}); });
 $("nav-abnormal").addEventListener("click", () => {
   if (state.tab !== "abnormal") {
@@ -7357,16 +7601,19 @@ $("date-highlights").addEventListener("click", async event => {
   const retry = event.target.closest("[data-closing-retry]");
   if (retry) {
     retry.disabled = true;
+    const data = state.dateData;
     try {
-      await request("/api/intraday/closing-speed", "date-closing", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({date: state.dateData.date, retry: true})});
-      await loadDate({quiet: true});
-    } catch (error) { retry.disabled = false; retry.title = error.message; }
+      await request("/api/intraday/closing-speed", "date-closing", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({date: data.date, retry: true})});
+      await refreshClosingSpeed(data);
+    } catch (error) { retry.title = error.message; }
+    finally { retry.disabled = false; }
     return;
   }
   const button = event.target.closest("[data-stock-code]");
   if (button) chooseStock({code: button.dataset.stockCode});
 });
 $("date-table-area").addEventListener("input", editTierNote);
+$("date-table-area").addEventListener("focusin", event => state.fillCard?.(event.target));
 $("date-table-area").addEventListener("compositionend", editTierNote);
 $("date-table-area").addEventListener("focusout", event => {
   if (event.target.dataset.tierNote) void saveTierNote(event.target.dataset.tierNote);
@@ -7644,6 +7891,13 @@ new MutationObserver(() => {
 $("stock-note-form").addEventListener("submit", saveStockNoteEditor);
 $("tag-dialog").addEventListener("cancel", event => { event.preventDefault(); finishStockEditor(); });
 $("date-table-area").addEventListener("scroll", updateIndustryNavigation, true);
+function fillPendingCards() {
+  for (const card of $("date-table-area").querySelectorAll("[data-pending-card]")) state.fillCard(card);
+}
+window.addEventListener("beforeprint", fillPendingCards);
+window.addEventListener("keydown", event => {
+  if (state.tab === "date" && (event.key === "F3" || (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f")) fillPendingCards();
+});
 window.addEventListener("scroll", updateIndustryAboveHints, {passive: true});
 window.addEventListener("resize", debounce(updateIndustryNavigation, 100));
 document.addEventListener("wheel", containRelationWheel, {passive: false});
@@ -7784,7 +8038,7 @@ async function restoreFromURL({remember = false} = {}) {
   const archiveDates = state.meta.search_dates || state.meta.query_dates || state.meta.dates;
   const resolveDate = dates => (requestedDate ? dates.findLast(day => day <= requestedDate) || dates[0] : dates.at(-1)) || "";
   const viewParam = params.get("view");
-  const view = viewParam === "777" ? "seven" : ["tags", "intraday", "blacklist"].includes(viewParam) ||
+  const view = viewParam === "777" ? "seven" : ["tags", "intraday", "blacklist", "validation"].includes(viewParam) ||
     viewParam === "settings" && (state.meta.capabilities?.local_storage || state.meta.capabilities?.local_ebk_export || state.meta.capabilities?.personal_preferences) ||
     viewParam === "abnormal" && state.meta.capabilities?.abnormal ? viewParam : params.get("code") ? "stock" : "date";
   const tradeDate = $("trade-date");
@@ -7825,6 +8079,11 @@ async function restoreFromURL({remember = false} = {}) {
   // Initial loads and history traversal may normalize a URL, but never add a visit.
   updateURL({replace: true});
   if (view === "intraday") { if (state.intradayPane !== "compare") await loadIntraday(); }
+  else if (view === "validation") {
+    window.ModelValidation.restore(params);
+    setView("validation");
+    await window.ModelValidation.load();
+  }
   else if (view === "seven") await loadSeven();
   else if (view === "tags") await loadTagManager();
   else if (view === "blacklist") await loadBlacklist();

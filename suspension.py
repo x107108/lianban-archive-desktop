@@ -154,7 +154,7 @@ class Refresher:
                 return False
             if code in self._cycle_pending:
                 return True
-            with closing(db.connect(self.path)) as conn:
+            with closing(db.connect_initialized(self.path)) as conn:
                 if not cycle_gaps(conn, code=code, latest_only=code is None):
                     return False
             self._cycle_queue.append(code)
@@ -184,15 +184,21 @@ class Refresher:
                     self._cycle_pending.discard(code)
 
     def maybe_refresh(self, day):
-        if not day or day > datetime.now(db.TZ).date().isoformat() or self._stopped:
+        current = datetime.now(db.TZ)
+        today = current.date().isoformat()
+        if not day or day > today or self._stopped:
             return
         with self._lock:
             if day in self._running or len(self._running) >= 2:
                 return
-            with closing(db.connect(self.path)) as conn:
-                previous = conn.execute("SELECT * FROM suspension_days WHERE date=?", (day,)).fetchone()
+            with closing(db.connect_initialized(self.path)) as conn:
+                previous = conn.execute("SELECT status,checked_at,fetched_at FROM suspension_days WHERE date=?", (day,)).fetchone()
                 if previous:
-                    age = datetime.now(db.TZ) - datetime.fromisoformat(previous["checked_at"])
+                    # Match the closing collector. Marking a finished day as updating invalidates unrelated queries.
+                    if (day < today and previous["status"] == "ok" and (previous["fetched_at"] or "") >= f"{day}T15:00:00"
+                            and conn.execute("SELECT 1 FROM days WHERE date=? AND status='ok'", (day,)).fetchone()):
+                        return
+                    age = current - datetime.fromisoformat(previous["checked_at"])
                     if previous["status"] != "updating" and age < timedelta(minutes=15 if previous["status"] == "error" else 60):
                         return
                 now = db.now_iso()

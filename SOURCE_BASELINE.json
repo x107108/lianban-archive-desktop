@@ -1,76 +1,82 @@
 {
   "project": "lianban-archive-desktop",
-  "source_commit": "d0c89e0bd143c7a0701d879583e9216d8bc4a083",
-  "source_date": "2026-12-23",
+  "source_commit": "e620033ec3e5727ba314a1387f8bd66c2628533f",
+  "source_date": "2026-12-31",
   "identity_sha256": {
     "abnormal.py": "3ec21b34561d79e952d20655e8caee0125e36ad79821ce8789f8b02819bd193f",
     "abnormal_daily.py": "b13430925f22d101a492a0e075a767a2e74d2879617d678a829e22e7beaa52cb",
     "abnormal_events.py": "1d73cd3520eb9ee88ed8d9bd2ab344db5b39da63d9f06d01f2ee4e0d91d4a568",
     "abnormal_feed.py": "780f11c05cf2ac0f63ac256509d2f51b1c2fb6690bd5a05e4e6b57ee314dca72",
     "abnormal_quotes.py": "a73c229ccd6cb2a8cb2eec93ef1f8f06c6f4ac6bf06529276e06afd98da5b85d",
-    "app.py": "359cc755b8887b2115a250569bcb2a5a4feec613ac55e4bee5ad322cae4b165d",
+    "app.py": "3c5adb12536fed7db2af4c4cffe188c51bcb167369ab721ccb844a525b36f348",
     "app_version.py": "b96cf7196fe2080507bfb3d492c57e27b2cbffdc4edd2a2fa0a634dbdf5c6ef8",
     "backup_db.py": "541b45b764d721fbaed7a2ad6ca39d7936ef7c115d33f154967c1e054c71a914",
     "closing_speed.py": "e1efb05efef6ee39e195a2ce05cf888d11f9cf4e87801d5d0bc77b8792ae79dd",
-    "collect_intraday.py": "3572661cd250535595025c7ef8e73cb3ad8810adf50dcabeb601770c6abd64be",
+    "collect_intraday.py": "8cff432531ae916980d5de8d0f09b02176ebd1f2913cf24280e1f570cee1de3a",
     "concept_tags.py": "6c18aae393aecc307a1974bcf282cf8658470d6f017d160c986c4205f4b51ac0",
     "control_owners.py": "fe4d976ea1f6a54ff0aa88cf6a4a547e4b1bb1279adcba4ea05c237b6e62378b",
     "convertible_bonds.py": "63841172f9762cddf2e9a7e90c22216394eac8d2a75f8cfcbbe1e812cfdc948d",
-    "database.py": "9697d41bcfccff01f8542e92a6f39e41eeb775e82d85dd2b82f2979ca87e231a",
+    "database.py": "81bb5106373364b87f012b4f6a579f9bf86887bd0aefccfb2d6c0dc71793f067",
     "docs/FREE-FLOAT.md": "b07ffde19ccbb84e361709cc13ffa7f2152f4ffa08dec528ae4b3df428bbf78d",
     "docs/SHAREHOLDER-TYPES.md": "357cdfcc757ff5a6bcc0273ecb3d5ec8bae7b36ad7f903fc316b23c560b08fa4",
+    "first_seal.py": "c53a3c0d085186d31f6376d1401c196da78170c26e181394525b56e1ce14ae7b",
     "historical_free_float.py": "06ce08f08b487153f54b6f94d48f214282e507d7a3f5fa79e80a4f8456adb64b",
     "import_manual.py": "f7ad15f1d39c0c2c6adff769a987290594c5f9348c770aa61b571e6f75635c77",
     "industry.py": "55bd06a133fa1a12758418523c301e37ef61c6377deba4f4aa6ae6c5f0d2f834",
     "industry_ebk_files.py": "2ab836e0696ac15a71522c53cd844bcbfb147c558026c0c0fe195a18852af4d0",
-    "intraday.py": "1375424edf7f28d1d6adf208c061261b34d6abb2db880fa76001318a0f33c632",
+    "intraday.py": "82b62fc1c45370320e97083949a307a5fc4fb19da8adc89819e33aac2209b2c6",
     "intraday_backfill.py": "c02c1497eb8ef8ca2c8329b8350dd2116f1bb1ec478b65bc0c13a94381f73f62",
-    "intraday_comparison.py": "91dfac490f66cc745f000947e4be8c4b3320a03bb65a85fe3e3a04c4d67be1c0",
+    "intraday_comparison.py": "affedcca64ceae5fbc838b1f1839d1f590669eb9dba578135ddc6b7c3abae49a",
     "intraday_sectors.py": "b68aae0e5f0ee58689a68529ddeac78af02714f502a2e656c5961dc02989357c",
-    "intraday_sources.py": "2592012f1d85645e7e37f212c6d3dfcaadd191ee236ccfe030f9ffef5e99b5b0",
+    "intraday_sources.py": "2fae0c0412b53a63f201fe877637edff1ca7dfd55fb117efcdf00c48a5ff75a5",
     "intraday_ths.py": "6b4ccb82b198488cabca529d94e7f8fef5b8a4b57040bf2d6623dd7990f57749",
-    "intraday_timeline.py": "14273912787559e62feb80bb4dab47a4e7156e43511b5b1b2e0eeda015438602",
-    "leader_auctions.py": "2af2efc9b40c8d4a4e1900b4031b419d1630e1e02937a9a6b46a01fa4f5d58f8",
+    "intraday_timeline.py": "382887229956354f28eeb9133f77b4f73b78e8270388b3d95710eb6325192e66",
+    "leader_auctions.py": "3d7c5ef2bbe5e0abe5b575d0f174138093a395f3e320829dddd7db4f5d24122a",
     "leader_refresh.py": "ac9d51a1914980b22c381e15ba206b238a75b850b15ff8d3a1aed9bdd4608b71",
-    "limit_broken.py": "f44cb97a26336f8c85d7b6bd377c525b1cd0c8a12644bad55ae7b5d8f4573729",
-    "limit_down.py": "18408292f4f45c1b1d50c43920e9aaedfa50571a79d0f11c01e57c3ba186a592",
+    "limit_broken.py": "fd6ce265c7acb5eaeaf27cc2536fbf97f33679d3e44a230c2af2d11534366883",
+    "limit_down.py": "e104b412b49287b3582396bafde9323b556591c9251059bc054deae521922617",
     "live_pool.py": "89283cadf1671e96282ef0e551ed61571efe60d53383e658f96deb7e53e34d1a",
     "live_update.py": "8c72dc5a96d900ed29df1ba66148b45981a7fc14e2097f33af2330f5489df2e0",
+    "local_assets.py": "f90bc4c633f181450eb2519d7b5c999eb6c7616f455c54278c1b76fad258e0bf",
     "local_preferences.py": "a464c6ebe11f2681fa77729d6f19eeebe050583b46faebaac6b2e7a0f2ffba96",
     "local_storage.py": "d35a3eb6c11c3f6e023ce34e7b8dcca8b4a00c7ff4fa6f35eecadc1a1288bdfd",
-    "market_values.py": "011313b5ad24fdcb9ac983ae6e5dff08b845debb46cea3a492aede7000ebccca",
+    "market_values.py": "1b4b07fa364af40918fd5e477830d4f869a899664d301e2f45a9acbd2ae9fe6d",
+    "model_validation.py": "19aca814516453775ed7cf647d63e4e359631db7c0c9ffa92958bee42789cf21",
     "provider.py": "857b5b17c49a8e874b058bd932a4dff5bcce88b66009031c5b8b0eb1efe7fcdc",
     "provinces.py": "e3fc2108bd9ddea86f3c081a40cfc524ed58b1cdfd07a308d5e857348757b02c",
     "public_market.py": "399e71243345ef386e5120f803c05a06992fe93ec71abba3205152e65f3fa33b",
-    "query_cache.py": "4b66f2510d2e6cac346796468eaf40d53565a8dde4219163ec2f1c9dbbf1a691",
+    "query_cache.py": "83769e4f7ea7b79b5b6d588c56bffb9e1d34bb6d9130796f90a005f14a17c201",
     "registration.py": "83925eb8edc0a3abdc63ece99290df59df3f56a31d8e1a95516d9f71f87f73f0",
-    "relationships.py": "d140c0c105f18ae1d0ca7ef7676d189288f95b9c5a6b253ae12373c32c402e02",
+    "relationships.py": "3df304b09b740edbcd87bb75f010ce9636b289d78e2f9e06bfbda34c18ca2fc2",
     "resources/ths_sector_catalog.json": "35438a26fec0843413113dd72a1f8a3df7c4d06ab57eb346ae1f267fcd3fefff",
-    "seal_monitor.py": "ba1434cb62299d09c99cff7a80f578948a69c2ec4027f994936aef229e99e417",
-    "seven_boards.py": "649e8ec3965d6de895428bee88f3ecdd529949bb8a50f8dba7da6a52c0c1dbab",
+    "seal_monitor.py": "1e02cb053dd47a75fa2b6b106603755fe4d2126fab4cab8a9f3b910f2b1a7785",
+    "seven_boards.py": "8a4ec6d006ad5c589589990aea0c6b3ac2648fab3cb2ec38be21645fb2e5e4da",
     "seven_revisions.py": "63842a73008c5869434a2d91da07dc9586d731e165ded49f3642362aa35a66aa",
     "shareholder_types.py": "bb4441ee8df6706f2599d5d5ff6452daaec4d5376897072dd2e6d2d6826c613e",
-    "shareholders.py": "53b708f53ccc3ee4c717ad397c0642a2178099a0eae71c01327d53f2e22ccddc",
+    "shareholders.py": "2861f3480054f8a368d02da2fb0dcc4dd41dfca2cb341b79faf691d3a4c42418",
     "subsidiaries.py": "23eacb6d2be339429512b88fdd96fa2ed5abca5c24ceeb1ba374b89a70488514",
-    "suspension.py": "94b6a30bc118a7419240ccd0d973430e3cf13ded49332a0041249108ac6f493f",
+    "suspension.py": "31a28b0e72c32c263f1f968a1558836d1ea2d1d2694ff0597754a13075420279",
     "suspension_history.py": "273e044cfd792843024d7928ab4bad9c5e390d11e7bce1ef059f0cdff399310d",
     "sync_data.py": "b6be0cb91206ce96887eac2cf5bccc3506e695ed571eeeded0338f7c0dc992e4",
-    "tag_management.py": "c87e6a061ace65de51d075d044e49ad8950ccd5028c21a2fab0fa27e289ec4bc",
-    "tdx_minutes.py": "d0180a0185ed41d972b6b8e891d05d5f5465967a58e22fe9f9bc28a608530dbc",
+    "tag_management.py": "3d4fe6377eaf446da50afb04dcda3c1792531cc7f844664213453280f7999395",
+    "tdx_minutes.py": "054a19e0d93fc6938472fa5d8d460cfee95b3d67dcb641c2e0aab7a752ad6286",
     "tdx_report_files.py": "b84c849e23e45bdae25d1e6cc21f4f839b176f9d98f1d1c6c978517b6f0e29a5",
     "web/abnormal.css": "b7bb1d75efefb0259b0f84cbb0aab71c468a54ee1c7310e4c7cebf1fec6c8bda",
     "web/abnormal.js": "cd2e026d5eb2db78d7d008622c06baf2aed0f2a42761ce5e9bd81f576e78b060",
-    "web/app.js": "186e23a5002c758b9a76465e7f25859655280817436d53b8b8b230fe95dd882b",
+    "web/app.js": "e803746528fb26085597d0d3d1fbde7f54c842a9a934e072e0db6030d79bc214",
     "web/boardui-home.css": "631703cc7f37f828924f46ae981a09e52cd21d18bea959f131499f223732e823",
+    "web/fonts/NotoSansSC-Common.woff2": "289d2b96b307ca7807d048d3f341fb2ca858af8ec390cb30e2a2aba4c93f69db",
     "web/fonts/NotoSansSC-VF.woff2": "7fabc1ef45ba1bd4d8dea904f51f408cfb515cf56c5ad813836df34c01171159",
     "web/fonts/OFL.txt": "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9",
-    "web/fonts/SOURCE.md": "59c7342b9060486786ac37f018f9f20d7f6cbf6763aaad1fe439086c02f7503c",
+    "web/fonts/SOURCE.md": "696aa24936447f8c7f38ba2847e4de36a7d798b85d4286bfcd0a11ce08d0da21",
     "web/images/title-companions.jpg": "c69048e24698593955967ee22f2982235ee2b0fec1df9c67940f27a34f79dc67",
-    "web/index.html": "1e9cbb9472185cd16140784774a645609f070dfe5a7bed119f930053b1f5d9e1",
+    "web/index.html": "ba94ba406039e030028f680b4cce9a5816037c44d2080b23ef423ae251caf52f",
     "web/intraday-compare.css": "2b58e96b2684a799f6d4cd36198db788de3f59c80beb779826682d02b815ddf4",
-    "web/intraday-compare.js": "f0c3984d98522940971b37170c729ef0840078cf2583350c0b6813282de31955",
+    "web/intraday-compare.js": "d0da6fccab3bc13f95f1d4fb9b2a35133459a94acf4981356b5936712db9b785",
+    "web/model-validation.css": "64f255bcf885ca0d0b22be04828e5cf6dbfa1023d70b703a5b3d57270c3e1ffe",
+    "web/model-validation.js": "d67526d0b403fd5be45a117a9aae645c461ba4ed5f62264e4b1cf99d24222aa5",
     "web/personal-preferences.js": "5532c2d0b6bb14a9f620f3a41020d337ae2e700f280d3bf80592a2e6ecef981d",
-    "web/styles.css": "105af80a855c8785d83736353d7f46f2754a406e6978cceee4b1277f3388b178",
+    "web/styles.css": "3e6befb844941a4013638e18c7eaf8a43e6eb6d645186bc62a141ef66df3b001",
     "web/trading-calendar.css": "4b95bd9b921cc3c0f1478431b978246dc2c6e2c2e1f7b4ce6ab91ccd218cda40",
     "web/trading-calendar.js": "a17c9ee32c0470e7f292437d12237b2ee86ce764f34b714762c880e2196111fe",
     "web/ui-theme.js": "393dca307c086ced29b815ef532043744738174957a5dd93a69be2a931d9c29b"
@@ -88,27 +94,27 @@
   "published_tags_included": true,
   "authorized_adaptations": {
     "app.py": {
-      "source_sha256": "b0f8d0790a917a7bfd3abd82933ba6ab57b701cf8836fccbe4d48e21e92dc9fc",
-      "reason": "Apply the selected changes while preserving desktop storage, data sources and release boundaries."
+      "source_sha256": "5ad2b348b5ac719af80f61769795da7c71f294553ee03f917c5ae0a55598cb9e",
+      "reason": "Use the desktop data directory, public leaderboard models and desktop page assets without private services."
     },
     "app_version.py": {
-      "source_sha256": "0becb605eac18fe473bd3f5f326c6b6ab831bf627a777fad02bfed7dbd508dda",
+      "source_sha256": "aa407b52c7ea9e5964d1b91113b5603cfb608998af4adc67dd674f04d599bd93",
       "reason": "Read the installed shared package version."
     },
     "closing_speed.py": {
-      "source_sha256": "9f115bb855853b75a2f13bd653bed2b103a834392276aedac7052e3fadc3ae34",
+      "source_sha256": "0d9ba034bb3ceb986cb3c473ed25810468a022ce7c1e36a3e239bd98c29475ec",
       "reason": "Apply the selected changes while preserving desktop storage, data sources and release boundaries."
     },
     "collect_intraday.py": {
       "source_sha256": "8fc5e81a4c26f3608779c3a732754e169d2dd1d18568266eef207f1986c0ea0d",
-      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
+      "reason": "Use public quotes and the desktop Tongdaxin reader for selected market-data updates, with no private sources or binaries."
     },
     "control_owners.py": {
       "source_sha256": "bafa4434d96a155f161813adefd39f54c54bec6ac94d36ea1d2a4a7d8d8b88fb",
       "reason": "Apply the selected changes while preserving desktop storage, data sources and release boundaries."
     },
     "database.py": {
-      "source_sha256": "71ef335a11e8def127dd38b258b01749ca0fb1fb95da0a2dee5568eb8f975309",
+      "source_sha256": "326c0bcee811bca6e2c2640d814367632669a6ff012af05c61a04fca4eb72608",
       "reason": "Apply the selected changes while preserving desktop storage, data sources and release boundaries."
     },
     "docs/FREE-FLOAT.md": {
@@ -117,6 +123,9 @@
     "docs/SHAREHOLDER-TYPES.md": {
       "reason": "Publish only the curated public classification provenance as documentation; private research files are excluded.",
       "source_path": "research/AMC-SOURCES.md"
+    },
+    "first_seal.py": {
+      "reason": "Validate public quotes and separately reviewed evidence without importing a private archive or changing stored clocks."
     },
     "historical_free_float.py": {
       "source_sha256": "a683a9d8ec9e5a0125e9d14155954c8b81c8719c9dd74b9411be37bb13803ce0",
@@ -127,31 +136,31 @@
       "reason": "Preserve the shared application baseline and published distribution formatting."
     },
     "intraday.py": {
-      "source_sha256": "67b35b033d3da5cf05de2262cd84446cb2d2900f7e8e9d593a0506c2461b0de1",
-      "reason": "Apply the selected changes while preserving desktop storage, data sources and release boundaries."
+      "source_sha256": "1309ed7f8223d47ccbf628c2cafd0f1b6d5a0ee5c5459ba08b1e4ac7744fb9d5",
+      "reason": "Use public quotes and the desktop Tongdaxin reader for selected market-data updates, with no private sources or binaries."
     },
     "intraday_backfill.py": {
       "source_sha256": "0352eef0f04ce3c43e80bd045122a4c013a629e80bcbd24f6d0c5a4082c2d139",
-      "reason": "Apply the selected changes while preserving desktop storage, data sources and release boundaries."
+      "reason": "Use public quotes and the desktop Tongdaxin reader for selected market-data updates, with no private sources or binaries."
     },
     "intraday_comparison.py": {
-      "source_sha256": "e42d499611f4a9e26e1795d1f77087b45f035fa462f873736c96cd467bbc1b08",
-      "reason": "Apply the selected changes while preserving desktop storage, data sources and release boundaries."
+      "source_sha256": "ded8d6ff9557867e8d7c106e6c27886b79f013f4271639efbd98bc7461e544c4",
+      "reason": "Use public quotes and the desktop Tongdaxin reader for selected market-data updates, with no private sources or binaries."
     },
     "intraday_sectors.py": {
-      "source_sha256": "624c59cc17e8ef8665f1c7a9b71f4bdcddf2c36fa75b82c1aea5dcee73f52c62",
-      "reason": "Use the public standard TDX index transport for legacy industry links."
+      "source_sha256": "8ae73d4ddc702ebae87dca5ba75266d73255c8810a81d1b7771a1dce2fd3ccf0",
+      "reason": "Use public quotes and the desktop Tongdaxin reader for selected market-data updates, with no private sources or binaries."
     },
     "intraday_sources.py": {
-      "source_sha256": "20e6743c03f0e722301f5a013ecd63c802404a020076ab6bc71957f90a82b9bb",
-      "reason": "Apply the selected changes while preserving desktop storage, data sources and release boundaries."
+      "source_sha256": "356d751bc147758e8e43d7be9e3c0233b8eb86ea50ca455a01a71a7dfa751415",
+      "reason": "Use public quotes and the desktop Tongdaxin reader for selected market-data updates, with no private sources or binaries."
     },
     "intraday_timeline.py": {
-      "source_sha256": "f97760aa63b441c925fc5c081e8cdcf5c09b29de6e18b5fc830046e9a60cfc91",
-      "reason": "Apply the selected changes while preserving desktop storage, data sources and release boundaries."
+      "source_sha256": "0e81907c3e153ac1c9fa5a01761eec6c02e1ea3c694ff3b4721e0de5235e122d",
+      "reason": "Use public quotes and the desktop Tongdaxin reader for selected market-data updates, with no private sources or binaries."
     },
     "leader_auctions.py": {
-      "source_sha256": "4f01855a23203f2ed2f1f972dcf96750cc19fa6d1db023ade04642ceabd67d31",
+      "source_sha256": "d5d6b76fb2d7628f8a8aa44ee5f352dcdc1b2fa6189a103dff22fbefef1e3686",
       "reason": "Use public auction and unadjusted daily sources on shared installations without optional Tongdaxin. Collect dated opening matches from independent public sources."
     },
     "leader_refresh.py": {
@@ -160,7 +169,7 @@
     },
     "limit_broken.py": {
       "source_sha256": "38889bb25d0270df11f5c4bf2b7a07ad10584f337a307e9a6f26b334d4709689",
-      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
+      "reason": "Use public quotes and the desktop Tongdaxin reader for selected market-data updates, with no private sources or binaries."
     },
     "limit_down.py": {
       "source_sha256": "741fa107d5d095d2efdc58076a88cf65f50cb44ea99077b3051e130b4df87ff9",
@@ -174,6 +183,10 @@
       "source_sha256": "0e5b1ef9497f7ff9912bf769b018999fa899e318a0540926be42c15090927440",
       "reason": "Track the confirmed index calendar separately from imported sessions. Recover missing dates from the public site during an outage."
     },
+    "local_assets.py": {
+      "source_sha256": "58fa0e3fdb34a686b3dcd2d90d762b4b1cceae543e649da322b8e21943905bbd",
+      "reason": "Use the desktop data directory, public leaderboard models and desktop page assets without private services."
+    },
     "local_preferences.py": {
       "source_sha256": "b0db5856339f8b267884307a0e5c5d3b5a32e4b94855ceb82ef49c7babb2b1ec",
       "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
@@ -183,8 +196,12 @@
       "reason": "Use the native macOS directory picker with the bundled Python runtime."
     },
     "market_values.py": {
-      "source_sha256": "3c3345a8c61c64b0b3758a84b1f469832e8ba3b7a408f4fddce5aa23bfa25ec3",
+      "source_sha256": "27808adb036b06eb5f6238c34c9ece6966c68f16a0cfd2349a45b822e7c5cc36",
       "reason": "Apply the selected changes while preserving desktop storage, data sources and release boundaries."
+    },
+    "model_validation.py": {
+      "source_sha256": "c9f8a80bc90cbaab142104660c08c8da70a11a12a18bc81913bcc1e4f7f8d55c",
+      "reason": "Use the desktop data directory, public leaderboard models and desktop page assets without private services."
     },
     "provider.py": {
       "source_sha256": "fe46b5192ad66ba893fcf5ecc8bf084a75707f4c223f05d55adf5a3d92759339",
@@ -194,7 +211,7 @@
       "reason": "Shared channels use public sources without redistributing the ELTDX binaries."
     },
     "query_cache.py": {
-      "source_sha256": "3b32ebba9cdd0011b358b4cf781b797d2b8515bc2f369bf1388bf5a35aab019f",
+      "source_sha256": "150c84335edb87b3978a99184799c9594e2ef8896201d0e39db7c81ce62311ac",
       "reason": "Apply the selected changes while preserving desktop storage, data sources and release boundaries."
     },
     "registration.py": {
@@ -202,23 +219,23 @@
       "reason": "Preserve the shared application baseline and published distribution formatting."
     },
     "relationships.py": {
-      "source_sha256": "4150bc524764c11111b69ec00f7208b8a32e6085cab8e9915ada9e17d13bb89f",
+      "source_sha256": "5973678c904ee9e916362a0bf95014024575514cd705fea3e4036745b32f170b",
       "reason": "Apply the selected changes while preserving desktop storage, data sources and release boundaries."
     },
     "seal_monitor.py": {
-      "source_sha256": "a26d3efd11f45d84d71addf4813cb9b22b38545855a25d0c89011870f30860a9",
+      "source_sha256": "5d7679950bc6493ee9e08a9217faf40cf8f91190c2f929805cd3f03883e71c5f",
       "reason": "Use the public buy-one quote adapter and preserve the dated coverage requirements."
     },
     "seven_boards.py": {
-      "source_sha256": "8782bb47a7dda136c0a8d62156183d43a0f2011956b7e0a9dab0cf66696653be",
-      "reason": "Apply the selected changes while preserving desktop storage, data sources and release boundaries."
+      "source_sha256": "03e9e01737a7cbc89b36266b76ecb34606c8a6f8f9c6021114fde4cc2f71d88d",
+      "reason": "Use public quotes and the desktop Tongdaxin reader for selected market-data updates, with no private sources or binaries."
     },
     "shareholder_types.py": {
       "source_sha256": "cba0cd1caa342a8250b6e5aa04f7a358f57702d4b3dd9f68bfbb33ce8662d62e",
       "reason": "Apply the selected changes while preserving desktop storage, data sources and release boundaries."
     },
     "shareholders.py": {
-      "source_sha256": "d6cdf035b01b1a18c21baa5a23145337705dc45d8ab2bc5a1c0d80884b9b0f5f",
+      "source_sha256": "eeef26bc5285729f815b2762b36b9dce3f71fef1cf32e5c7b09787d505f713d6",
       "reason": "Apply the selected changes while preserving desktop storage, data sources and release boundaries."
     },
     "sync_data.py": {
@@ -226,7 +243,7 @@
       "reason": "Allow public archive recovery for missing days only; keep confirmed rechecks separate."
     },
     "tag_management.py": {
-      "source_sha256": "dd06c96eaf8c0928bb769322007f3b7752dd50c60aeec1529fad8090bdd6c6e0",
+      "source_sha256": "a8640b1525b55f3b5520f75a3a717f9a34d1701bb4832878fe188b43bab6b2cf",
       "reason": "Apply the selected changes while preserving desktop storage, data sources and release boundaries."
     },
     "tdx_minutes.py": {
@@ -244,20 +261,20 @@
       "reason": "Use the selected desktop layout and editing changes. Keep the standalone stock page, public controls and update notices without the local side panels."
     },
     "web/app.js": {
-      "source_sha256": "1b14c4d7a01a16cbd2f11dd05383cfbc6c994a1325a74883f7baf6ba4c793d1c",
-      "reason": "Use the selected desktop layout and editing changes. Keep the standalone stock page, public controls and update notices without the local side panels."
+      "source_sha256": "043c9b28fe4ca0b9afd2f72687fc0b4714a4bd9b11253b8c768e3f8be8f2c7c3",
+      "reason": "Add built-in leaderboard validation and rendering optimizations while retaining desktop navigation, update notices and the standalone stock page."
     },
     "web/boardui-home.css": {
-      "source_sha256": "501950b4a2cb060eb8c64befec9d1e849e542e23a93875b22fc19fd2f3083986",
+      "source_sha256": "7d7c302418559c831bac09352add513e86d4bd20be0b730633e7aee9f6665000",
       "reason": "Use the selected desktop layout and editing changes. Keep the standalone stock page, public controls and update notices without the local side panels."
     },
     "web/fonts/SOURCE.md": {
-      "source_sha256": "945d95b0b1a1b61e479d50858aff82125ea112a97cd9ac707298976c9a0fabf9",
+      "source_sha256": "618de9c9a1336ac1ecce160e1f3143cfd2de0d34c1f58589ba4e5c2c367c62d3",
       "reason": "Use the selected desktop layout and editing changes. Keep the standalone stock page, public controls and update notices without the local side panels."
     },
     "web/index.html": {
-      "source_sha256": "a98b47d47044fe90ae23631c44d01257ec95f027185d90c74d3d63b815a0a314",
-      "reason": "Use the selected desktop layout and editing changes. Keep the standalone stock page, public controls and update notices without the local side panels."
+      "source_sha256": "0bcf8fd76868aa593ffdb9bef2462a8477dc4f845c62ba5512847cb74d05ca50",
+      "reason": "Add built-in leaderboard validation and rendering optimizations while retaining desktop navigation, update notices and the standalone stock page."
     },
     "web/intraday-compare.css": {
       "source_sha256": "36d115e53b194929ba3d30ba8b18128cf369e5b4866c91a8288087c7da27a9e0",
@@ -267,13 +284,21 @@
       "source_sha256": "a8f53f4c44b85219a10bcfea083ff0959826da357a29cff888b1b25d287c6f3f",
       "reason": "Use the selected desktop layout and editing changes. Keep the standalone stock page, public controls and update notices without the local side panels."
     },
+    "web/model-validation.css": {
+      "source_sha256": "6e0a72b312dd02f87ca02658b718ad2fedc406bd286b1c6a324c6ae9f399a39e",
+      "reason": "Add built-in leaderboard validation and rendering optimizations while retaining desktop navigation, update notices and the standalone stock page."
+    },
+    "web/model-validation.js": {
+      "source_sha256": "f7e61780e2904403db2d407df6498dc5c6e25e213219076b302c4deb101cfba0",
+      "reason": "Add built-in leaderboard validation and rendering optimizations while retaining desktop navigation, update notices and the standalone stock page."
+    },
     "web/personal-preferences.js": {
       "source_sha256": "0e8dd9156df2b1aeb8374fcec954b00dd55e25b34bfd01087ac38c7f594c7392",
       "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
     },
     "web/styles.css": {
-      "source_sha256": "8f6ccca8d89cd0102725b5ae7a3153e9ce958dc840381e70930e643b771bbe96",
-      "reason": "Use the selected desktop layout and editing changes. Keep the standalone stock page, public controls and update notices without the local side panels."
+      "source_sha256": "065e36fd6045cb8e6649f41f11a77bd6a2a5919354c3a8aa5b7cd0ae13a7528f",
+      "reason": "Add built-in leaderboard validation and rendering optimizations while retaining desktop navigation, update notices and the standalone stock page."
     },
     "web/trading-calendar.css": {
       "source_sha256": "67caab2bf76dc8b61aaa7823c5377986e4298a2babbc73352326ff3fb930d1b2",
@@ -284,9 +309,9 @@
       "reason": "Use the selected desktop layout and editing changes. Keep the standalone stock page, public controls and update notices without the local side panels."
     },
     "web/ui-theme.js": {
-      "source_sha256": "d5c88d72227da1709222db6199c96df7511bce71441664c9104e8594ff95a7c9",
+      "source_sha256": "a4dc19d5351f657c771a992dce002a419537a1c946c4ae493d37781d925b21c7",
       "reason": "Use the selected desktop layout and editing changes. Keep the standalone stock page, public controls and update notices without the local side panels."
     }
   },
-  "migration_scope": "v2026.12.24 ports A1–A6, C6–C7, D1, F1–F8 plus desktop announcement layout H1. Keep the dedicated stock page and original sector view. Exclude news, review and stock side panels, personal records and private tools."
+  "migration_scope": "Local candidate v2026.12.31 extends v2026.12.24 with I1-I5, K1-K5, F9-F11, D3 and M1. Retain the standalone stock page and original sector view. No personal records, private tools, review files or side panels."
 }

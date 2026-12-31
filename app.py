@@ -40,7 +40,7 @@ import tag_management
 from query_cache import QueryCache, file_signature, install_revisions, install_summary_revisions, source_revision
 
 WEB = Path(__file__).resolve().parent / "web"
-FONT_ASSETS = {"/fonts/NotoSansSC-VF.woff2", "/fonts/OFL.txt", "/fonts/SOURCE.md"}
+FONT_ASSETS = {"/fonts/NotoSansSC-Common.woff2", "/fonts/NotoSansSC-VF.woff2", "/fonts/OFL.txt", "/fonts/SOURCE.md"}
 IMAGE_ASSETS = {"/images/title-companions.jpg"}
 EBK_EXPORT_ROUTE = "/api/export/industry-ebk"
 EBK_EXPORT_LIMIT = 4 * 1024 * 1024
@@ -61,7 +61,7 @@ def query_etag(db_path, request_path):
     archive_routes = ("/api/stock", "/api/comparison", "/api/date", "/api/blacklist", "/api/tags",
                       "/api/tag-stocks", "/api/stock-tags", "/api/stock-note", "/api/stock-shareholders",
                       "/api/shareholder-alerts", "/api/seven-boards", "/api/announcement", "/api/site-links",
-                      "/api/stocks", "/api/date/sector")
+                      "/api/stocks", "/api/date/sector", "/api/model-validation")
     if route not in archive_routes + minute_routes or str(db_path) == ":memory:":
         return None
     if route == "/api/seven-boards":
@@ -72,6 +72,8 @@ def query_etag(db_path, request_path):
     today = db.now_iso()[:10]
     args = parse_qs(urlparse(request_path).query)
     day = args.get("date", [""])[0]
+    if route == "/api/model-validation":
+        day = today
     if route in minute_routes and (not day or day >= today or "refresh" in args):
         return None
     if route == "/api/date/limit-down":
@@ -79,7 +81,7 @@ def query_etag(db_path, request_path):
     if route in ("/api/date", "/api/date/sector", "/api/stock-shareholders", "/api/shareholder-alerts"):
         day = day or today
     return data_etag(db_path, request_path, today, day=day,
-                     minute=route in minute_routes + ("/api/date", "/api/seven-boards"),
+                     minute=route in minute_routes + ("/api/date", "/api/seven-boards", "/api/model-validation"),
                      seal=route == "/api/date", down=route == "/api/date/limit-down")
 
 
@@ -98,10 +100,16 @@ def data_etag(db_path, key, today, *, day="", minute=False, seal=False, down=Fal
             signature.extend((file_signature(path), wal if wal and wal[1] else None))
     if signature[0] is None:
         return None
+    if minute:
+        signature.append(file_signature(archive.parent / "first_seal_reviews.json"))
     if seal:
         path = seal_monitor.result_path(archive)
-        wal = file_signature(Path(str(path) + "-wal"))
-        signature.extend((file_signature(path), wal if wal and wal[1] else None))
+        revision = source_revision(path, day)
+        if revision:
+            signature.append(revision)
+        else:
+            wal = file_signature(Path(str(path) + "-wal"))
+            signature.extend((file_signature(path), wal if wal and wal[1] else None))
     if down:
         signature.append(file_signature(archive.parent / "raw" / "limit_down" / f"{day}.json"))
     token = repr((str(archive), app_version.VERSION, today, key, signature)).encode("utf-8")
@@ -110,9 +118,12 @@ def data_etag(db_path, key, today, *, day="", minute=False, seal=False, down=Fal
 
 def seven_query_key(query):
     args = parse_qs(query)
-    return "/api/seven-boards?" + urlencode({
+    filters = {
         name: "0" if args.get(name, ["1"])[0] == "0" else "1" for name in ("exclude_st", "exclude_gem", "exclude_bse")
-    })
+    }
+    if args.get("summary", [""])[0] == "1":
+        filters["summary"] = "1"
+    return "/api/seven-boards?" + urlencode(filters)
 
 
 def encode_json(value):
@@ -289,10 +300,17 @@ def read_api(server, path):
     if parsed.path == "/api/intraday/stock":
         return intraday.stock_view(server.db_path, valid_day(arg("date")), arg("code"), include_live=editable,
                                    cached_match=arg("cached_match") == "1")
+    if parsed.path == "/api/model-validation":
+        import model_validation
+        with closing(request_connection(server)) as conn:
+            return model_validation.view(conn, server.db_path, arg("model", "afternoon-first"), arg("period", "60"))
+    if parsed.path == "/api/seven-boards/charts":
+        return seven_boards.charts(server.db_path, arg("keys"))
     if parsed.path == "/api/seven-boards":
         return seven_boards.view(server.db_path, exclude_st=arg("exclude_st", "1") != "0",
                                  exclude_gem=arg("exclude_gem", "1") != "0",
-                                 exclude_bse=arg("exclude_bse", "1") != "0", include_notes=editable)
+                                 exclude_bse=arg("exclude_bse", "1") != "0", include_notes=editable,
+                                 summary=arg("summary") == "1")
     if parsed.path == "/api/intraday/timeline":
         import intraday_timeline
         exclude_gem = arg("exclude_gem", "1")
@@ -332,12 +350,22 @@ def read_api(server, path):
             return tag_management.members(conn, arg("tag"))
         if parsed.path == "/api/stock-note":
             return db.get_stock_note(conn, arg("code"))
-        if parsed.path in ("/api/date/limit-broken", "/api/date/limit-down") and editable:
+        if parsed.path in ("/api/date/limit-broken", "/api/date/limit-down", "/api/date/closing-speed") and editable:
             day = valid_day(arg("date"))
             filters = {name: arg(name, "0") for name in ("exclude_st", "exclude_gem", "exclude_star", "exclude_bse")}
             if any(value not in ("0", "1") for value in filters.values()):
                 raise ValueError("股票筛选值应为 0 或 1")
             filters = {name: value == "1" for name, value in filters.items()}
+            if parsed.path == "/api/date/closing-speed":
+                import intraday_timeline
+                tail = closing_speed.view(conn, server.db_path, day, **filters)
+                rows = tail["rows"]
+                if rows:
+                    intraday_timeline.enrich_seal_times(server.db_path, day, rows)
+                    market_values.attach_archived_total_caps(conn, server.db_path, day, rows)
+                    market_values.attach_detail_values(conn, server.db_path, day, rows)
+                    seal_monitor.attach_results(rows, seal_monitor.read_results(server.db_path, day) or {})
+                return {"date": day, "tail": tail}
             if parsed.path == "/api/date/limit-broken":
                 import limit_broken
                 refresh = arg("refresh", "0")
@@ -457,10 +485,10 @@ def read_api(server, path):
             include_sector = sector_only or arg("sector") != "0"
             key = "date-pool?" + urlencode(dict(date=day, market=market, q=query, exclude_st=exclude_st,
                                                exclude_gem=exclude_gem, exclude_star=exclude_star, exclude_bse=exclude_bse,
-                                               sector=int(include_sector)))
+                                               sector=int(include_sector), sector_only=int(sector_only)))
             pool = cached_archive_result(server, key, lambda: db.date_pool(
                 conn, day, market, query, exclude_st == "1", exclude_gem == "1", exclude_star=exclude_star == "1", exclude_bse=exclude_bse == "1",
-                snapshot=live_pool.snapshot(conn, day) if editable else None, include_sector=include_sector),
+                snapshot=live_pool.snapshot(conn, day) if editable else None, include_sector=include_sector, sector_only=sector_only),
                 sector_only=sector_only, day=day)
             if sector_only:
                 return {field: pool[field] for field in ("date", "data_status", "provisional", "sector_similarity")}
@@ -478,7 +506,8 @@ def read_api(server, path):
                                       exclude_star=exclude_star == "1", exclude_bse=exclude_bse == "1")
             intraday_timeline.enrich_seal_times(server.db_path, day, tail["rows"])
             market_values.attach_archived_total_caps(conn, server.db_path, day, [*leader_pool, *tail["rows"]])
-            free_float = market_values.cached_free_float_shares(server.db_path, day, previous)
+            codes = {row["code"] for row in (*leader_pool, *tail["rows"], *result["suspended_rows"])}
+            free_float = market_values.cached_free_float_shares(server.db_path, day, previous, codes=codes)
             rankings = intraday_timeline.date_leaders(server.db_path, day, leader_pool, free_float=free_float)
             rankings["tail"] = tail
             result["daily_leaders"] = rankings
@@ -507,8 +536,24 @@ class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(WEB), **kwargs)
 
+    def send_head(self):
+        route = urlparse(self.path).path
+        item = getattr(self.server, "page_assets", {}).get(route)
+        if not item:
+            return super().send_head()
+        mime, body, packed = item
+        self.send_response(200)
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Vary", "Accept-Encoding")
+        if "gzip" in (v.strip() for v in self.headers.get("Accept-Encoding", "").lower().split(",")):
+            body = packed
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        return BytesIO(body)
+
     def end_headers(self):
-        if urlparse(self.path).path in FONT_ASSETS and urlparse(self.path).path.endswith(".woff2"):
+        if urlparse(self.path).path.endswith(".woff2") or self.path.startswith(("/archive.css?v=", "/archive.js?v=")):
             self.send_header("Cache-Control", "private, max-age=86400")
         elif not self.path.startswith("/api/"):
             self.send_header("Cache-Control", "no-store")
@@ -530,7 +575,8 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if not parsed.path.startswith("/api/"):
-            if parsed.path in ("/", "/index.html", "/styles.css", "/boardui-home.css", "/ui-theme.js", "/app.js",
+            if parsed.path in ("/", "/index.html", "/archive.js", "/archive.css", "/styles.css", "/boardui-home.css", "/ui-theme.js", "/app.js",
+                               "/model-validation.js", "/model-validation.css",
                                "/intraday-compare.css", "/intraday-compare.js", "/abnormal.css", "/abnormal.js",
                                "/trading-calendar.css", "/trading-calendar.js", "/personal-preferences.js", "/favicon.ico") or parsed.path in FONT_ASSETS | IMAGE_ASSETS:
                 return super().do_GET()
@@ -810,6 +856,9 @@ class LocalServer(ThreadingHTTPServer):
     def __init__(self, port, path, config=None):
         from local_storage import saved_ebk_directory
 
+        from local_assets import page_assets
+        html = (WEB / "index.html").read_text("utf-8")
+        self.page_assets = page_assets(WEB, html.replace("</head>", getattr(self, "page_extensions", "") + "</head>", 1))
         self.db_path = path.resolve()
         self.connect_archive = db.connect_initialized
         self.storage_config = config

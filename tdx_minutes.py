@@ -28,7 +28,7 @@ SOFTWARE.
 from datetime import date, datetime, time
 from math import isfinite
 from socket import create_connection
-from struct import pack, unpack_from
+from struct import error as StructError, pack, unpack_from
 from threading import Lock, local
 from time import monotonic, sleep
 from types import SimpleNamespace
@@ -94,6 +94,20 @@ def _open():
     raise OSError("通达信历史分时暂无法连接")
 
 
+def _signed_value(payload, position):
+    first = payload[position]
+    position += 1
+    value, shift, part = first & 63, 6, first
+    while part & 128:
+        part = payload[position]
+        position += 1
+        value |= (part & 127) << shift
+        shift += 7
+        if shift > 41:
+            raise ValueError("通达信变长数字无效")
+    return (-value if first & 64 else value), position
+
+
 def _decode_session(payload):
     count, previous_close = unpack_from("<Hf", payload) if len(payload) >= 6 else (0, 0)
     if not 0 < count <= 240:
@@ -102,20 +116,11 @@ def _decode_session(payload):
     points = []
     try:
         for _ in range(count):
-            for field in range(3):
-                first = payload[position]
-                position += 1
-                value, shift, part = first & 63, 6, first
-                while part & 128:
-                    part = payload[position]
-                    position += 1
-                    value |= (part & 127) << shift
-                    shift += 7
-                    if shift > 41:
-                        raise ValueError("通达信分钟数据变长数字无效")
-                if field == 0:
-                    price += -value if first & 64 else value
-            points.append((price, -value if first & 64 else value))
+            change, position = _signed_value(payload, position)
+            _, position = _signed_value(payload, position)
+            volume, position = _signed_value(payload, position)
+            price += change
+            points.append((price, volume))
     except IndexError as exc:
         raise ValueError("通达信分时记录不完整") from exc
     if position != len(payload) or any(price <= 0 or volume < 0 for price, volume in points):
@@ -134,8 +139,12 @@ def decode_prices(payload, *, require_volume=False):
 
 
 def _history(symbol, day):
-    global _next_request
     packet = HISTORY + pack("<IB6s", int(day.replace("-", "")), EXCHANGE[symbol[:2]], symbol[2:].encode("ascii"))
+    return _request(packet)
+
+
+def _request(packet):
+    global _next_request
     stream = getattr(_worker, "stream", None)
     if stream is None:
         if monotonic() < _retry_after:
@@ -154,14 +163,50 @@ def _history(symbol, day):
         raise
 
 
+def stock_minute_bars(symbol, day):
+    """Read 240 unadjusted one-minute bars ending on the given date (quote command 0x052d)."""
+    selected = date.fromisoformat(day)
+    packet = bytes.fromhex("0c01000000012c002c002d05") + pack(
+        "<H6s5HI20x", EXCHANGE[symbol[:2]], symbol[2:].encode("ascii"), 7, 1, 0, 240, 0, int(day.replace("-", "")))
+    payload = _request(packet)
+    if len(payload) < 2 or unpack_from("<H", payload)[0] != 240:
+        raise ValueError("通达信未返回全天 240 根分钟线")
+    packed_day = (selected.year - 2004) * 2048 + selected.month * 100 + selected.day
+    position, close, points = 2, 0, []
+    try:
+        for index in range(240):
+            stamp, minute = unpack_from("<HH", payload, position)
+            if stamp != packed_day or minute != (571 if index < 120 else 661) + index:
+                raise ValueError("通达信分钟线日期或结束时刻不符")
+            opening, position = _signed_value(payload, position + 4)
+            change, position = _signed_value(payload, position)
+            high, position = _signed_value(payload, position)
+            low, position = _signed_value(payload, position)
+            volume, amount = unpack_from("<ff", payload, position)
+            position += 8
+            # Stock prices are deltas in thousandths of a yuan. Volume is in shares.
+            opening += close
+            close = opening + change
+            points.append({"time": f"{minute // 60:02}:{minute % 60:02}", "price": close / 1000,
+                           "high": (opening + high) / 1000, "low": (opening + low) / 1000,
+                           "volume": volume, "amount": amount})
+            if index == 0:
+                points[0]["open_price"] = opening / 1000
+    except (IndexError, StructError) as exc:
+        raise ValueError("通达信一分钟行情不完整") from exc
+    if position != len(payload):
+        raise ValueError("通达信一分钟行情记录长度无效")
+    return points, payload
+
+
 def close_prices(symbol, day, *, require_volume=False):
     return decode_prices(_history(symbol, day), require_volume=require_volume)
 
 
-def index_history(symbol, day):
+def minute_history(symbol, day):
     previous_close, minute_rows = _decode_session(_history(symbol, day))
     if not isfinite(previous_close) or previous_close <= 0:
-        raise ValueError("通达信指数昨收无效")
+        raise ValueError("通达信分时昨收无效")
     selected = date.fromisoformat(day)
     points = []
     for index, (price, volume) in enumerate(minute_rows):
@@ -170,6 +215,9 @@ def index_history(symbol, day):
         points.append(SimpleNamespace(time=datetime.combine(selected, clock), time_label=clock.strftime("%H:%M"),
                                       price=price / 100, volume=volume))
     return SimpleNamespace(code=symbol[2:], trading_date=selected, prev_close=round(previous_close, 2), points=points)
+
+
+index_history = minute_history
 
 
 def index_directory():

@@ -220,7 +220,7 @@ def free_float_snapshot(bucket):
     return {}
 
 
-def cached_free_float_shares(archive_path, day, previous=None):
+def cached_free_float_shares(archive_path, day, previous=None, *, codes=None):
     """Read only dated public share counts, never a later snapshot for an older day."""
     path = intraday.store_path(archive_path)
     result = {"stocks": {}, "exact_date": False, "retry_due": True, "retry_at": None, "note": ""}
@@ -232,13 +232,17 @@ def cached_free_float_shares(archive_path, day, previous=None):
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='free_float_snapshots'").fetchone():
             return result
         for stats_day, raw in conn.execute("SELECT stats_date,shares_json FROM free_float_snapshots WHERE stats_date BETWEEN ? AND ? ORDER BY stats_date", (previous or day, day)):
-            result["stocks"].update({code: {"shares_10k": shares, "date": stats_day} for code, shares in json.loads(raw).items()})
+            snapshot = json.loads(raw)
+            # Date rankings use only their candidate pool and tail leaders.
+            selected = snapshot if codes is None else codes & snapshot.keys()
+            result["stocks"].update({code: {"shares_10k": snapshot[code], "date": stats_day} for code in selected})
             result["exact_date"] = stats_day == day
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='free_float_history'").fetchone():
             row = conn.execute("SELECT shares_json,fetched_at,note FROM free_float_history WHERE date=?", (day,)).fetchone()
             if row:
                 for code, shares in json.loads(row[0]).items():
-                    result["stocks"].setdefault(code, shares)
+                    if codes is None or code in codes:
+                        result["stocks"].setdefault(code, shares)
                 retry_at = datetime.fromisoformat(row[1]) + timedelta(minutes=10)
                 result["retry_due"] = datetime.now(db.TZ) >= retry_at
                 result["retry_at"] = retry_at.isoformat()

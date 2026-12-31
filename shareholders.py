@@ -267,7 +267,11 @@ def date_alerts(conn, day=None, *, include_live=True, now=None):
             "rows": [{"code": code, "types": sorted(types)} for code, types in sorted(alerts.items())]}
 
 
+_last_coverage = (None, None)
+
+
 def stock_view(conn, code, *, day=None, include_live=True, now=None):
+    global _last_coverage
     if not re.fullmatch(r"[0-9]{6}", code):
         raise ValueError("请输入六位股票代码")
     current, day, confirmed, pool, limit_codes = limit_ups_on_date(conn, day, include_live=include_live, now=now)
@@ -312,17 +316,29 @@ def stock_view(conn, code, *, day=None, include_live=True, now=None):
         peer["shared_count"] = len(peer["holders"])
         rows.append(peer)
     rows.sort(key=lambda p: (not p["same_day_limit_up"], -p["shared_count"], p["code"]))
+    token = None
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='query_revisions'").fetchone():
+        token = conn.execute("SELECT token FROM query_revisions WHERE day=''").fetchone()[0]
+    previous, totals = _last_coverage
+    if not token or token != previous:
+        totals = tuple(conn.execute("""
+            SELECT (SELECT COUNT(DISTINCT code) FROM stock_shareholders),
+                   (SELECT COUNT(DISTINCT code) FROM stock_control_owners),
+                   (SELECT COUNT(*) FROM stocks)""").fetchone())
+        if token:
+            _last_coverage = (token, totals)
+    coverage, control_coverage, requested = totals
     return {"code": code, "name": stock["name"] if stock else code, "profiles": profiles,
             "own_holders": own_holders, "rows": rows, "total": len(rows), "control_owners": controls,
             "control_status": settings.get("control_owner_status", "empty"),
             "control_checked": conn.execute("SELECT 1 FROM stock_control_profiles WHERE code=?", (code,)).fetchone() is not None,
-            "control_coverage": conn.execute("SELECT COUNT(DISTINCT code) FROM stock_control_owners").fetchone()[0],
+            "control_coverage": control_coverage,
             "status": settings.get("shareholder_status", "empty"), "source": SOURCE, "scope_note": SCOPE_NOTE,
             "date": day, "date_status": "confirmed" if confirmed else "provisional" if pool else "unavailable",
             "date_fetched_at": confirmed[0] if confirmed else pool["fetched_at"] if pool else None,
             "date_stale": bool(pool and current - datetime.fromisoformat(pool["fetched_at"]) > timedelta(minutes=3)),
-            "coverage": conn.execute("SELECT COUNT(DISTINCT code) FROM stock_shareholders").fetchone()[0],
-            "requested": conn.execute("SELECT COUNT(*) FROM stocks").fetchone()[0]}
+            "coverage": coverage,
+            "requested": requested}
 
 
 if __name__ == "__main__":

@@ -37,7 +37,7 @@ const sameHeight = [target, stock('000003', 3, ['珠海国资'])];
 assert.deepEqual(targetColumns(sameHeight), [['房地产']], 'same-height peers do not trigger another parent-sector presentation');
 
 const first = {...target, boards: 1};
-assert.deepEqual(targetColumns([first]), [['房地产', '广东国资']], 'identical first-board parent cohorts keep their existing merge rule');
+assert.deepEqual(targetColumns([first]), [['独苗']], 'a lone first board with direct and inherited parent tags appears in solitary');
 assert.equal(cards(context.renderIndustryColumns([first])), 1);
 context.state.grouping = 'region';
 assert.equal(cards(context.renderIndustryColumns([target])), 1, 'other classification layouts retain their own rules');

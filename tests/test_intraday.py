@@ -3,6 +3,7 @@ from contextlib import closing
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
+from struct import pack
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -15,6 +16,7 @@ import intraday_comparison
 import intraday_timeline
 import intraday_sources as sources
 import provider
+import tdx_minutes
 from collect_intraday import collect, fetch_stock
 
 
@@ -45,6 +47,46 @@ class IntradayTests(unittest.TestCase):
             detail = app.read_api(SimpleNamespace(db_path=self.path), "/api/intraday/stock?date=2026-10-21&code=600001")
             self.assertEqual((detail["status"], detail["points"]), ("missing", []))
             self.assertFalse(minute.store_path(self.path).exists())
+
+    def test_tdx_minute_intervals_price_volume_lunch_and_opening(self):
+        day, code = "2026-10-21", "600001"
+        def packet():
+            stamp = (2026 - 2004) * 2048 + 1021
+            payload = bytearray(pack("<H", 240))
+            for index, minute_of_day in enumerate([*range(571, 691), *range(781, 901)]):
+                payload.extend(pack("<HH", stamp, minute_of_day))
+                # Price deltas in thousandths. First bar opens at 10.50 and closes at 11.
+                payload.extend(bytes.fromhex("84a401b407b40700") if not index else bytes(4))
+                payload.extend(pack("<ff", 250, 2666))
+            return payload
+
+        def response(payload):
+            return SimpleNamespace(content=b"{}", raise_for_status=lambda: None, json=lambda: payload)
+        auction = [{"symbol": "sh600001", "ticktime": "09:25:00", "price": "10.50", "volume": "100"}]
+        raw = packet()
+        with (patch("requests.get", side_effect=[response({}), response({}), response(auction)]),
+              patch.object(tdx_minutes, "_request", return_value=raw) as quote):
+            detail = sources.collect_requested(self.path, day, code)
+        self.assertEqual(quote.call_count, 1)
+        self.assertEqual(quote.call_args.args[0][12:34], pack("<H6s5HI", 1, b"600001", 7, 1, 0, 240, 0, 20261021))
+        self.assertEqual((detail["status"], detail["minute_grid"], len(detail["points"])), ("ok", minute.TDX_MINUTE_GRID, 240))
+        self.assertEqual([detail["points"][i]["time"] for i in (0, 119, 120, -1)], ["09:31", "11:30", "13:01", "15:00"])
+        self.assertEqual(detail["points"][0]["open_price"], 10.5)
+        self.assertEqual(detail["points"][0]["volume"], 250)
+        comparison, = intraday_comparison.view(self.path, day, code=code)["rows"]
+        self.assertEqual(comparison["points"][0], ["09:31", 11, 1.5])
+        with self.assertRaises(ValueError):
+            sources.normalize_auction([{**auction[0], "price": "10.6"}], "sh600001", detail["points"])
+        with patch.object(tdx_minutes, "_request", return_value=raw):
+            with self.assertRaisesRegex(ValueError, "日期"):
+                tdx_minutes.stock_minute_bars("sh600001", "2026-10-20")
+        with patch.object(tdx_minutes, "_request", return_value=raw[:-1]):
+            with self.assertRaisesRegex(ValueError, "不完整"):
+                tdx_minutes.stock_minute_bars("sh600001", day)
+        with patch.object(tdx_minutes, "_request", return_value=raw):
+            from collect_intraday import fetch_tdx_history
+            with self.assertRaisesRegex(ValueError, "收盘价"):
+                fetch_tdx_history({**event(), "close": 10.99}, self.root)
 
     def test_complete_partial_duplicate_nan_and_closing_price_checks(self):
         self.assertEqual(minute.validate_points(complete_points(), event())[0], "ok")
@@ -398,14 +440,16 @@ class IntradayTests(unittest.TestCase):
                     {"date": "20261021", "data": bars}, {"date": "20261020", "data": ["1500 10 100 100000"]},
                 ]}}}
                 auction = [{"symbol": symbol, "ticktime": "09:25:00", "price": "11", "volume": "100"}]
-                with patch.object(sources, "fetch_json", side_effect=[(payload, "minute.json"), (auction, "auction.json")]) as fetch:
+                def reply(document):
+                    return SimpleNamespace(content=b"{}", raise_for_status=lambda: None, json=lambda: document)
+                with patch("requests.get", side_effect=[reply(payload), reply(auction)]) as fetch:
                     detail = sources.collect_requested(self.path, "2026-10-21", code)
                     self.assertEqual(fetch.call_count, 2)
-                    self.assertEqual(fetch.call_args_list[0].args[1]["code"], symbol)
+                    self.assertEqual(fetch.call_args_list[0].kwargs["params"]["code"], symbol)
                 self.assertEqual((detail["status"], detail["previous_close"], len(detail["points"])), ("ok", 10, 241))
                 self.assertEqual(detail["auction"]["status"], "match_only")
                 self.assertIn("未校正除权", detail["reference_basis"])
-                with patch.object(sources, "fetch_json", side_effect=AssertionError("cached reads must stay offline")):
+                with patch("requests.get", side_effect=AssertionError("cached reads must stay offline")):
                     self.assertEqual(sources.collect_requested(self.path, "2026-10-21", code)["status"], "ok")
         with closing(db.connect(self.path)) as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM events").fetchone()[0], 2)

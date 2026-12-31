@@ -15,6 +15,8 @@ import seven_revisions
 
 EASTMONEY_URL = "https://push2his.eastmoney.com/api/qt/stock/trends2/get"
 TENCENT_URL = "https://web.ifzq.gtimg.cn/appstock/app/day/query"
+TDX_MINUTE_GRID = "tdx_interval_end"
+TDX_MINUTE_SOURCE = "通达信一分钟 K 线"
 CLOSE_RECHECK = "15:05:00"
 SCOPE = "沪深 A 股主板及创业板。按所选交易日的证券简称筛除 ST、*ST，无当日记录时使用目录简称。未缓存个股选中后按需采集。"
 
@@ -152,17 +154,33 @@ def validate_points(points, event):
         times.add(point["time"])
         slots.add(slot)
         point["price"] = number(point["price"], positive=True)
+        for field in ("low", "high"):
+            if field in point:
+                point[field] = number(point[field], positive=True)
+        if not point.get("low", point["price"]) <= point["price"] <= point.get("high", point["price"]):
+            raise ValueError("分钟收价超出当分钟高低价范围")
         point["volume"] = number(point["volume"])
         point["amount"] = number(point["amount"])
         if point.get("average") is not None:
             point["average"] = number(point["average"], positive=True)
         point["slot"] = slot
+    intervals = event.get("minute_grid") == TDX_MINUTE_GRID
     close = number(event["close"], positive=True) if event.get("close") else None
-    if close and points[-1]["time"] == "15:00" and abs(points[-1]["price"] - close) > max(0.02, close * 0.0005):
-        raise ValueError("分时收盘价与当日涨停池收盘价不一致")
-    missing = len(set(range(241)) - slots)
+    if close and points[-1]["time"] == "15:00":
+        price = points[-1]["price"]
+        wrong_price = round(price * 100) != round(close * 100) if intervals else abs(price - close) > max(0.02, close * 0.0005)
+        if wrong_price:
+            raise ValueError("分时收盘价与当日涨停池收盘价不一致")
+    if intervals and {"09:30", "13:00"} & times:
+        raise ValueError("通达信一分钟 K 线的时刻必须是交易分钟结束时间")
+    missing = len(set(range(1 if intervals else 0, 241)) - slots)
     status = "ok" if not missing else "partial"
-    note = "241 个交易分钟已覆盖" if not missing else f"缺少 {missing} 个交易分钟，按实际返回展示，未补造数据"
+    if missing:
+        note = f"缺少 {missing} 个交易分钟，按实际返回展示，未补造数据"
+    elif intervals:
+        note = "通达信已覆盖 240 根一分钟 K 线，按分钟结束时间展示"
+    else:
+        note = "241 个交易分钟已覆盖"
     return status, note
 
 
@@ -172,6 +190,13 @@ def tencent_rounded_opening(source, point, match):
             and point["price"] == match["price"] and point["volume"] > 0 and point["volume"] % 100 == 0
             and 0 < abs(match["volume"] - point["volume"]) < 100
             and abs(point["amount"] - round(point["price"] * point["volume"], 2)) <= .5)
+
+
+def tdx_opening_overlap(point, match):
+    """Confirm that a separately displayed opening match is part of the first interval."""
+    return (point["time"] == "09:31" and point.get("open_price") is not None
+            and round(point["open_price"] * 100) == round(match["price"] * 100)
+            and point["volume"] >= match["volume"] and point["amount"] + .1 >= match["amount"])
 
 
 def normalize_eastmoney(payload, event):
@@ -455,7 +480,7 @@ def stock_view(archive_path, day, code, *, include_live=False, cached_match=Fals
     with closing(db.connect(archive_path)) as conn:
         if not is_trading_day(conn, day, include_live=include_live):
             raise ValueError("该日期不在项目已知交易日历中，请选择交易日")
-        row = conn.execute("SELECT date,code,name,boards,close,pct_change,first_time,last_time,industry FROM events WHERE date=? AND code=?", (day, code)).fetchone()
+        row = conn.execute("SELECT date,code,name,boards,close,pct_change,first_time,last_time,open_times,industry FROM events WHERE date=? AND code=?", (day, code)).fetchone()
         snapshot = live_pool.snapshot(conn, day) if include_live else None
         if snapshot:
             row = next((dict(r) for r in snapshot["records"] if r["code"] == code), None)
@@ -476,6 +501,9 @@ def stock_view(archive_path, day, code, *, include_live=False, cached_match=Fals
     if not row["boards"] and broken:
         row.update(broken)
     row["stock_type"] = "limit_up" if row["boards"] else "broken" if broken else "mainboard"
+    if row["boards"]:
+        import intraday_timeline
+        intraday_timeline.enrich_seal_times(archive_path, day, [row])
     sessions, errors = _cached(archive_path, day=day, code=code, detail=True)
     cached = sessions.get((day, code))
     if cached_match and not cached:
@@ -491,9 +519,11 @@ def stock_view(archive_path, day, code, *, include_live=False, cached_match=Fals
             attempt = conn.execute("SELECT checked_at FROM attempts WHERE date=? AND code=?", (day, code)).fetchone()
             result["refresh_checked_at"] = max(result.get("fetched_at", ""), attempt[0] if attempt else "")
             if cached and conn.execute("SELECT 1 FROM sqlite_master WHERE name='session_context'").fetchone():
-                context = conn.execute("SELECT reference_basis FROM session_context WHERE date=? AND code=?", (day, code)).fetchone()
+                context = conn.execute("SELECT reference_basis,json_extract(stock_json,'$.minute_grid') FROM session_context WHERE date=? AND code=?", (day, code)).fetchone()
                 if context:
                     result["reference_basis"] = context[0]
+                    if context[1]:
+                        result["minute_grid"] = context[1]
     result["auction"] = auction_view(archive_path, day, code)
     matches = result["auction"]["points"]
     if result["points"] and matches and tencent_rounded_opening(result["source"], result["points"][0], matches[0]):

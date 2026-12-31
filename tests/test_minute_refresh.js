@@ -74,11 +74,12 @@ function normalResponder(url, channel, options) {
 
   // Metadata advances the daily query, while stock history remains based on closes.
   const base = {latest_date: previous, dates: [previous], available_start: previous, available_end: previous, coverage: {records: 1}, archive_updated_at: "close"};
-  let nextMeta, dateLoads = [], stockLoads = 0;
+  let nextMeta, dateLoads = [], tailLoads = [], stockLoads = 0;
   const replacedDates = [];
   const highlightUpdates = [];
   Object.assign(context, {renderMeta(meta) {meta.query_dates = [...new Set([...meta.dates, ...(meta.live?.dates || [])])].sort();},
     updateURL({replace}) { if (replace) replacedDates.push($("trade-date").value); },
+    refreshClosingSpeed: data => tailLoads.push(data.date),
     loadSiteLinks() {}, updateDateNavigation() {}, renderDateStatus() {}, loadDate: options => dateLoads.push(options), loadStock: () => stockLoads++,
     updateStockCardHighlights: (view, date) => { assert.equal(view, $("date-view")); highlightUpdates.push(date); },
     loadIntraday() {}, loadBlacklist() {}, clearTimeout() {}, setTimeout() {}});
@@ -127,26 +128,27 @@ function normalResponder(url, channel, options) {
   $("trade-date").value = day;
   nextMeta = {...nextMeta, closing_speed_update: {date: day, fetched_at: "15:02"}};
   await context.refreshMeta();
-  assert.equal(dateLoads.length, 3, "a page left open before close receives the completed ranking with unchanged live snapshot");
-  assert.equal(dateLoads.at(-1).quiet, true);
+  assert.deepEqual(tailLoads, [day], "a page left open before close receives the completed ranking");
   nextMeta = {...nextMeta, closing_speed_update: {...nextMeta.closing_speed_update}};
   await context.refreshMeta();
-  assert.equal(dateLoads.length, 3, "an identical update stamp does not reload the date twice");
+  assert.deepEqual(tailLoads, [day], "an identical update stamp does not reload the ranking twice");
   nextMeta = {...nextMeta, closing_speed_update: {date: day, fetched_at: "15:07"}};
   await context.refreshMeta();
-  assert.equal(dateLoads.length, 4, "the next completed scan refreshes the same date");
+  assert.deepEqual(tailLoads, [day, day], "the next completed scan refreshes the same date");
 
   $("trade-date").value = previous;
   nextMeta = {...nextMeta, closing_speed_update: {date: day, fetched_at: "15:22"}};
   await context.refreshMeta();
-  assert.equal(dateLoads.length, 4, "another day's ranking does not refresh the selected day");
+  assert.deepEqual(tailLoads, [day, day], "another day's ranking does not refresh the selected day");
+  context.state.dateData.date = previous;
   nextMeta = {...nextMeta, closing_speed_update: {date: previous, fetched_at: "15:22"}};
   await context.refreshMeta();
-  assert.equal(dateLoads.length, 5, "a catch-up scan for the selected historical date can share the preceding scan's timestamp");
+  assert.deepEqual(tailLoads, [day, day, previous], "a catch-up scan for the selected historical date can share the preceding scan's timestamp");
   context.state.tab = "stock";
   nextMeta = {...nextMeta, closing_speed_update: {date: previous, fetched_at: "15:32"}};
   await context.refreshMeta();
-  assert.equal(dateLoads.length, 5);
+  assert.deepEqual(tailLoads, [day, day, previous]);
+  assert.equal(dateLoads.length, 2, "ranking notifications leave the stock list alone");
   assert.equal(stockLoads, 0, "background rankings do not reload a stock details tab");
 
   context.state.tab = "date";

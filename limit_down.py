@@ -113,8 +113,8 @@ def _history(day, checked_at):
     return _result("ok", _rows(raw, day, live=False), source=HISTORY_SOURCE, fetched_at=checked_at)
 
 
-def _older_history(day, checked_at):
-    """Use the public dated limit list and its separate market total for older sessions."""
+def tdx_limit_rows(day, kind):
+    """Read dated limit-board rows and their separate daily totals."""
     compact = day.replace("-", "")
 
     def query(mode):
@@ -133,24 +133,29 @@ def _older_history(day, checked_at):
 
     overview = query("2")
     if len(overview) != 1 or (overview[0].get("N001") or overview[0].get("t001")) != day:
-        raise provider.ProviderError("通达信跌停统计日期不一致")
+        raise provider.ProviderError("通达信涨跌停统计日期不一致")
     total = overview[0].get("N006")
     rows = {}
     for item in query("1"):
         if item.get("rqex") != compact or item.get("ztlb") not in (0, 1, 3):
             raise provider.ProviderError("通达信名单日期或类型无效")
-        if item["ztlb"] != 0:
+        if item["ztlb"] != kind:
             continue
         code, name = item.get("ZQDM"), item.get("ZQJC")
         if (not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code) or code in rows
                 or not isinstance(name, str) or not name.strip()):
-            raise provider.ProviderError("通达信跌停股票代码或名称无效")
+            raise provider.ProviderError("通达信涨跌停股票代码或名称无效")
         rows[code] = {"date": day, "code": code, "name": name, "market": market_for(code),
                       "industry": item.get("sshy"), "boards": None, "close": None, "pct_change": None,
                       "first_time": None, "last_time": None}
+    return total, list(rows.values())
+
+
+def _older_history(day, checked_at):
+    total, rows = tdx_limit_rows(day, 0)
     if type(total) is not int or total < len(rows):
         raise provider.ProviderError("通达信跌停家数无效")
-    return {**_result("partial", list(rows.values()), source=TDX_SOURCE, fetched_at=checked_at,
+    return {**_result("partial", rows, source=TDX_SOURCE, fetched_at=checked_at,
                       note="备用来源：通达信。明细仅含非 ST，跌停板数、价格和封板时间待核实。"),
             "source_excludes_st": True, "market_count": total, "records_available": bool(rows) or total == 0}
 

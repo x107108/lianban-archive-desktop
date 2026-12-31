@@ -9,11 +9,13 @@ import requests
 import database as db
 import intraday
 import intraday_sources
+import limit_down
 import live_pool
 import provider
 
 
 EASTMONEY_URL = "https://push2ex.eastmoney.com/getTopicZBPool"
+TDX_SOURCE = limit_down.TDX_SOURCE
 EASTMONEY_SOURCE = "东方财富公开炸板池"
 
 
@@ -56,17 +58,25 @@ def _eastmoney_rows(day):
     return list(rows.values())
 
 
+def _tdx_rows(day):
+    _, rows = limit_down.tdx_limit_rows(day, 3)
+    for row in rows:
+        row.update(boards=0, stock_type="broken", broken_time=None)
+    return rows
+
+
 def _collect_fallback(archive_path, day):
-    try:
-        rows = _eastmoney_rows(day)
-    except (requests.RequestException, provider.ProviderError, ValueError):
-        return False
-    if not rows:
-        return False
-    with closing(intraday.connect(intraday.store_path(archive_path))) as conn, conn:
-        conn.execute("INSERT OR REPLACE INTO broken_detail_fallbacks VALUES (?,?,?,?)",
-                     (day, json.dumps(rows, ensure_ascii=False), EASTMONEY_SOURCE, db.now_iso()))
-    return True
+    for source, load in ((EASTMONEY_SOURCE, _eastmoney_rows), (TDX_SOURCE, _tdx_rows)):
+        try:
+            rows = load(day)
+        except (requests.RequestException, provider.ProviderError, ValueError):
+            continue
+        if rows:
+            with closing(intraday.connect(intraday.store_path(archive_path))) as conn, conn:
+                conn.execute("INSERT OR REPLACE INTO broken_detail_fallbacks VALUES (?,?,?,?)",
+                             (day, json.dumps(rows, ensure_ascii=False), source, db.now_iso()))
+            return True
+    return False
 
 
 def refresh_pool(archive_path, day):
@@ -120,8 +130,10 @@ def view(conn, archive_path, day, *, refresh=False,
         rows.sort(key=lambda row: (row["broken_time"] or "99:99:99", row["code"]))
 
     provisional = bool(fetched_at and fetched_at < close)
-    if pool["source"] == EASTMONEY_SOURCE:
+    if pool["source"] in (EASTMONEY_SOURCE, TDX_SOURCE):
         status, note = "partial", "东方财富备用名单，未提供最后炸板时间。"
+        if pool["source"] == TDX_SOURCE:
+            note = "通达信备用名单，未提供炸板时间和收盘行情。"
         if provisional and db.now_iso() >= close:
             note = "暂未取得收盘名单，当前展示收盘前的" + note
     elif fetched_at:

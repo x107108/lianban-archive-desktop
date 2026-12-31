@@ -6,16 +6,18 @@
   <meta name="theme-color" content="#f7f6f2">
   <meta name="description" content="按交易日期查看 A 股涨跌停和板数，按股票检索连板档案。">
   <title>连板档案 · A 股复盘</title>
-  <link rel="preload" href="/fonts/NotoSansSC-VF.woff2?v=20261017-1" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/NotoSansSC-Common.woff2?v=20261229" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css?v=20261224">
   <link rel="stylesheet" href="/boardui-home.css?v=20261224">
   <link rel="stylesheet" href="/intraday-compare.css?v=20261201-25">
   <link rel="stylesheet" href="/abnormal.css?v=20261208-release">
   <link rel="stylesheet" href="/trading-calendar.css?v=20261201-34">
+  <link rel="stylesheet" href="/model-validation.css?v=20261231">
   <script src="/ui-theme.js?v=20261224" defer></script>
   <script src="/trading-calendar.js?v=20261201-33" defer></script>
   <script src="/personal-preferences.js?v=20261224" defer></script>
   <script src="/abnormal.js?v=20261224" defer></script>
+  <script src="/model-validation.js?v=20261231" defer></script>
   <script src="/app.js?v=20261224" defer></script>
   <script src="/intraday-compare.js?v=20261208-release" defer></script>
 </head>
@@ -39,7 +41,8 @@
         </svg>
         <span>777</span>
       </button>
-      <button class="nav-item" id="nav-abnormal" type="button" aria-controls="abnormal-view" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17h3l3-8 4 11 3-7h5M17.5 5h3m-1.5-1.5v3"/></svg><span>异动提醒</span></button>
+      <button class="nav-item" id="nav-validation" aria-label="榜单验证" type="button" aria-controls="model-validation-view"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v17h18M7 16v-3m5 3V8m5 8v-6M6 8l5-5 5 3 5-4"/></svg><span><span class="nav-detail">榜单</span>验证</span></button>
+      <button class="nav-item" id="nav-abnormal" aria-label="异动提醒" type="button" aria-controls="abnormal-view" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17h3l3-8 4 11 3-7h5M17.5 5h3m-1.5-1.5v3"/></svg><span>异动<span class="nav-detail">提醒</span></span></button>
     </nav>
     <div class="side-bottom">
       <nav class="side-nav side-utilities" aria-label="管理与设置">
@@ -361,6 +364,7 @@
       </div>
     </section>
 
+    <section id="model-validation-view" class="page-start" aria-label="榜单验证" hidden></section>
     <section id="abnormal-view" class="panel abnormal-view page-start" aria-label="异动提醒" hidden>
       <div class="abnormal-header">
         <div class="abnormal-date-controls">

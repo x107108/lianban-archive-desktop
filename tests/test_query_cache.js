@@ -22,6 +22,25 @@ function reload(storage = {open: async () => store}, timer = setTimeout) {
 }
 (async () => {
   const path = "/api/stock?code=001229";
+  const archive = reload();
+  archive.state.meta.capabilities.personal_preferences = true;
+  const seen = [];
+  const readDay = () => archive.request("/api/date?date=2026-12-24&sector=0", "date",
+    {reuse: true, onCached: (_, timestamp) => seen.push(timestamp)});
+  next = async () => json(data);
+  await readDay();
+  next = async () => new Response(null, {status: 304});
+  await readDay();
+  assert.ok(seen.pop() > 0, "a validated archive can paint before the server answers");
+  next = async () => json({code: "001229", content: "新备注"});
+  await archive.request("/api/stock-note", "note", {method: "POST"});
+  next = async () => json(data, 'W/"edited"');
+  await readDay();
+  assert.equal(seen.pop(), null, "a local edit requires revalidation before showing old rows");
+  archive.state.meta.storage_revision = 2;
+  await readDay();
+  assert.equal(seen.length, 0, "a different archive must not show the previous date snapshot");
+
   const localPage = reload();
   localPage.state.meta.capabilities.personal_preferences = true;
   next = async (_, options) => {

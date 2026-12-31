@@ -86,6 +86,35 @@ assert.ok(!headers(firstChutian).includes('AI智能体'));
 const privateParent = [stock('000041', 1, ['银行', '共同']), stock('000042', 1, ['共同'])];
 assert.deepEqual(headers(context.renderIndustryColumns(privateParent)), ['共同'], 'a private parent sector also cannot bypass first-board deduplication');
 assert.equal(JSON.stringify(chutianRows), chutianBefore, 'deduplication never rewrites original stock tags or facts');
+
+context.state.meta.tag_order = ["消费", "油气", "影视传媒"];
+context.state.meta.tag_hierarchy = [
+  {name: "家电", parent: "消费"}, {name: "白酒", parent: "消费"}, {name: "石油化工", parent: "油气"},
+];
+const singleTags = [stock("002543", 1, ["家电"]), stock("002221", 1, ["石油化工"]), stock("603103", 1, ["影视传媒"])];
+const solitary = context.renderIndustryColumns(singleTags);
+assert.deepEqual(headers(solitary), ["独苗"], "only members of parent and standalone sectors share the solitary column");
+for (const row of singleTags) {
+  assert.equal(occurrences(solitary, row.code), 1);
+  assert.ok(solitary.includes(`<span class="stock-tag">${row.tags[0]}</span>`), "the original tag stays on the card");
+}
+const appliance = singleTags[0];
+const withLeader = context.industryTagBoardCounts([appliance, stock("000051", 2, ["白酒"])]);
+assert.deepEqual(headers(context.renderIndustryColumns([appliance], withLeader)), ["消费"],
+  "a hidden higher board in another child tag still counts towards the whole parent");
+assert.deepEqual(headers(context.renderIndustryColumns([{...appliance, tags: ["消费"]}])), ["独苗"]);
+assert.deepEqual(headers(context.renderIndustryColumns([{...appliance, tags: ["家电", "白酒"]}])), ["独苗"],
+  "two child tags under one parent still count as a single stock");
+const multi = stock("000052", 1, ["家电", "石油化工"]);
+assert.deepEqual(headers(context.renderIndustryColumns([multi])), ["独苗"],
+  "a first board that is alone in every parent belongs in solitary");
+const multiDaily = context.industryTagBoardCounts([multi, stock("000053", 2, ["白酒"])]);
+assert.deepEqual(headers(context.renderIndustryColumns([multi], multiDaily)), ["消费"],
+  "one shared parent excludes the stock from solitary even when the peer is hidden");
+assert.deepEqual(headers(context.renderIndustryColumns([{...multi, limit_down: true}])), ["消费 / 油气"],
+  "limit-down parent cohorts retain the existing merge rule");
+assert.deepEqual(headers(context.renderIndustryColumns([{...appliance, boards: 2}])), ["消费"]);
+assert.deepEqual(headers(context.renderIndustryColumns([{...appliance, limit_down: true}])), ["消费"]);
 context.state.grouping = "region";
 assert.deepEqual(headers(context.renderIndustryColumns(rows)), ["北京"], "the province contains all board heights outside the solitary-tag rules");
 console.log("Solitary industry category: complete-stock tag union, any-shared-tag exclusion, pre-display classification, full-day filters, final placement and regrouping: passed.");

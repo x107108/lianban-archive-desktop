@@ -12,7 +12,11 @@ const stock = (code, boards, tags) => ({code, boards, tags, name: code, date: '2
 const headers = html => [...html.matchAll(/data-group-label="([^"]+)"/g)].map(match => match[1]);
 const cards = (html, code) => (html.match(new RegExp(`data-card-code="${code}"`, 'g')) || []).length;
 const singleton = stock('000417', 1, ['跨境', '黄金', '参股长鑫']);
-const rows = [singleton], counts = context.industryTagBoardCounts(rows);
+const solitary = context.renderIndustryColumns([singleton]);
+assert.deepEqual(headers(solitary), ['独苗'], 'private parent and standalone tags share one solitary card');
+assert.equal(cards(solitary, '000417'), 1);
+for (const tag of singleton.tags) assert.ok(solitary.includes(`<span class="stock-tag">${tag}</span>`));
+const rows = [singleton, stock('000418', 1, singleton.tags)], counts = context.industryTagBoardCounts(rows);
 const before = JSON.stringify({rows, counts, meta: context.state.meta});
 const html = context.renderIndustryColumns(rows, counts);
 assert.deepEqual(headers(html), ['有色金属 / 跨境 / 芯片'], 'parent labels participate in the same exact-cohort merge as standalone labels');
@@ -22,7 +26,7 @@ for (const tag of ['有色金属', '跨境', '芯片', '黄金', '参股长鑫']
 }
 assert.ok(html.includes('有色金属 / </small>') && html.includes('芯片 / </small>'), 'child headings retain their different parent paths');
 for (const tag of singleton.tags) assert.ok(html.includes(`<span class="stock-tag stock-sector-tag">${tag}</span>`));
-assert.ok(html.includes('保留备注') && html.includes('上 <strong>0</strong> 下 <strong>0</strong> · 未知 <strong>1</strong>'));
+assert.ok(html.includes('保留备注') && html.includes('上 <strong>0</strong> 下 <strong>0</strong> · 未知 <strong>2</strong>'));
 assert.equal(JSON.stringify({rows, counts, meta: context.state.meta}), before, 'the merge changes presentation only');
 
 // A standalone label may rank ahead of both parents; no child branch may disappear.
@@ -32,11 +36,11 @@ assert.deepEqual(headers(standaloneFirst), ['跨境 / 芯片 / 有色金属']);
 assert.equal(cards(standaloneFirst, '000417'), 1);
 for (const tag of ['黄金', '参股长鑫']) assert.ok(standaloneFirst.includes(`data-add-sector-tag="${tag}"`));
 
-const pair = [...rows, stock('000418', 1, ['跨境', '黄金', '其他子标签'])];
+const pair = [singleton, stock('000418', 1, ['跨境', '黄金', '其他子标签'])];
 const pairHTML = context.renderIndustryColumns(pair);
 assert.deepEqual(headers(pairHTML), ['跨境 / 芯片 / 有色金属'], 'equal multi-stock parent cohorts also merge');
 assert.ok(pairHTML.includes('data-add-sector-tag="其他子标签"'), 'each distinct child branch is retained');
-const changed = [...rows, stock('000418', 1, ['黄金'])];
+const changed = [singleton, stock('000418', 1, ['黄金'])];
 assert.deepEqual(headers(context.renderIndustryColumns(changed)), ['有色金属'], 'a shared parent carries the stock instead of redundant private parent and standalone columns');
 
 const leader = stock('000419', 3, ['黄金']);

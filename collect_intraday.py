@@ -15,7 +15,30 @@ import intraday
 from intraday_sources import tencent_reference
 
 
-def fetch_stock(events, raw_dir, *, prefer_tencent=False):
+def fetch_tdx_history(event, raw_dir):
+    import tdx_minutes
+
+    day, code = event["date"], event["code"]
+    symbol = intraday.stock_symbol(code)
+    points, raw = tdx_minutes.stock_minute_bars(symbol, day)
+    if not event.get("close"):
+        reference = tdx_minutes.minute_history(symbol, day)
+        if len(reference.points) != 240 or reference.points[-1].time_label != "15:00":
+            raise ValueError("通达信历史分时未提供可核验的同日收盘价")
+        event = {**event, "close": reference.points[-1].price, "previous_close": reference.prev_close,
+                 "reference_basis": "通达信当日历史分时昨收"}
+    event = {**event, "minute_grid": intraday.TDX_MINUTE_GRID}
+    status, note = intraday.validate_points(points, event)
+    if status != "ok":
+        raise ValueError(note)
+    digest = hashlib.sha256(raw).hexdigest()[:12]
+    stamp = datetime.now(db.TZ).strftime("%Y%m%dT%H%M%S%f")
+    path = raw_dir / f"tdx_1m_{code}_{day}_{stamp}_{digest}.bin"
+    path.write_bytes(raw)
+    return event, points, intraday.TDX_MINUTE_SOURCE, str(path)
+
+
+def fetch_stock(events, raw_dir, *, prefer_tencent=False, tdx_history=False):
     import requests
     code = events[0]["code"]
     market = 1 if code.startswith("6") else 0
@@ -71,6 +94,12 @@ def fetch_stock(events, raw_dir, *, prefer_tencent=False):
                 retry.append(event)
         remaining = retry
     for event in remaining:
+        if tdx_history:
+            try:
+                results.append(fetch_tdx_history(event, raw_dir))
+                continue
+            except (OSError, TypeError, ValueError) as exc:
+                errors[event["date"]] = f"通达信历史分时：{exc}"
         if event["date"] in partials:
             results.append(partials[event["date"]])
         else:

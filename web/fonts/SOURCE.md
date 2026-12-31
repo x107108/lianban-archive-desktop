@@ -1,6 +1,6 @@
-# Noto Sans SC 网页字体来源与许可
+# 网页字体来源与许可
 
-本地 Demo 与香港测试站统一自托管 `NotoSansSC-VF.woff2`，无需访问第三方字体 CDN 或在用户设备安装字体。网页主字体为 Noto Sans SC，未覆盖字符由浏览器通用 sans-serif 回退；没有声明苹方、微软雅黑或其他专有字体。
+本版自托管 `NotoSansSC-VF.woff2`，无需访问第三方字体 CDN 或在用户设备安装字体。网页主字体为 Noto Sans SC，未覆盖字符由浏览器通用 sans-serif 回退；没有声明苹方、微软雅黑或其他专有字体。
 
 ## 上游与许可
 
@@ -14,12 +14,15 @@
 
 ## 网页文件与校验
 
-将官方 TTF 使用 FontTools 转为 WOFF2 压缩格式；没有删减字符或修改字形，保留字体内部版权和许可信息。字重轴为 100–900，覆盖页面使用的普通、粗体和中间字重。WOFF2 为 7,782,088 字节，浏览器可缓存一天；更新字库时同步修改 CSS 与预加载链接的版本参数。
+完整字库 `NotoSansSC-VF.woff2` 由官方 TTF 使用 FontTools 转为 WOFF2，保留全部字符、字形、版权和许可信息。文件大小为 7,782,088 字节，浏览器可缓存一天。更新字库时同步修改 CSS 与预加载链接的版本参数。
+
+本版从 v2026.12.31 起优先加载 `NotoSansSC-Common.woff2`。常用字库为 1,956,380 字节，含 7,554 个字符映射，覆盖 GB 2312 常用字、页面文字和已核对的股票名称用字。遇到其他字符时，浏览器按需加载完整字库。两份字库均保留 100–900 可变字重轴，使用同一份 OFL 许可。常用字库沿用本地测试版使用 FontTools 和 Brotli 构建的文件。
 
 | 文件 | SHA-256 |
 | --- | --- |
 | 原始 TTF | `a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da` |
 | NotoSansSC-VF.woff2 | `7fabc1ef45ba1bd4d8dea904f51f408cfb515cf56c5ad813836df34c01171159` |
+| NotoSansSC-Common.woff2 | `289d2b96b307ca7807d048d3f341fb2ca858af8ec390cb30e2a2aba4c93f69db` |
 | OFL.txt | `1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9` |
 
 已核对转换前后 30,890 个 Unicode 字符映射一致，并检查档案中全部股票名称使用的 1,434 种字符，没有缺字。详细记录见仓库 `research/font_download_validation.json`。仅重建字库需要 FontTools 和 Brotli，网站运行不依赖它们：

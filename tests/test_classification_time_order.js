@@ -59,4 +59,14 @@ assert.doesNotMatch(context.renderStockCard({...rows[4], date: '2026-11-02'}), /
 context.state.liveLimitUps.clear();
 assert.doesNotMatch(context.renderIndustryColumns(rows), /latest-limit-badge|latest-priority-note/, 'waiting for a newer pool never restores yesterday\'s highlights');
 assert.equal(JSON.stringify(rows), before, 'tags, notes, blacklist and source ordering remain untouched');
+const wide = Array.from({length: 20}, (_, i) => ({...rows[i % rows.length], code: String(600100 + i),
+  tags: ['行业' + Math.floor(i / 2)]}));
+const pending = [];
+const partial = context.renderIndustryColumns(wide, null, {pending});
+assert.ok(pending.length && pending.length < wide.length);
+assert.deepEqual(cards(partial), cards(context.renderIndustryColumns(wide)), 'deferred cards keep every position');
+const complete = () => partial.replace(/ data-pending-card="(\d+)">[^<]+<\/li>/g, (_, i) => '>' + pending[i]() + '</li>');
+assert.equal(complete(), context.renderIndustryColumns(wide));
+for (const row of wide) row.note = '更新后的备注';
+assert.ok(pending.every(render => render().includes('更新后的备注')), 'offscreen cards use the latest data');
 console.log('All classification stock orders: flat/merged/hierarchical tags, region, pinyin, code, both board heights, highlights, equal/unknown times and no source mutation passed.');

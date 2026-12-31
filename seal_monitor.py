@@ -37,6 +37,8 @@ def result_path(archive_path):
 def connect(archive_path):
     conn = sqlite3.connect(result_path(archive_path))
     conn.execute("CREATE TABLE IF NOT EXISTS seal_days (date TEXT PRIMARY KEY, records TEXT NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0)")
+    from query_cache import install_revisions
+    install_revisions(conn, seal=True)
     return conn
 
 
