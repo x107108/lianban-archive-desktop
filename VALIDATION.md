@@ -1,5 +1,18 @@
 # 首次发布验收 · 2026-10-20
 
+## 2026-12-31 · v2026.12.31
+
+- [正式版](https://github.com/x107108/lianban-archive-desktop/releases/tag/v2026.12.31) 于北京时间 2026-12-31 17:54:18 发布。选定的 15 项见 `c25adea`，分发源码为 `d426816`，保留独立个股详情页。
+- Windows PowerShell 5.1 全新安装、从 v2026.12.24 常规升级及站内一键更新均通过。使用正式 ZIP 模拟下载，在隔离目录中以随包 Python 启动，核对原端口重启、启动入口切换、旧库快照、标签、黑名单、备注和偏好。离线库有 1,687 个交易日，12 月截至 17 日有 802 条收盘记录，分时选股含 1,377 只创业板股票。
+- [Apple 芯片与 Intel Mac 原生验收](https://github.com/x107108/lianban-archive-desktop/actions/runs/52942173630) 通过全新安装、保留个人资料升级和启动失败恢复。三平台均核对首页合并脚本及四个内置榜单。Windows 安装包逐文件比对干净源码，Mac 两个安装包各 145 个文件逐一比对独立构建结果。
+- 已匿名完整下载三个正式包和校验清单，核对大小、SHA-256、分发清单及包内文件后再更新站内提醒。安装包未包含私人数据库或首封补证记录。
+
+| 安装包 | SHA-256 |
+| --- | --- |
+| `lianban-archive-desktop-v2026.12.31-macos-arm64.tar.gz` | `6db28e3acedb731ddfc99bd64220b4d700a214cc510ca6bf6601c90c99358988` |
+| `lianban-archive-desktop-v2026.12.31-macos-x86_64.tar.gz` | `055a318d265a33ae934e951e43b05fba9890f2aa96abea039e677c4a9569cb84` |
+| `lianban-archive-desktop-v2026.12.31.zip` | `2a5648b4b36bc6c0227d536017d5e0c205a30387655471c1dcceb4fb050dcfc2` |
+
 ## 2026-12-24 · v2026.12.24
 
 - [正式版](https://github.com/x107108/lianban-archive-desktop/releases/tag/v2026.12.24) 采用 `e288aa7`，北京时间 16:32:37 发布。通过 736 项 Python 测试和 60 个 JavaScript 测试文件。
