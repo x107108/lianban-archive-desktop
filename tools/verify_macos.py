@@ -55,9 +55,9 @@ try:
     script, = re.findall(r'<script[^>]* src="(/archive\.js\?v=[a-f0-9]+)"', html)
     bundle = get(script)
     assert script.endswith(hashlib.sha256(bundle).hexdigest()[:16])
-    for name in ('app.js', 'migration.js', 'updates.js', 'model-validation.js'):
+    for name in ('app.js', 'migration.js', 'updates.js', 'model-validation.js', 'stock-preview.js', 'preview-holders.js'):
         assert (root / 'web' / name).read_bytes() in bundle, name
-    assert 'id="nav-validation"' in html
+    assert 'id="nav-validation"' in html and 'id="stock-preview"' in html
     assert len(json.loads(get('/api/model-validation?model=afternoon-first&period=20'))['presets']) == 4
     assert get('/migration.js') and get('/fonts/NotoSansSC-VF.woff2') and get('/images/title-companions.jpg')
     print('MACOS_ACCEPTANCE_OK', sys.platform, session['port'], version, len(day['rows']))

@@ -8,15 +8,15 @@
     "abnormal_events.py": "1d73cd3520eb9ee88ed8d9bd2ab344db5b39da63d9f06d01f2ee4e0d91d4a568",
     "abnormal_feed.py": "780f11c05cf2ac0f63ac256509d2f51b1c2fb6690bd5a05e4e6b57ee314dca72",
     "abnormal_quotes.py": "a73c229ccd6cb2a8cb2eec93ef1f8f06c6f4ac6bf06529276e06afd98da5b85d",
-    "app.py": "3c5adb12536fed7db2af4c4cffe188c51bcb167369ab721ccb844a525b36f348",
+    "app.py": "69d8ecaba95eab5db3e45e7f2baf4f13940fcc384cdb3fa954505aa33ec6a358",
     "app_version.py": "b96cf7196fe2080507bfb3d492c57e27b2cbffdc4edd2a2fa0a634dbdf5c6ef8",
     "backup_db.py": "541b45b764d721fbaed7a2ad6ca39d7936ef7c115d33f154967c1e054c71a914",
     "closing_speed.py": "e1efb05efef6ee39e195a2ce05cf888d11f9cf4e87801d5d0bc77b8792ae79dd",
     "collect_intraday.py": "8cff432531ae916980d5de8d0f09b02176ebd1f2913cf24280e1f570cee1de3a",
     "concept_tags.py": "6c18aae393aecc307a1974bcf282cf8658470d6f017d160c986c4205f4b51ac0",
-    "control_owners.py": "fe4d976ea1f6a54ff0aa88cf6a4a547e4b1bb1279adcba4ea05c237b6e62378b",
+    "control_owners.py": "bafa4434d96a155f161813adefd39f54c54bec6ac94d36ea1d2a4a7d8d8b88fb",
     "convertible_bonds.py": "63841172f9762cddf2e9a7e90c22216394eac8d2a75f8cfcbbe1e812cfdc948d",
-    "database.py": "81bb5106373364b87f012b4f6a579f9bf86887bd0aefccfb2d6c0dc71793f067",
+    "database.py": "5ddd14e37edb506cb2afd5541371d6033dd983c22ae0011c83977bbf1e9f207e",
     "docs/FREE-FLOAT.md": "b07ffde19ccbb84e361709cc13ffa7f2152f4ffa08dec528ae4b3df428bbf78d",
     "docs/SHAREHOLDER-TYPES.md": "357cdfcc757ff5a6bcc0273ecb3d5ec8bae7b36ad7f903fc316b23c560b08fa4",
     "first_seal.py": "c53a3c0d085186d31f6376d1401c196da78170c26e181394525b56e1ce14ae7b",
@@ -38,22 +38,24 @@
     "live_pool.py": "89283cadf1671e96282ef0e551ed61571efe60d53383e658f96deb7e53e34d1a",
     "live_update.py": "8c72dc5a96d900ed29df1ba66148b45981a7fc14e2097f33af2330f5489df2e0",
     "local_assets.py": "f90bc4c633f181450eb2519d7b5c999eb6c7616f455c54278c1b76fad258e0bf",
-    "local_preferences.py": "a464c6ebe11f2681fa77729d6f19eeebe050583b46faebaac6b2e7a0f2ffba96",
+    "local_preferences.py": "53bfaf655e8f2fd553d46aa7baf35d98db319a78d97b134df29b49ff478b4f69",
     "local_storage.py": "d35a3eb6c11c3f6e023ce34e7b8dcca8b4a00c7ff4fa6f35eecadc1a1288bdfd",
     "market_values.py": "1b4b07fa364af40918fd5e477830d4f869a899664d301e2f45a9acbd2ae9fe6d",
-    "model_validation.py": "19aca814516453775ed7cf647d63e4e359631db7c0c9ffa92958bee42789cf21",
+    "model_validation.py": "c336f87a60fa7149f977de2310c83c060659af3ec293b596209718a589ad8a03",
     "provider.py": "857b5b17c49a8e874b058bd932a4dff5bcce88b66009031c5b8b0eb1efe7fcdc",
     "provinces.py": "e3fc2108bd9ddea86f3c081a40cfc524ed58b1cdfd07a308d5e857348757b02c",
     "public_market.py": "399e71243345ef386e5120f803c05a06992fe93ec71abba3205152e65f3fa33b",
     "query_cache.py": "83769e4f7ea7b79b5b6d588c56bffb9e1d34bb6d9130796f90a005f14a17c201",
     "registration.py": "83925eb8edc0a3abdc63ece99290df59df3f56a31d8e1a95516d9f71f87f73f0",
-    "relationships.py": "3df304b09b740edbcd87bb75f010ce9636b289d78e2f9e06bfbda34c18ca2fc2",
+    "relationships.py": "4ed10d7fefd08bf11859dcb248d66236e44a851aba6649bd4311b9b688e81f9b",
     "resources/ths_sector_catalog.json": "35438a26fec0843413113dd72a1f8a3df7c4d06ab57eb346ae1f267fcd3fefff",
     "seal_monitor.py": "1e02cb053dd47a75fa2b6b106603755fe4d2126fab4cab8a9f3b910f2b1a7785",
     "seven_boards.py": "8a4ec6d006ad5c589589990aea0c6b3ac2648fab3cb2ec38be21645fb2e5e4da",
     "seven_revisions.py": "63842a73008c5869434a2d91da07dc9586d731e165ded49f3642362aa35a66aa",
+    "shareholder_seed.py": "174f24d28b1e43d92314b4772fd1e9f3f11a8bf90293f3d7500c7628823fb3e4",
     "shareholder_types.py": "bb4441ee8df6706f2599d5d5ff6452daaec4d5376897072dd2e6d2d6826c613e",
-    "shareholders.py": "2861f3480054f8a368d02da2fb0dcc4dd41dfca2cb341b79faf691d3a4c42418",
+    "shareholders.py": "7a26e648ec7015819b8e54ea164bed613f3e7d6f193f848b51be4a3caec6bd25",
+    "stock_strong_links.py": "87c7f940f1d25a4fc602563d9d6cd28ea460d19c0fc97055bef9462f42bc35c0",
     "subsidiaries.py": "23eacb6d2be339429512b88fdd96fa2ed5abca5c24ceeb1ba374b89a70488514",
     "suspension.py": "31a28b0e72c32c263f1f968a1558836d1ea2d1d2694ff0597754a13075420279",
     "suspension_history.py": "273e044cfd792843024d7928ab4bad9c5e390d11e7bce1ef059f0cdff399310d",
@@ -63,19 +65,29 @@
     "tdx_report_files.py": "b84c849e23e45bdae25d1e6cc21f4f839b176f9d98f1d1c6c978517b6f0e29a5",
     "web/abnormal.css": "b7bb1d75efefb0259b0f84cbb0aab71c468a54ee1c7310e4c7cebf1fec6c8bda",
     "web/abnormal.js": "cd2e026d5eb2db78d7d008622c06baf2aed0f2a42761ce5e9bd81f576e78b060",
-    "web/app.js": "e803746528fb26085597d0d3d1fbde7f54c842a9a934e072e0db6030d79bc214",
+    "web/app.js": "9cd7572899636b024844d88c00af07a5602304dbb6878a62b753a698c8f54597",
     "web/boardui-home.css": "631703cc7f37f828924f46ae981a09e52cd21d18bea959f131499f223732e823",
     "web/fonts/NotoSansSC-Common.woff2": "289d2b96b307ca7807d048d3f341fb2ca858af8ec390cb30e2a2aba4c93f69db",
     "web/fonts/NotoSansSC-VF.woff2": "7fabc1ef45ba1bd4d8dea904f51f408cfb515cf56c5ad813836df34c01171159",
     "web/fonts/OFL.txt": "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9",
     "web/fonts/SOURCE.md": "696aa24936447f8c7f38ba2847e4de36a7d798b85d4286bfcd0a11ce08d0da21",
     "web/images/title-companions.jpg": "c69048e24698593955967ee22f2982235ee2b0fec1df9c67940f27a34f79dc67",
-    "web/index.html": "ba94ba406039e030028f680b4cce9a5816037c44d2080b23ef423ae251caf52f",
+    "web/index.html": "342cc06e43c3012b3d5033f38f182c6b10afdba7343cda63355bc87e29488eb5",
     "web/intraday-compare.css": "2b58e96b2684a799f6d4cd36198db788de3f59c80beb779826682d02b815ddf4",
     "web/intraday-compare.js": "d0da6fccab3bc13f95f1d4fb9b2a35133459a94acf4981356b5936712db9b785",
     "web/model-validation.css": "64f255bcf885ca0d0b22be04828e5cf6dbfa1023d70b703a5b3d57270c3e1ffe",
-    "web/model-validation.js": "d67526d0b403fd5be45a117a9aae645c461ba4ed5f62264e4b1cf99d24222aa5",
-    "web/personal-preferences.js": "5532c2d0b6bb14a9f620f3a41020d337ae2e700f280d3bf80592a2e6ecef981d",
+    "web/model-validation.js": "de9c20d4cedc0cc52ce36c92784e7af6f0d77902d3659ee271a4986df6a4cbef",
+    "web/personal-preferences.js": "a8b032bca089462e766937ff952bba696c120ff4b3f815ffee2591c90a3e8ba3",
+    "web/preview-groups.js": "e64cbd9dc7b3872b71c130b2fc478f999396f8488117f5ada67d99284935ac69",
+    "web/preview-holders.js": "3b904c3ef41bcd71dad568f66bcb654a3fe30c38cbf70bedec05ebe7d241396a",
+    "web/stock-preview-history.css": "93342134ce8dde7b7e202560c8d85cb61f81635b7bd5703ca732cfadc2811a34",
+    "web/stock-preview-history.js": "2890cbc3bfffba341fa5372c83ec5aca85e84ce04682b63dccf2fb02c9ddf0c8",
+    "web/stock-preview-rounds.css": "99e185f1103c321a5fe0cd76a210e53296fb70047cc9148f0e1e4b29f6a17aab",
+    "web/stock-preview-rounds.js": "2f1d5040b75694b87a4290fdc651572c61854b725dcdfa38af4f1c08a5558fb9",
+    "web/stock-preview.css": "3c342d59cc0b48c45ac4e07010b63a12d3afbc179c4d19789801a03be50eab11",
+    "web/stock-preview.js": "537a98947123efe5d874b06fdd1acc2b46f538b29b96eba44840e28764eb910a",
+    "web/stock-strong-links.css": "9b00e3b16fa048838a0713a98f6c9555c3309b0f2ba3feb4184af4fd617952ba",
+    "web/stock-strong-links.js": "a090f67a45effbbb33bad3ab1193b6b410fd559394ec374e0bc1c9a417477e13",
     "web/styles.css": "3e6befb844941a4013638e18c7eaf8a43e6eb6d645186bc62a141ef66df3b001",
     "web/trading-calendar.css": "4b95bd9b921cc3c0f1478431b978246dc2c6e2c2e1f7b4ce6ab91ccd218cda40",
     "web/trading-calendar.js": "a17c9ee32c0470e7f292437d12237b2ee86ce764f34b714762c880e2196111fe",
@@ -88,14 +100,16 @@
     "stock_notes",
     "stock_note_entries",
     "stock_note_options",
-    "stock_region_overrides"
+    "stock_region_overrides",
+    "stock_strong_links",
+    "stock_strong_link_notes"
   ],
   "description": "Installable desktop distribution with data-directory preferences, signed-off public datasets, visitor import and independent update notices.",
   "published_tags_included": true,
   "authorized_adaptations": {
     "app.py": {
       "source_sha256": "5ad2b348b5ac719af80f61769795da7c71f294553ee03f917c5ae0a55598cb9e",
-      "reason": "Use the desktop data directory, public leaderboard models and desktop page assets without private services."
+      "reason": "Adapt selected right-hand stock preview features to the desktop edition while retaining its archive, preferences and update behavior."
     },
     "app_version.py": {
       "source_sha256": "aa407b52c7ea9e5964d1b91113b5603cfb608998af4adc67dd674f04d599bd93",
@@ -111,11 +125,11 @@
     },
     "control_owners.py": {
       "source_sha256": "bafa4434d96a155f161813adefd39f54c54bec6ac94d36ea1d2a4a7d8d8b88fb",
-      "reason": "Apply the selected changes while preserving desktop storage, data sources and release boundaries."
+      "reason": "Adapt selected right-hand stock preview features to the desktop edition while retaining its archive, preferences and update behavior."
     },
     "database.py": {
       "source_sha256": "326c0bcee811bca6e2c2640d814367632669a6ff012af05c61a04fca4eb72608",
-      "reason": "Apply the selected changes while preserving desktop storage, data sources and release boundaries."
+      "reason": "Adapt selected right-hand stock preview features to the desktop edition while retaining its archive, preferences and update behavior."
     },
     "docs/FREE-FLOAT.md": {
       "reason": "Preserve the shared application baseline and published distribution formatting."
@@ -189,7 +203,7 @@
     },
     "local_preferences.py": {
       "source_sha256": "b0db5856339f8b267884307a0e5c5d3b5a32e4b94855ceb82ef49c7babb2b1ec",
-      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
+      "reason": "Adapt selected right-hand stock preview features to the desktop edition while retaining its archive, preferences and update behavior."
     },
     "local_storage.py": {
       "source_sha256": "0cad8d9860a8fc6b1a0f3e113b70012edc2f87fbb97b52cd762852d306f556c3",
@@ -201,7 +215,7 @@
     },
     "model_validation.py": {
       "source_sha256": "c9f8a80bc90cbaab142104660c08c8da70a11a12a18bc81913bcc1e4f7f8d55c",
-      "reason": "Use the desktop data directory, public leaderboard models and desktop page assets without private services."
+      "reason": "Adapt selected right-hand stock preview features to the desktop edition while retaining its archive, preferences and update behavior."
     },
     "provider.py": {
       "source_sha256": "fe46b5192ad66ba893fcf5ecc8bf084a75707f4c223f05d55adf5a3d92759339",
@@ -220,7 +234,7 @@
     },
     "relationships.py": {
       "source_sha256": "5973678c904ee9e916362a0bf95014024575514cd705fea3e4036745b32f170b",
-      "reason": "Apply the selected changes while preserving desktop storage, data sources and release boundaries."
+      "reason": "Adapt selected right-hand stock preview features to the desktop edition while retaining its archive, preferences and update behavior."
     },
     "seal_monitor.py": {
       "source_sha256": "5d7679950bc6493ee9e08a9217faf40cf8f91190c2f929805cd3f03883e71c5f",
@@ -236,7 +250,7 @@
     },
     "shareholders.py": {
       "source_sha256": "eeef26bc5285729f815b2762b36b9dce3f71fef1cf32e5c7b09787d505f713d6",
-      "reason": "Apply the selected changes while preserving desktop storage, data sources and release boundaries."
+      "reason": "Adapt selected right-hand stock preview features to the desktop edition while retaining its archive, preferences and update behavior."
     },
     "sync_data.py": {
       "source_sha256": "f82fa9f58f781e5aff5d758321b721dcd4c1b26b51ae6935feb19f7afcda399a",
@@ -262,7 +276,7 @@
     },
     "web/app.js": {
       "source_sha256": "043c9b28fe4ca0b9afd2f72687fc0b4714a4bd9b11253b8c768e3f8be8f2c7c3",
-      "reason": "Add built-in leaderboard validation and rendering optimizations while retaining desktop navigation, update notices and the standalone stock page."
+      "reason": "Adapt selected right-hand stock preview features to the desktop edition while retaining its archive, preferences and update behavior."
     },
     "web/boardui-home.css": {
       "source_sha256": "7d7c302418559c831bac09352add513e86d4bd20be0b730633e7aee9f6665000",
@@ -274,7 +288,7 @@
     },
     "web/index.html": {
       "source_sha256": "0bcf8fd76868aa593ffdb9bef2462a8477dc4f845c62ba5512847cb74d05ca50",
-      "reason": "Add built-in leaderboard validation and rendering optimizations while retaining desktop navigation, update notices and the standalone stock page."
+      "reason": "Adapt selected right-hand stock preview features to the desktop edition while retaining its archive, preferences and update behavior."
     },
     "web/intraday-compare.css": {
       "source_sha256": "36d115e53b194929ba3d30ba8b18128cf369e5b4866c91a8288087c7da27a9e0",
@@ -290,11 +304,11 @@
     },
     "web/model-validation.js": {
       "source_sha256": "f7e61780e2904403db2d407df6498dc5c6e25e213219076b302c4deb101cfba0",
-      "reason": "Add built-in leaderboard validation and rendering optimizations while retaining desktop navigation, update notices and the standalone stock page."
+      "reason": "Adapt selected right-hand stock preview features to the desktop edition while retaining its archive, preferences and update behavior."
     },
     "web/personal-preferences.js": {
       "source_sha256": "0e8dd9156df2b1aeb8374fcec954b00dd55e25b34bfd01087ac38c7f594c7392",
-      "reason": "Port only the selected search, seven-board, daily collection and data protection changes, preserving the public desktop sources and directory-level personal storage."
+      "reason": "Adapt selected right-hand stock preview features to the desktop edition while retaining its archive, preferences and update behavior."
     },
     "web/styles.css": {
       "source_sha256": "065e36fd6045cb8e6649f41f11a77bd6a2a5919354c3a8aa5b7cd0ae13a7528f",
@@ -313,5 +327,5 @@
       "reason": "Use the selected desktop layout and editing changes. Keep the standalone stock page, public controls and update notices without the local side panels."
     }
   },
-  "migration_scope": "Local candidate v2026.12.31 extends v2026.12.24 with I1-I5, K1-K5, F9-F11, D3 and M1. Retain the standalone stock page and original sector view. No personal records, private tools, review files or side panels."
+  "migration_scope": "Desktop v2026.12.31.1 adds the approved stock preview to v2026.12.31 (A1-A7, C1-C7, E1-E6, F3-F5, F8-F11, G1-G7). Retain standalone stock links, update notices, sector views and local-only personal data. No private records, research tools, other side panels or personal settings."
 }

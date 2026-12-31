@@ -1,4 +1,4 @@
-"""Check the unshipped frontend against an isolated archive."""
+"""Check the desktop frontend against an isolated archive."""
 from contextlib import closing
 import gzip
 from pathlib import Path
@@ -19,7 +19,7 @@ class SelectedFrontendTests(unittest.TestCase):
         page = assets["/"][1].decode()
         self.assertIn('id="nav-validation"', page)
         self.assertIn('id="stock-view"', page)
-        self.assertNotIn('id="stock-preview"', page)
+        self.assertIn('id="stock-preview"', page)
         self.assertIn("NotoSansSC-Common.woff2", page)
         for key in ("/", "/archive.css", "/archive.js"):
             _, raw, zipped = assets[key]
@@ -29,6 +29,10 @@ class SelectedFrontendTests(unittest.TestCase):
         self.assertLess(script.index((app.WEB / "ui-theme.js").read_bytes()),
                         script.index((app.WEB / "app.js").read_bytes()))
         self.assertIn((app.WEB / "intraday-compare.js").read_bytes(), script)
+        for name in ("preview-groups.js", "stock-strong-links.js", "stock-preview-history.js",
+                     "stock-preview-rounds.js", "preview-holders.js", "stock-preview.js"):
+            self.assertIn((app.WEB / name).read_bytes(), script)
+        self.assertIn((app.WEB / "stock-preview.css").read_bytes(), assets["/archive.css"][1])
 
     def test_standalone_rankings_and_dated_cache(self):
         path = Path(__file__).parent / "test-data" / ("selected-" + uuid4().hex) / "archive.sqlite3"

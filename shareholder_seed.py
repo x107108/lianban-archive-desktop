@@ -49,7 +49,7 @@ def apply(path, resource=RESOURCE):
             additions = {r['code'] for r in seed['control_profiles'] if r['code'] in stocks and r['code'] not in controls}
             conn.executemany('INSERT INTO stock_control_profiles(code,source,fetched_at) VALUES (?,?,?)',
                              [(r['code'],r['source'],r['fetched_at']) for r in seed['control_profiles'] if r['code'] in additions])
-            conn.executemany('INSERT INTO stock_control_owners VALUES (?,?,?,?,?,?,?,?)',
+            conn.executemany('INSERT INTO stock_control_owners(code,kind,holder_key,holder_name,holder_type,via_name,source_url,fetched_at) VALUES (?,?,?,?,?,?,?,?)',
                              [(r['code'],r['kind'],r['holder_key'],r['holder_name'],r['holder_type'],r['via_name'],r['source_url'],r['fetched_at']) for r in seed['control_rows'] if r['code'] in additions])
             conn.executemany('INSERT OR IGNORE INTO subsidiary_profiles(code,disclosure_date,companies_json,source_url,fetched_at,attempted_at) VALUES (?,?,?,?,?,?)',
                              [(r['code'],r['disclosure_date'],r['companies_json'],r['source_url'],r['fetched_at'],r['attempted_at']) for r in seed['subsidiaries'] if r['code'] in stocks])

@@ -11,6 +11,11 @@ FILTERS = {
     "abnormal_st", "abnormal_gem", "abnormal_bse", "abnormal_star", "abnormal_fund",
 }
 HISTORIES = {"recent_stocks", "recent_trend_targets"}
+PREVIEW_TABS = {
+    "stock_preview_tab": ("clues", "history", "basic", "holders"),
+    "stock_preview_clue_tab": ("code", "pinyin", "region", "strong-links"),
+    "stock_preview_holder_tab": ("common", "float", "holders", "subsidiaries"),
+}
 
 
 def validate(values):
@@ -19,6 +24,8 @@ def validate(values):
     for key, value in values.items():
         if key in FILTERS:
             valid = isinstance(value, bool)
+        elif key in PREVIEW_TABS:
+            valid = value in PREVIEW_TABS[key]
         elif key == "search_default_sort":
             valid = value in ("time", "subgroup")
         elif key == "deferred_industry_columns":

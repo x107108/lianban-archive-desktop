@@ -6,6 +6,7 @@ import math
 import re
 import sqlite3
 import unicodedata
+from bisect import bisect_right
 from collections import Counter, defaultdict
 from contextlib import nullcontext
 from decimal import Decimal, InvalidOperation
@@ -114,7 +115,7 @@ def connect(path=DEFAULT_DB):
         CREATE TABLE IF NOT EXISTS stock_shareholders (
             code TEXT NOT NULL, scope TEXT NOT NULL, holder_key TEXT NOT NULL,
             holder_name TEXT NOT NULL, holder_type TEXT NOT NULL, report_date TEXT NOT NULL,
-            holding_ratio REAL, holding_shares INTEGER,
+            holding_ratio REAL, holding_shares INTEGER, holder_id TEXT,
             PRIMARY KEY(code,scope,holder_key)
         );
         CREATE INDEX IF NOT EXISTS shareholders_holder ON stock_shareholders(holder_key,code);
@@ -124,7 +125,7 @@ def connect(path=DEFAULT_DB):
         CREATE TABLE IF NOT EXISTS stock_control_owners (
             code TEXT NOT NULL, kind TEXT NOT NULL, holder_key TEXT NOT NULL,
             holder_name TEXT NOT NULL, holder_type TEXT NOT NULL, via_name TEXT NOT NULL,
-            source_url TEXT NOT NULL, fetched_at TEXT NOT NULL,
+            source_url TEXT NOT NULL, fetched_at TEXT NOT NULL, holder_id TEXT,
             PRIMARY KEY(code,kind,holder_key)
         );
         CREATE INDEX IF NOT EXISTS control_owners_holder ON stock_control_owners(holder_key,code);
@@ -198,7 +199,8 @@ def connect(path=DEFAULT_DB):
             error TEXT, PRIMARY KEY(code,previous_date,next_date)
         );
     """)
-    for table, columns in (("stock_shareholders", {"holding_ratio": "REAL", "holding_shares": "INTEGER"}),
+    for table, columns in (("stock_shareholders", {"holding_ratio": "REAL", "holding_shares": "INTEGER", "holder_id": "TEXT"}),
+                           ("stock_control_owners", {"holder_id": "TEXT"}),
                            ("shareholder_profiles", {"ratio_checked": "INTEGER NOT NULL DEFAULT 0",
                                                      "shares_checked": "INTEGER NOT NULL DEFAULT 0"}),
                            ("stock_region_overrides", {"extra_provinces_json": "TEXT NOT NULL DEFAULT '[]'"})):
@@ -206,6 +208,8 @@ def connect(path=DEFAULT_DB):
         for column, definition in columns.items():
             if column not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+    conn.execute("CREATE INDEX IF NOT EXISTS shareholders_holder_id ON stock_shareholders(holder_id,code)")
+    conn.execute("CREATE INDEX IF NOT EXISTS control_owners_holder_id ON stock_control_owners(holder_id,code)")
     if conn.execute("SELECT 1 FROM settings WHERE key='stock_note_history'").fetchone() is None:
         with conn:
             conn.execute("INSERT INTO stock_note_entries(code,occurred_at,content,updated_at) "
@@ -606,7 +610,7 @@ def get_stock_tags(conn, code):
     effective_provinces = province_overrides
     if effective_provinces is None:
         effective_provinces = [source_province] if source_province else []
-    return {"code": code, "name": stock["name"], "source_tag": source_tag,
+    return {"code": code, "name": stock["name"], "initials": stock_initials(stock["name"]), "source_tag": source_tag,
             "source_province": source_province, "province_override": province_overrides[0] if province_overrides else None,
             "registered_province": effective_provinces[0] if effective_provinces else None,
             "registered_provinces": effective_provinces, "province_overrides": province_overrides,
@@ -1400,12 +1404,13 @@ def search_stocks(conn, query=""):
     return {"rows": [{**dict(r), "initials": stock_initials(r["name"])} for r in rows]}
 
 
-def stock_view(conn, code, start, end):
+def stock_view(conn, code, start, end, *, compact=False):
     settings = get_settings(conn)
     stock = conn.execute("SELECT code,name,market FROM stocks WHERE code=?", (code,)).fetchone()
     stock = dict(stock) if stock else {"code": code, "name": "尚未收录", "market": market_for(code)}
     stock["initials"] = stock_initials(stock["name"])
-    stock["blacklisted"] = conn.execute("SELECT 1 FROM stock_blacklist WHERE code=?", (code,)).fetchone() is not None
+    blacklist_codes = {r[0] for r in conn.execute("SELECT code FROM stock_blacklist")}
+    stock["blacklisted"] = code in blacklist_codes
     enrich_industries(conn, [stock])
     # Previous observations establish the first board, but later observations would leak future heights.
     all_rows = [dict(r) for r in conn.execute("SELECT * FROM events WHERE code=? AND date<=? ORDER BY date", (code, end))]
@@ -1418,7 +1423,8 @@ def stock_view(conn, code, start, end):
                "boards": run["boards"], "dates": [r["date"] for r in run["dates"]],
                "start_known": run["start_known"], "suspension_dates": run["suspension_dates"]}
               for run in observed_runs(all_rows, all_dates, attempted, {code: suspended})]
-    selected_dates = [d for d in all_dates if d <= end]
+    selected_dates = [d for d in all_dates if d <= end and d not in suspended]
+    gaps = [d for d, status in attempted.items() if status != "ok" and d not in suspended]
     selected_available = [d for d in available_dates if d <= end]
     latest = selected_available[-1] if selected_available else None
     latest_traded = next((d for d in reversed(selected_available) if d not in suspended), None)
@@ -1428,9 +1434,9 @@ def stock_view(conn, code, start, end):
         if cycle["end"] < start or cycle["start"] > end:
             continue
         cycle["ongoing"] = cycle["end"] == latest_traded
-        later = [d for d in selected_dates if d > cycle["end"] and d not in suspended]
-        next_day = later[0] if later else None
-        gap = next_day and (attempted.get(next_day) != "ok" or any(status != "ok" and d not in suspended and cycle["end"] < d <= next_day for d, status in attempted.items()))
+        pos = bisect_right(selected_dates, cycle["end"])
+        next_day = selected_dates[pos] if pos < len(selected_dates) else None
+        gap = next_day and (attempted.get(next_day) != "ok" or any(cycle["end"] < d <= next_day for d in gaps))
         next_row = row_by_date.get(next_day)
         cycle["end_known"] = bool(next_day and not gap and (next_row is None or next_row["boards"] == 1))
         cycle["clipped"] = cycle["start"] < start or cycle["end"] > end or not cycle["start_known"]
@@ -1441,26 +1447,31 @@ def stock_view(conn, code, start, end):
         visible_cycles.append(cycle)
     rows = [r for r in all_rows if start <= r["date"] <= end]
     note = settings["scope_note"] + " 个股列表仅显示已收录的涨停日；空白不代表断板。"
-    relations = stock_relationships(conn, code, start, end, settings)
+    relations = stock_relationships(conn, code, start, end, settings, cycles=visible_cycles)
     competition = relations["competition"]
     peers = [*competition["wins"], *competition["losses"], *relations["cooccurrences"]["rows"]]
     for round_record in competition["rounds"]:
+        row_by_date[round_record["date"]]["boards"] = round_record["boards"]
         peers.extend(round_record["wins"])
         peers.extend(round_record["losses"])
         peers.extend(round_record["cohort"])
     # Current company profiles are presentation metadata. Historical names,
     # cohort membership and win/loss evidence remain untouched.
-    profiles = {peer["code"]: {"code": peer["code"]} for peer in peers}
-    for row in conn.execute("SELECT code FROM stock_blacklist"):
-        if row[0] in profiles:
-            profiles[row[0]]["blacklisted"] = True
-    unique_profiles = list(profiles.values())
-    for offset in range(0, len(unique_profiles), 500):
-        enrich_industries(conn, unique_profiles[offset:offset + 500])
+    following_rows = [row for cycle in visible_cycles for row in cycle["following_day"]["rows"]]
+    codes = {peer["code"] for peer in peers} | {row["code"] for row in following_rows}
+    profiles = {symbol: {"code": symbol, "blacklisted": symbol in blacklist_codes} for symbol in sorted(codes)}
+    enrich_industries(conn, list(profiles.values()))
     for peer in peers:
-        peer.update(profiles[peer["code"]])
+        if not compact:
+            peer.update(profiles[peer["code"]])
         peer["initials"] = stock_initials(peer["name"])
+    if not compact:
+        # The extra day needs only the fields displayed on ladder cards.
+        for row in following_rows:
+            profile = profiles[row["code"]]
+            row.update({key: profile[key] for key in ("tags", "tags_customized", "registered_provinces", "registered_province", "blacklisted")
+                        if key in profile})
     return {"stock": stock, "range_start": start, "range_end": end, "as_of_date": latest,
             "stats": {"limit_days": len(rows), "max_boards": max((cycle["boards"] for cycle in visible_cycles), default=0), "cycles": len(visible_cycles)},
             "cycles": list(reversed(visible_cycles)), "rows": list(reversed(rows)), "coverage_note": note,
-            "relationships": relations}
+            "relationships": relations, **({"profiles": profiles} if compact else {})}

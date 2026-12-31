@@ -20,6 +20,16 @@
   <script src="/model-validation.js?v=20261231" defer></script>
   <script src="/app.js?v=20261224" defer></script>
   <script src="/intraday-compare.js?v=20261208-release" defer></script>
+  <link rel="stylesheet" href="/stock-preview.css?v=20261231-1">
+  <link rel="stylesheet" href="/stock-strong-links.css?v=20261231-1">
+  <link rel="stylesheet" href="/stock-preview-history.css?v=20261231-1">
+  <link rel="stylesheet" href="/stock-preview-rounds.css?v=20261231-1">
+  <script src="/stock-strong-links.js?v=20261231-1" defer></script>
+  <script src="/preview-groups.js?v=20261231-1" defer></script>
+  <script src="/stock-preview-history.js?v=20261231-1" defer></script>
+  <script src="/stock-preview-rounds.js?v=20261231-1" defer></script>
+  <script src="/preview-holders.js?v=20261231-1" defer></script>
+  <script src="/stock-preview.js?v=20261231-1" defer></script>
 </head>
 <body class="boardui-preview">
   <a class="skip-link" href="#main">跳到主要内容</a>
@@ -432,6 +442,29 @@
 
     <footer class="footer"><span><span class="footer-mark"></span>连板档案 <span class="footer-divider">/</span> A 股历史复盘实验</span><span id="footer-source">公开数据</span></footer>
   </main>
+  <div class="preview-history-layer">
+    <div id="stock-preview-rounds" role="dialog" aria-labelledby="preview-history-title" hidden></div>
+  </div>
+  <aside class="stock-preview" id="stock-preview" aria-label="股票速览" hidden>
+    <div class="stock-preview-toolbar">
+      <button type="button" class="stock-preview-back" id="back-stock-preview" aria-label="返回上一只股票" title="返回上一只股票" disabled></button>
+      <header class="stock-preview-identity" aria-live="polite">
+        <h3 id="stock-preview-name" dir="auto"></h3>
+        <p class="stock-preview-meta"><bdi id="stock-preview-listing" dir="ltr"></bdi><span id="stock-preview-provisional" hidden>盘中暂定</span></p>
+      </header>
+      <button type="button" class="stock-preview-close" id="close-stock-preview" aria-label="关闭股票速览" title="关闭股票速览"></button>
+    </div>
+    <div class="stock-preview-scroll">
+      <div class="stock-preview-body" id="stock-preview-body" role="region" aria-label="股票资料内容" tabindex="0"></div>
+    </div>
+  </aside>
+  <dialog id="stock-owner-stocks-dialog" class="method-dialog stock-owner-stocks-dialog" aria-labelledby="stock-owner-stocks-title" aria-describedby="stock-owner-stocks-role">
+    <div class="dialog-heading">
+      <div><h2 id="stock-owner-stocks-title"></h2><p id="stock-owner-stocks-role" class="muted"></p></div>
+      <button type="button" id="close-stock-owner-stocks" class="icon-button" aria-label="关闭关联股票" autofocus><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+    </div>
+    <div class="stock-owner-stocks-scroll"><div id="stock-owner-stocks-results" class="stock-owner-stocks-results" role="region" aria-label="其他关联股票" tabindex="0"></div></div>
+  </dialog>
   <button type="button" id="back-to-top" class="back-to-top" aria-label="返回顶部" title="返回顶部" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V7m-6 6 6-6 6 6M5 4h14"/></svg><span>顶部</span></button>
 
   <dialog id="announcement-dialog" class="method-dialog announcement-dialog" aria-labelledby="announcement-dialog-title">

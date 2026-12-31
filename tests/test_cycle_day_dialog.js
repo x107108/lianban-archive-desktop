@@ -75,7 +75,7 @@ const stockCards = rows.map(row => {
   card.firstElementChild = {insertAdjacentHTML(position, markup) { assert.equal(position, "afterend"); card.marker = markup; }};
   return card;
 });
-result.querySelectorAll = () => stockCards.filter(card => result.innerHTML.includes(`data-card-code="${card.dataset.cardCode}" data-highlight-latest`));
+result.querySelectorAll = () => stockCards.filter(card => new RegExp(`data-card-code="${card.dataset.cardCode}"[^>]* data-highlight-latest`).test(result.innerHTML));
 result.querySelector = () => null;
 (async () => {
   const pending = context.openCycleDayDialog("2026-07-28");

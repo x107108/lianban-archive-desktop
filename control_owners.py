@@ -30,6 +30,12 @@ PARENT_OWNER_URL = "https://www.chinamoney.org.cn/dqs/cm-s-notice-query/fileDown
 EMPTY_NAMES = {"", "无", "暂无", "暂无数据", "不适用", "--", "-", "无控股股东", "无实际控制人", "无实际控制", "无最终控制人"}
 
 
+def institution_id(value):
+    """Eastmoney uses names or blanks instead of identifiers for individuals."""
+    code = str(value).strip()
+    return code if re.fullmatch(r"[0-9]+", code) and code.strip("0") else None
+
+
 def normalize_page(payload, requested):
     if (isinstance(payload, dict) and payload.get("success") is False and payload.get("code") == 9201
             and payload.get("result") is None and payload.get("message") == "返回数据为空"):
@@ -75,7 +81,8 @@ def normalize_page(payload, requested):
                 parts.append("".join(current).strip())
                 groups.append(parts)
             names, identifiers = groups
-            if name_value and len(identifiers) == 1 and identifiers[0].isdigit() and "、" not in name_value:
+            holder_ids = [institution_id(identifier) for identifier in identifiers]
+            if name_value and len(identifiers) == 1 and holder_ids[0] and "、" not in name_value:
                 # 000930 discloses one institution as "COFCO ... Co., Ltd.".
                 # A single institution identifier establishes that comma as part of its name.
                 names = [name_value.strip()]
@@ -84,21 +91,21 @@ def normalize_page(payload, requested):
             for index, name in enumerate(names):
                 if name in EMPTY_NAMES:
                     continue
-                identifier = identifiers[index] if id_value else ""
+                holder_id = holder_ids[index] if id_value else None
                 key = " ".join(unicodedata.normalize("NFKC", name).split()).casefold()
                 if re.search(r"国资委|人民政府|国务院|财政[部厅局]|国有资产监督管理|国有资产管理委员会|(?:开发区|高新区|产业园区|经济区|新区)管理委员会", name):
                     holder_type = "国资"
-                elif identifier.isdigit():
+                elif holder_id:
                     holder_type = "控股机构"
-                elif identifier == name:
+                elif id_value and identifiers[index] == name:
                     holder_type = "个人"
                 else:
                     holder_type = "控股主体"
-                records.append({"code": code, "kind": kind, "holder_key": key, "holder_name": name,
+                records.append({"code": code, "kind": kind, "holder_key": key, "holder_name": name, "holder_id": holder_id,
                                 "holder_type": holder_type, "via_name": "", "source_url": source_url})
                 has_parent |= name == PARENT_OWNER_VIA
         if has_parent:
-            records.append({"code": code, "kind": "parent_owner", "holder_key": PARENT_OWNER_NAME,
+            records.append({"code": code, "kind": "parent_owner", "holder_key": PARENT_OWNER_NAME, "holder_id": None,
                             "holder_name": PARENT_OWNER_NAME, "holder_type": "国资", "via_name": PARENT_OWNER_VIA,
                             "source_url": PARENT_OWNER_URL})
     return records, seen, pages, count
@@ -148,9 +155,11 @@ def save_batch(conn, codes, records, available_codes):
             conn.execute("INSERT INTO stock_control_profiles VALUES (?,?,?) ON CONFLICT(code) DO UPDATE SET "
                          "source=excluded.source,fetched_at=excluded.fetched_at",
                          (code, SOURCE if code in available_codes else "", fetched_at))
-        conn.executemany("INSERT OR IGNORE INTO stock_control_owners VALUES (?,?,?,?,?,?,?,?)",
+        conn.executemany("INSERT OR IGNORE INTO stock_control_owners "
+                         "(code,kind,holder_key,holder_name,holder_type,via_name,source_url,fetched_at,holder_id) "
+                         "VALUES (?,?,?,?,?,?,?,?,?)",
                          [(r["code"], r["kind"], r["holder_key"], r["holder_name"], r["holder_type"], r["via_name"],
-                           r["source_url"], fetched_at) for r in records])
+                           r["source_url"], fetched_at, r.get("holder_id")) for r in records])
 
 
 def refresh(path=db.DEFAULT_DB):

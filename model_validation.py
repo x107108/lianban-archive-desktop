@@ -114,14 +114,14 @@ def _ranked_samples(conn, archive_path, key, sessions, confirmed):
             if row["code"] not in selected_codes:
                 result, _ = outcome(row)
                 if result in ("hit", "miss"):
-                    peers[row["boards"]].append(result == "hit")
+                    peers[row["boards"]].append({"code": row["code"], "name": row["name"], "hit": result == "hit"})
         for rank, row in enumerate(selected, 1):
             result, detail = outcome(row)
             others = peers[row["boards"]]
             samples.append({"date": day, "code": row["code"], "name": row["name"], "rank": rank,
                             "evidence": f"第 {rank} 名 · {row['first_time']} · {row['boards']} 板",
                             "check_date": check, "result": result, "detail": detail,
-                            "peer_hits": sum(others), "peer_count": len(others)})
+                            "peer_hits": sum(peer["hit"] for peer in others), "peer_count": len(others), "peers": others})
     return samples, skipped
 
 

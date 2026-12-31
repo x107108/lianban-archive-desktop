@@ -10,13 +10,13 @@ const mount = {
 };
 const presets = {"afternoon-first": "午盘涨停前三 · 首板"};
 const sample = (rank, result, peer_hits, peer_count, date = "2026-01-05") =>
-  ({rank, result, peer_hits, peer_count, date, name: "样本", code: "000001", evidence: "", detail: ""});
+  ({rank, result, peer_hits, peer_count, date, peers: Array.from({length: peer_count}, (_, i) => ({name:"对照股", code:String(600001+i), hit:i<peer_hits})), name: "样本", code: "000001", evidence: "", detail: ""});
 const hit = sample(1, "hit", 1, 2), miss = sample(1, "miss", 0, 8, "2025-12-31");
 const solo = sample(2, "hit", 0, 0), pending = sample(3, "pending", 0, 0);
 let samples = [hit, miss, solo, pending, sample(3, "missing", 1, 1), sample(1, "suspended", 4, 4)];
 let url;
 vm.runInNewContext(source, {
-  chooseStock(stock) { chosen = stock; }, window, URLSearchParams, document: {getElementById: () => mount},
+  openStockPreview(stock, day) { chosen = {...stock, day}; }, window, URLSearchParams, document: {getElementById: () => mount},
   escapeHTML: String, dateLabel: day => day.replaceAll("-", "."),
   async request(path) {
     requests.push(path);
@@ -40,6 +40,9 @@ const outcomes = () => [...table.innerHTML.matchAll(/data-outcome="(\w+)"/g)].ma
   assert.match(mount.innerHTML, /晋级 <b>2<\/b> \/ 已判定 <b>3<\/b> · 未计入 3/);
   // Equal weights give (1/2 + 0/8) / 2, not 1/10. Only paired rows enter the gap.
   assert.match(mount.innerHTML, /同梯队 25\.00% <b>\+25\.00 个百分点<\/b><br>可比 2 例，晋级率 50\.00%/);
+  assert.match(table.innerHTML, /data-stock-code="600001" data-preview-date="2026-01-05"/);
+  click({stockCode:"600001", stockName:"对照股", previewDate:"2026-01-05"});
+  assert.deepEqual(chosen, {code:"600001",name:"对照股",day:"2026-01-05"});
   click({result: "hit"});
   assert.deepEqual(outcomes(), ["hit", "hit"]);
   click({bucket: "第 1 名"});

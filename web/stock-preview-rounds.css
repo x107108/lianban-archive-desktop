@@ -1,0 +1,135 @@
+body:has(#stock-preview-rounds:not([hidden])) > .back-to-top { visibility: hidden; }
+.preview-history-layer:has(> [hidden]) { display: none; }
+.preview-history-layer {
+  position: fixed;
+  z-index: 43;
+  inset-block: 0;
+  inset-inline: 0 var(--stock-preview-width);
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  container: preview-comparison / inline-size;
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: color-mix(in srgb, var(--color-text-primary) 28%, transparent);
+  backdrop-filter: blur(3px);
+}
+#stock-preview-rounds {
+  display: grid;
+  margin: 5dvh 4%;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+  overflow: hidden;
+  color: var(--color-text-primary);
+  background: var(--color-background-primary-default);
+  border: 1px solid var(--color-separator-border);
+  border-radius: var(--radius-2xl);
+  box-shadow: var(--shadow-xl);
+  font-variant-numeric: tabular-nums;
+}
+#stock-preview-rounds > header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-block-size: 57px;
+  border-block-end: 1px solid var(--color-separator-border);
+  padding-inline: 16px;
+}
+#preview-history-title { margin-inline-end: auto; }
+#stock-preview-rounds > header .icon-button { flex: 0 0 34px; height: 34px; }
+#stock-preview-rounds .peer-comparison-records { scrollbar-gutter: stable; }
+
+#preview-stock-cycles {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px 14px 16px;
+  background: var(--color-background-secondary-default);
+}
+#preview-stock-cycles .cycle-grid { margin-bottom: 0; }
+#preview-stock-cycles .cycle-with-rounds {
+  grid-template-columns: minmax(0, 1fr);
+  content-visibility: visible;
+}
+#preview-stock-cycles .cycle-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 12px 14px;
+}
+#preview-stock-cycles .cycle-summary > * { margin: 0; }
+#preview-stock-cycles .cycle-day-button {
+  width: auto;
+  margin-inline-start: auto;
+  order: 1;
+}
+#preview-stock-cycles .cycle-steps { display: flex; }
+#preview-stock-cycles .cycle-note { flex-basis: 100%; order: 2; }
+#preview-stock-cycles .competition-rounds{container-type:inline-size;margin:0 23px 21px;border:1px solid #dbe0e8;border-radius:8px;overflow:hidden}
+#preview-stock-cycles .competition-rounds-heading{display:flex;align-items:center;gap:10px;background:#f3f5f8;min-height:42px;padding:6px 15px;border-bottom:1px solid #e0e4eb}
+#preview-stock-cycles .competition-rounds-heading h4{font-size:12px;margin:0;font-weight:600}
+#preview-stock-cycles .competition-rounds-heading>span{font-size:10px;color:#8e97a7}
+#preview-stock-cycles .cycle-day-nav{display:flex;gap:6px;margin-left:auto}
+#preview-stock-cycles .cycle-day-nav .icon-button{width:30px;height:30px;margin:0;padding:0;justify-content:center;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink)}
+#preview-stock-cycles .cycle-day-nav .icon-button svg{width:17px;height:17px}
+#preview-stock-cycles .competition-rounds-scroll{display:grid;grid-auto-flow:column;grid-auto-columns:100%;overflow-x:auto;overscroll-behavior-x:contain;scroll-snap-type:x mandatory;scrollbar-width:thin;scrollbar-color:#b2bfd2 #f3f5f9}
+#preview-stock-cycles .competition-rounds-scroll:focus-visible{outline:2px solid var(--color-accent-700);outline-offset:-2px}
+#preview-stock-cycles .competition-round{display:flex;flex-direction:column;min-width:0;height:440px;scroll-snap-align:start}
+#preview-stock-cycles .competition-round+.competition-round{border-left:1px solid var(--line)}
+#preview-stock-cycles .competition-round-heading{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:5px 10px;padding:10px 15px;border-bottom:1px solid var(--line)}
+#preview-stock-cycles .competition-round-heading>strong{font-size:13px;white-space:nowrap;color:var(--color-accent-700)}
+#preview-stock-cycles .competition-round-date{font:12px var(--mono);color:#8d96a5}
+#preview-stock-cycles .competition-round-date .relation-date{margin:0;font-size:13px;color:var(--ink);font-weight:600;text-decoration:none}
+#preview-stock-cycles .competition-round-date .relation-date:hover{color:var(--color-accent-700);text-decoration:underline}
+#preview-stock-cycles .competition-round-context{grid-column:1/-1;display:flex;align-items:center;gap:6px;min-width:0;min-height:18px;line-height:20px}
+#preview-stock-cycles .competition-round-description{font-size:11px;color:#7e8899;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#preview-stock-cycles .competition-round-status{font-size:10px;color:#8a94a5;white-space:nowrap}
+#preview-stock-cycles .competition-round-status.status-win{color:#be6151}
+#preview-stock-cycles .competition-round-status.status-loss{color:#5e7da6}
+#preview-stock-cycles .competition-round-status.status-cutoff,#preview-stock-cycles .competition-round-status.status-missing{color:#b29a67}
+#preview-stock-cycles .competition-round-status.status-live{color:var(--color-accent-700)}
+#preview-stock-cycles .competition-round-body{flex:1;min-height:0;background:#fff;padding:12px 15px 14px}
+#preview-stock-cycles .competition-rounds {
+  margin: 0;
+  border-inline-start: 0;
+  border-block-start: 1px solid var(--color-separator-border);
+}
+#preview-stock-cycles .competition-round { height: min(440px, 56dvh); }
+#preview-stock-cycles .competition-round-body {
+  overscroll-behavior-y: auto;
+  content-visibility: auto;
+}
+#preview-stock-cycles .competition-round-context { display: none; }
+#preview-stock-cycles .competition-rounds-scroll { max-height: none; }
+#preview-stock-cycles .competition-round-date .relation-date { margin: 0; }
+#preview-stock-cycles .competition-round-body { overflow-y: auto; }
+#preview-stock-cycles .cycle-grid { grid-template-columns: minmax(0, 1fr); }
+#preview-stock-cycles [aria-current="date"] > .competition-round-heading {
+  background: color-mix(in srgb, var(--color-status-blue-background) 40%, var(--color-background-primary-default));
+  box-shadow: inset 0 2px var(--color-accent-600);
+}
+#preview-stock-cycles .round-cohort-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 136px), 1fr));
+}
+@container (min-width: 600px) {
+  #preview-stock-cycles .competition-rounds-scroll { grid-auto-columns: 50%; }
+  #preview-stock-cycles .competition-rounds-scroll:has(> :nth-child(2):last-child) { scroll-snap-type: none; }
+  #preview-stock-cycles .cycle-day-nav.two-days { display: none; }
+}
+@media (max-width: 1119px) {
+  .preview-history-layer { z-index: 91; }
+}
+@media (max-width: 860px) {
+  .preview-history-layer { inset-inline-end: 0; }
+  #stock-preview-rounds { margin: 8px; }
+}
+@container (width < 340px) {
+  #preview-stock-cycles .competition-round-heading { gap: 4px 6px; padding: 9px 10px; }
+  #preview-stock-cycles .competition-round-date .relation-date { font-size: 12px; }
+}
+@container preview-comparison (width < 480px) {
+  #stock-preview-rounds > header { padding-inline: 12px; gap: 8px; }
+  #stock-preview-rounds .peer-scroll-hint { display: none; }
+  #stock-preview-rounds .peer-comparison-totals { gap: 6px; padding-inline: 12px; }
+  #stock-preview-rounds .peer-comparison-totals > div { flex-direction: column; gap: 2px; padding: 6px; }
+  #preview-stock-cycles { padding-inline: 8px; }
+  #preview-stock-cycles .cycle-summary { padding: 10px; gap: 6px 8px; }
+}

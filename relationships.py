@@ -6,7 +6,6 @@ therefore retain their evidence and are always marked pending verification.
 from __future__ import annotations
 
 from collections import defaultdict
-import re
 
 
 def confirmed_suspensions(conn, codes, end):
@@ -21,56 +20,83 @@ def confirmed_suspensions(conn, codes, end):
     return result
 
 
-def observed_runs(rows, calendar, coverage, suspensions):
+def observed_runs(rows, calendar, coverage, suspensions, *, details=True):
     """Shared cycle rules for stock summaries, pair timelines and period leaders."""
     calendar = sorted(set(calendar) | set(coverage))
     indices = {day: index for index, day in enumerate(calendar)}
-    runs, current, previous_rows = [], {}, {}
+    runs, previous = [], {}
     for row in rows:
-        code = row["code"]
-        previous = previous_rows.get(code)
-        run = current.get(code)
-        halted = suspensions.get(code, set())
-        left = indices.get(previous["date"], -1) if previous else -1
-        right = indices.get(row["date"], -1)
-        between = calendar[left + 1:right] if previous else []
-        joined = bool(previous and 0 <= left < right and all(day in halted for day in between)
-                      and (row["boards"] == previous["boards"] + 1 or between and row["boards"] == 1))
+        code, day, boards = row["code"], row["date"], row["boards"]
+        left, last_boards, run = previous.get(code, (-1, None, None))
+        halted = suspensions.get(code, ())
+        right = indices.get(day, -1)
+        gap = right - left - 1
+        joined = (0 <= left < right and gap <= len(halted)
+                  and (boards == last_boards + 1 or gap and boards == 1)
+                  and (not gap or all(d in halted for d in calendar[left + 1:right])))
         if joined:
             run["boards"] += 1
-            run["suspension_dates"].extend(between)
+            if details and gap:
+                run["suspension_dates"].extend(calendar[left + 1:right])
         else:
-            run = {"code": code, "name": row["name"], "boards": row["boards"],
-                   "start_known": row["boards"] == 1, "dates": [], "suspension_dates": []}
+            run = {"code": code, "boards": boards, "start_known": boards == 1}
+            if details:
+                run.update(dates=[], suspension_dates=[])
+            else:
+                run["start"] = day
             runs.append(run)
-            current[code] = run
-        run["name"] = row["name"]
-        run["dates"].append({"date": row["date"], "boards": run["boards"]})
-        previous_rows[code] = row
+        if details:
+            run["name"] = row["name"]
+            run["dates"].append({"date": day, "boards": run["boards"]})
+        else:
+            run["end"] = day
+        previous[code] = right, boards, run
     return runs
 
 
-def _add_period_leaders(conn, segments, code, peer_code, end, indices, exclude_st=False, exclude_gem=False, exclude_bse=False):
+def _add_period_leaders(conn, segments, code, peer_code, end, calendar, coverage, exclude_st=False, exclude_gem=False, exclude_bse=False):
     """Pick another stock by the full observed run that intersects each period."""
-    from database import market_for
+    from database import is_st_name, market_for
 
+    pools = {}
+
+    def pool(day):
+        if day not in pools:
+            pools[day] = {row["code"]: row for row in conn.execute(
+                "SELECT date,code,name,boards FROM events WHERE date=? AND code NOT IN (?,?)",
+                (day, code, peer_code))} if coverage.get(day) == "ok" else {}
+        return pools[day]
+
+    indices = {day: index for index, day in enumerate(calendar)}
     eligible = defaultdict(list)
+    boundaries = []
     for index, segment in enumerate(segments):
         segment["leader"] = None
-        for row in conn.execute(
-                "SELECT DISTINCT e.code,e.name FROM events e JOIN days d ON d.date=e.date AND d.status='ok' "
-                "WHERE e.date BETWEEN ? AND ? AND e.code NOT IN (?,?)",
-                (segment["start"], segment["end"], code, peer_code)):
-            if (exclude_st and re.match(r"^\*?ST", re.sub(r"\s+", "", row["name"]).upper())
-                    or exclude_gem and market_for(row["code"]) == "创业板"
-                    or exclude_bse and market_for(row["code"]) == "北交所"):
-                continue
-            if index not in eligible[row["code"]]:
-                eligible[row["code"]].append(index)
+        first, last = indices[segment["start"]], indices[segment["end"]]
+        candidates = {symbol for day in calendar[first:last + 1] for symbol, row in pool(day).items()
+                      if not (exclude_st and is_st_name(row["name"])
+                              or exclude_gem and market_for(symbol) == "创业板"
+                              or exclude_bse and market_for(symbol) == "北交所")}
+        for symbol in candidates:
+            eligible[symbol].append(index)
+        boundaries.extend(((first - 1, -1, candidates), (last + 1, 1, candidates)))
+    if not eligible:
+        return
+
+    # A run can only cross an adjacent day with an event or a confirmed halt.
+    # Expand both ends until no candidate can continue, then apply the full
+    # counter/reset rules to these pools instead of scanning years per stock.
+    halted = confirmed_suspensions(conn, eligible, end)
+    for position, step, active in boundaries:
+        while active and 0 <= position < len(calendar):
+            day = calendar[position]
+            members = pool(day)
+            active = {symbol for symbol in active if symbol in members or day in halted.get(symbol, ())}
+            position += step
     ranks = {}
 
     def consider(run):
-        if exclude_st and re.match(r"^\*?ST", re.sub(r"\s+", "", run["name"]).upper()):
+        if exclude_st and is_st_name(run["name"]):
             return
         dates = run["dates"]
         height = dates[-1]["boards"]
@@ -87,17 +113,9 @@ def _add_period_leaders(conn, segments, code, peer_code, end, indices, exclude_s
                 segment["leader"] = {"code": run["code"], "name": run["name"], "max_boards": height,
                                      "start": dates[0]["date"], "end": dates[-1]["date"], "dates": dates}
 
-    candidates = sorted(eligible)
-    for offset in range(0, len(candidates), 500):
-        batch = candidates[offset:offset + 500]
-        rows = list(conn.execute(
-                "SELECT e.date,e.code,e.name,e.boards FROM events e "
-                "JOIN days d ON d.date=e.date AND d.status='ok' "
-                "WHERE e.date<=? AND e.code IN (" + ",".join("?" for _ in batch) + ") ORDER BY e.code,e.date",
-                [end, *batch]))
-        coverage = {row["date"]: row["status"] for row in conn.execute("SELECT date,status FROM days WHERE date<=?", (end,))}
-        for run in observed_runs(rows, sorted(indices), coverage, confirmed_suspensions(conn, batch, end)):
-            consider(run)
+    rows = (row for day in sorted(pools) for symbol, row in pools[day].items() if symbol in eligible)
+    for run in observed_runs(rows, calendar, coverage, halted):
+        consider(run)
 
 
 def stock_pair_comparison(conn, code, peer_code, start, end, settings, exclude_st=False, exclude_gem=False, exclude_bse=False):
@@ -109,7 +127,6 @@ def stock_pair_comparison(conn, code, peer_code, start, end, settings, exclude_s
     coverage = {row["date"]: row["status"] for row in conn.execute(
         "SELECT date,status FROM days WHERE date<=?", (end,))}
     calendar = sorted(day for day in set(settings.get("calendar_dates", [])) | set(coverage) if day <= end)
-    indices = {day: index for index, day in enumerate(calendar)}
     rows = [dict(row) for row in conn.execute(
         "SELECT e.date,e.code,e.name,e.boards FROM events e "
         "JOIN days d ON d.date=e.date AND d.status='ok' "
@@ -150,41 +167,65 @@ def stock_pair_comparison(conn, code, peer_code, start, end, settings, exclude_s
         days = [row["date"] for key in ("target_dates", "peer_dates") for row in segment[key]]
         segments.append({**segment, "start": min(days), "end": max(days)})
     segments.sort(key=lambda segment: (segment["end"], segment["start"]), reverse=True)
-    _add_period_leaders(conn, segments, code, peer_code, end, indices, exclude_st, exclude_gem, exclude_bse)
+    _add_period_leaders(conn, segments, code, peer_code, end, calendar, coverage, exclude_st, exclude_gem, exclude_bse)
     return {"code": code, "peer_code": peer_code, "range_start": start, "range_end": end,
             "segments": segments}
 
 
-def stock_relationships(conn, code, start, end, settings):
+def stock_relationships(conn, code, start, end, settings, *, cycles=()):
+    """Compare same-height peers and attach the next market day's pool to each cycle."""
     # Both endpoints must be within the requested period. Later observations,
     # including today's stock names, must never affect historical results.
-    target_days = [dict(row) for row in conn.execute(
-        "SELECT e.date,e.code,e.name,e.market,e.boards FROM events e "
+    target_days = [row["date"] for row in conn.execute(
+        "SELECT e.date FROM events e "
         "JOIN days d ON d.date=e.date AND d.status='ok' "
         "WHERE e.code=? AND e.date BETWEEN ? AND ? ORDER BY e.date", (code, start, end))]
 
     coverage = {row["date"]: row["status"] for row in conn.execute(
-        "SELECT date,status FROM days WHERE date BETWEEN ? AND ?", (start, end))}
+        "SELECT date,status FROM days WHERE date<=?", (end,))}
     calendar = sorted(set(settings.get("calendar_dates", [])) | set(coverage))
     next_dates = {day: calendar[i + 1] for i, day in enumerate(calendar[:-1])}
-    needed = {row["date"] for row in target_days}
+    needed = set(target_days)
     needed.update(next_dates[day] for day in tuple(needed) if coverage.get(next_dates.get(day)) == "ok")
     by_date = {day: {} for day in needed}
     marks = ",".join("?" for _ in needed)
     for day, symbol, name, market, boards in conn.execute(
             f"SELECT date,code,name,market,boards FROM events WHERE date IN ({marks}) ORDER BY date,code", tuple(needed)):
         by_date[day][symbol] = {"code": symbol, "name": name, "market": market, "boards": boards}
+    # Only a confirmed suspension can make the observed height differ from
+    # the source counter. The run may begin before the requested window.
+    codes = {member for pool in by_date.values() for member in pool}
+    halted = confirmed_suspensions(conn, codes, end)
+    # A counter reset can only affect today's height when a halt falls within
+    # the preceding N sessions for a reported N-board stock.
+    indices = {day: index for index, day in enumerate(calendar)}
+    affected = {symbol for day, pool in by_date.items() for symbol, member in pool.items()
+                if symbol in halted and not halted[symbol].isdisjoint(
+                    calendar[max(0, indices[day] - member["boards"]):indices[day]])}
+    if affected:
+        history = conn.execute(
+            "SELECT e.date,e.code,e.name,e.boards FROM events e JOIN days d ON d.date=e.date AND d.status='ok' "
+            "WHERE e.date<=? AND e.code IN (" + ",".join("?" for _ in affected) + ") ORDER BY e.code,e.date",
+            [end, *affected])
+        for run in observed_runs(history, calendar, coverage, halted):
+            if run["suspension_dates"]:
+                for observation in run["dates"]:
+                    if observation["date"] in needed:
+                        by_date[observation["date"]][run["code"]]["boards"] = observation["boards"]
+    cycle_by_end = {cycle["end"]: cycle for cycle in cycles}
     opponents, cooccurrences, rounds = {}, {}, []
 
-    for target in target_days:
-        day, height = target["date"], target["boards"]
+    for day in target_days:
+        target = by_date[day][code]
+        height = target["boards"]
         for peer in by_date[day].values():
             if peer["code"] == code:
                 continue
             common = cooccurrences.setdefault(peer["code"], {
                 "code": peer["code"], "name": peer["name"], "market": peer["market"], "dates": []})
             common["name"] = peer["name"]  # Latest shared-day name, never a future name.
-            common["dates"].append({"date": day, "target_boards": height, "peer_boards": peer["boards"]})
+            common["dates"].append({"date": day, "target_boards": height, "peer_boards": peer["boards"],
+                                    "peer_name": peer["name"]})
 
         peers = [peer for peer in by_date[day].values() if peer["code"] != code
                  and peer["boards"] == height]
@@ -200,10 +241,16 @@ def stock_relationships(conn, code, start, end, settings):
                         "together_count": 0, "unresolved_count": 0,
                         "status": "compared" if ready else "missing" if within_range else "cutoff",
                         "target_next_boards": target_next["boards"] if target_next else None}
+        if day in cycle_by_end:
+            cycle_by_end[day]["following_day"] = {
+                "date": next_day, "status": "ok" if ready else round_record["status"],
+                "rows": [{"code": row["code"], "name": row["name"], "boards": row["boards"],
+                          "is_target": row["code"] == code} for row in next_rows.values()]}
         round_record["cohort"] = []
         for member in [target, *peers]:
             following = next_rows.get(member["code"])
-            promotion = ("pending" if not ready else "advanced" if following and following["boards"] == height + 1
+            promotion = ("pending" if not ready else "suspended" if next_day in halted.get(member["code"], ())
+                         else "advanced" if following and following["boards"] == height + 1
                          else "other_height" if following else "not_in_pool")
             round_record["cohort"].append({"code": member["code"], "name": member["name"], "boards": height,
                                           "next_boards": following["boards"] if following else None,
@@ -214,7 +261,9 @@ def stock_relationships(conn, code, start, end, settings):
             outcome = None
             # A contradictory board reset is not a defeat. Only an observed
             # promotion vs. absence creates a candidate.
-            if ready and target_advanced and peer_next is None:
+            if next_day in halted.get(code, ()) or next_day in halted.get(peer["code"], ()):
+                round_record["unresolved_count"] += 1
+            elif ready and target_advanced and peer_next is None:
                 outcome = "wins"
             elif ready and peer_advanced and target_next is None:
                 outcome = "losses"
@@ -246,6 +295,10 @@ def stock_relationships(conn, code, start, end, settings):
 
     common_rows = []
     for row in cooccurrences.values():
+        # Keep a full date-by-date name history for renamed stocks, otherwise share the row name.
+        if all(day["peer_name"] == row["name"] for day in row["dates"]):
+            for day in row["dates"]:
+                day.pop("peer_name")
         row["dates"].reverse()
         row.update(count=len(row["dates"]), last_date=row["dates"][0]["date"])
         common_rows.append(row)
@@ -301,8 +354,9 @@ def stock_relationships(conn, code, start, end, settings):
                             "compared_rounds": len(comparable),
                             "empty_reasons": empty_reasons, "next_result_date": next_result_date,
                             "verification": "pending",
-                            "scope_note": "全市场已收录股票按同日同板数统一比较，包含 ST，不按交易板块分组；下一交易日单方晋级。"
-                                          "每个晋级批次计 1 轮胜负，同一轮涉及的对手另行列出。"
-                                          "胜负按涨停池记录比较，未入池一方待行情核实，不代表已确认断板。"},
+                            "scope_note": "每个周期从首板到末板后的首个交易日，按日展示全市场已收录的涨停梯队，包含 ST。"
+                                          "胜负只比较同日同板数的股票，次日单方晋级按批次记 1 轮。"
+                                          "复牌连板按已确认的周期累计，次日全天停牌的对手组合不计胜负。"
+                                          "未入池一方待行情核实，不代表已确认断板。"},
             "cooccurrences": {"rows": common_rows, "stock_count": len(common_rows),
                               "scope_note": "统计本票涨停时，同日被收录的其他股票；全市场、不限板数，每只股票每天计 1 次，不含本票。"}}

@@ -340,6 +340,7 @@ function applySharedStockFilter([param, field, id], checked) {
 
 function setView(view, update = true) {
   if (state.tab !== view) {
+    if (state.stockPreview) closeStockPreview(false);
     if (state.tab === "abnormal") abnormalPage.leave();
     if (state.tab === "validation") window.ModelValidation.leave();
     if (state.tab === "seven") stopSevenCharts();
@@ -495,7 +496,7 @@ function renderSevenRun(run, lazy, compact) {
     : renderSevenDays(run).join("");
   return `<article class="seven-run" aria-label="${escapeHTML(run.name)} ${escapeHTML(start || "首板待核")} 至 ${escapeHTML(end || "待确认")}">
     <header class="seven-stock">
-      <button type="button" class="stock-name-button" data-seven-code="${escapeHTML(run.code)}">${escapeHTML(run.name)}</button>
+      <button type="button" class="stock-name-button" data-preview-date="${escapeHTML(lastDay.date)}" data-seven-code="${escapeHTML(run.code)}">${escapeHTML(run.name)}</button>
       <span>${escapeHTML(run.code)} · ${escapeHTML(marketValue(run.market))}</span>
       <strong class="seven-outcome${ending ? " broken" : ""}" title="${escapeHTML(lastDay.date)}${ending ? ` · ${sevenTerminalLabels[ending]}` : ""}">${height}${outcome}</strong>
       <span class="seven-range">${start ? `<time title="首板日期">${escapeHTML(start)}</time>` : "首板待核"}
@@ -1648,7 +1649,7 @@ function updateDateSector(data, query, sameQuery) {
   }
 }
 
-async function loadDate({quiet = false} = {}) {
+async function loadDate({quiet = false, restorePreview = false} = {}) {
   if (!state.meta) return;
   state.dateRefreshDeferred = false;
   state.dateClosingDeferred = false;
@@ -1762,6 +1763,9 @@ async function loadDate({quiet = false} = {}) {
       renderDateStatus(data);
       if ((state.dateDetail || "up") === "up") $("date-table-area").setAttribute("aria-busy", "false");
     }
+    if (state.stockPreview && state.stockPreview.pageDay !== data.date) closeStockPreview(false);
+    if (restorePreview) restoreStockPreview();
+    void globalThis.loadStrongLinkAlerts?.();
     void loadDateMarketCaps(data);
     const attempted = state.dateTimesRequested ||= new Map();
     const today = data.date === state.meta?.live?.today;
@@ -2069,6 +2073,7 @@ function renderDateLeaders(data = null, initialMessage, keys = ["morning", "afte
       list.after(note);
     }
   }
+  if (state.stockPreview) highlightPreviewCards();
 }
 
 function renderDate(data) {
@@ -2239,9 +2244,9 @@ function renderCompactStock(peer, {highlightLatest, limits, showBoard = false, d
   const identity = `<strong>${name}</strong><small>${code}</small>`;
   const title = !detailDate ? `<button type="button" class="compact-stock-link" data-stock-code="${code}" data-stock-name="${name}">${identity}</button>`
     : peer.archived === false ? identity
-    : `<a class="compact-stock-link" data-stock-detail-link href="${escapeHTML(stockDetailHref(detailDate, peer.code))}" target="_blank" rel="noopener noreferrer" title="在新标签页查看股票详情">${identity}</a>`;
+    : `<a class="compact-stock-link" data-stock-detail-link href="${escapeHTML(stockDetailHref(detailDate, peer.code))}" target="_blank" rel="noopener noreferrer" title="查看股票速览，按 Ctrl 或 ⌘ 点击在新标签页打开">${identity}</a>`;
   const shareholder = detailDate || peer.archived === false ? "" : renderShareholderIcon(peer);
-  return `<div class="round-peer${active ? " latest-limit-up" : ""}${peer.blacklisted ? " blacklisted-stock" : ""}" data-card-code="${code}"${canHighlight ? ' data-highlight-latest="compact"' : ""}>
+  return `<div class="round-peer${active ? " latest-limit-up" : ""}${peer.blacklisted ? " blacklisted-stock" : ""}" data-card-code="${code}" data-preview-name="${name}" tabindex="0"${canHighlight ? ' data-highlight-latest="compact"' : ""}>
     <span class="round-peer-heading">${title}${shareholder}</span>
     <span class="date-compact-meta">${showBoard ? stockBoardBadge(peer, true) : ""}<span class="date-compact-industry text-caption-1-regular">${escapeHTML(peer.industry || "行业待补充")}</span>${peer.blacklisted ? renderStockBlacklistBadge() : ""}</span>
   </div>`;
@@ -2351,6 +2356,7 @@ function renderDateDetails(up = state.dateQuery === String(getDateQuery()) ? sta
     for (const card of area.querySelectorAll("[data-pending-card]")) observer.observe(card);
     state.fillCard = fill;
   }
+  if (state.stockPreview) highlightPreviewCards();
   updateIndustryNavigation();
 }
 
@@ -2860,7 +2866,7 @@ function renderStockCard(row, options = {}, pending) {
   const marker = canHighlight && (detailDate || row.date) !== pool.date
     ? limitBadgeHTML(pool.date, pool.limits?.get(String(row.code)), pool.provisional) : "";
   const blacklisted = row.blacklisted === true;
-  const attributes = `class="industry-stock ${marker ? "latest-limit-up" : ""}${blacklisted ? " blacklisted-stock" : ""}${leaderRank !== null ? " date-leader-stock" : ""}" data-card-code="${escapeHTML(row.code)}"${canHighlight ? " data-highlight-latest" : ""}`;
+  const attributes = `class="industry-stock ${marker ? "latest-limit-up" : ""}${blacklisted ? " blacklisted-stock" : ""}${leaderRank !== null ? " date-leader-stock" : ""}" data-card-code="${escapeHTML(row.code)}" data-preview-name="${escapeHTML(row.name)}" tabindex="0" aria-label="查看${escapeHTML(row.name)}速览"${canHighlight ? " data-highlight-latest" : ""}`;
   if (pending) {
     const index = pending.push(() => renderStockCard(row, {...options, contentsOnly: true})) - 1;
     return `<li ${attributes} data-pending-card="${index}">${escapeHTML(row.name)} ${escapeHTML(row.code)}</li>`;
@@ -2871,7 +2877,7 @@ function renderStockCard(row, options = {}, pending) {
   const archiveEntry = row.archived !== false;
   const direction = row.limit_down ? "跌停" : "涨停";
   const stockName = !archiveEntry ? `<strong>${escapeHTML(textValue(row.name))}</strong>` : detailDate
-    ? `<a class="stock-name-button" data-stock-detail-link href="${escapeHTML(stockDetailHref(detailDate, row.code))}" target="_blank" rel="noopener noreferrer" title="在新标签页查看股票详情">${escapeHTML(textValue(row.name))}</a>`
+    ? `<a class="stock-name-button" data-stock-detail-link href="${escapeHTML(stockDetailHref(detailDate, row.code))}" target="_blank" rel="noopener noreferrer" title="查看股票速览，按 Ctrl 或 ⌘ 点击在新标签页打开">${escapeHTML(textValue(row.name))}</a>`
     : `<button type="button" class="stock-name-button" data-stock-code="${escapeHTML(row.code)}" data-stock-name="${escapeHTML(row.name)}">${escapeHTML(textValue(row.name))}</button>`;
   const notePlaceholder = tableRow ? "—" : "";
   const cardPreview = archiveEntry && !detailDate && !tableRow;
@@ -2888,7 +2894,7 @@ function renderStockCard(row, options = {}, pending) {
   const topMetric = closingRate ? `<span class="stock-closing-rate">${escapeHTML(closingRate)}</span>`
     : showFirstTime && !row.suspended ? `<time class="stock-first-time"${time ? ` datetime="${time}"` : ""} title="${time ? `${timeLabel}时间：${time}` : `${timeLabel}时间暂缺`}">${timePrefix}${time || "—"}</time>` : "";
   const boardBadge = showBoard ? stockBoardBadge(row, boardInHeader) : "";
-  const identity = `${leaderRank !== null ? `<span class="date-leader-rank">${leaderRank}</span>` : ""}${stockName}${detailDate || !archiveEntry ? "" : renderShareholderIcon(row)}${row.has_convertible_bond === true ? '<span class="stock-blacklist-badge stock-bond-badge" aria-label="可转债正股" title="可转债正股">债</span>' : ""}${tableRow ? boardBadge : ""}`;
+  const identity = `${leaderRank !== null ? `<span class="date-leader-rank">${leaderRank}</span>` : ""}${stockName}${globalThis.renderDateCardAlerts?.(row, detailDate ? state.cycleDayLadder : state.dateData, Boolean(detailDate)) ?? ""}${detailDate || !archiveEntry ? "" : renderShareholderIcon(row)}${row.has_convertible_bond === true ? '<span class="stock-blacklist-badge stock-bond-badge" aria-label="可转债正股" title="可转债正股">债</span>' : ""}${tableRow ? boardBadge : ""}`;
   const suffix = showCodeSuffix && codeDigits(row);
   const fullCode = escapeHTML(row.code);
   const codeHTML = `<span class="row-stock-code"${suffix ? ` title="完整代码 ${fullCode}"` : ""}>${suffix || fullCode}</span>`;
@@ -3852,6 +3858,11 @@ async function saveTagEditor({tagsChanged = true, provinceOverrides} = {}) {
   if (data.registered_provinces !== undefined) profile.registered_provinces = data.registered_provinces;
   if (data.registered_province !== undefined) profile.registered_province = data.registered_province;
   updateStockProfileRows(data.code, profile);
+  if (state.stockPreview?.code === data.code) {
+    paintPreviewProfile(state.stockPreview);
+    state.stockPreview.groupsReady = false;
+    if (state.stockPreview.tab === "clues") showStockPreviewTab("clues");
+  }
   if (tab === "date" && state.tab === tab) {
     refreshSavedStockCards($("date-view").querySelectorAll(`[data-card-code="${data.code}"]`), data);
   }
@@ -4449,7 +4460,7 @@ function updateStockProfileRows(code, changes) {
     ...(state.dateDown?.data?.rows || []), ...(state.dateBroken?.data?.rows || []), ...dateLeaderRows(),
     ...(state.intradayData?.rows || []), ...(state.sevenData?.rows || []), state.minuteComparisons?.get(code)?.data?.stock,
     state.minuteMatchDetails?.get(code)?.stock, state.minuteTimelineData?.pool?.find(row => row.code === code),
-    state.stockData?.stock, state.selectedStock];
+    state.stockData?.stock, state.selectedStock, state.stockPreview?.row];
   for (const row of rows) {
     if (row?.code === code) Object.assign(row, changes);
   }
@@ -4465,6 +4476,10 @@ function applyStockNoteEditorUpdate(data, entryId, keepInputs = false) {
     element.innerHTML = renderStockNote({code: data.code, name: data.name, note: data.content, note_count: noteCount},
       element.dataset?.notePlaceholder, element.dataset?.notePreview !== undefined);
   });
+  if (state.stockPreview?.code === data.code) {
+    state.stockPreview.noteEntries = data.entries;
+    paintPreviewProfile(state.stockPreview);
+  }
   state.noteEditorData = data;
   if (keepInputs) captureStockNoteDrafts();
   else { state.noteDrafts.delete(entryId); renderStockNoteHistory(); }
@@ -4688,15 +4703,20 @@ async function searchStocks() {
   }
 }
 function chooseStock(stock, query = true) {
+  if (query) {
+    state.requests.search?.abort();
+    state.requests["stock-resolve"]?.abort();
+    hideSuggestions();
+    return openStockPreview(stock);
+  }
   state.selectedStock = { code: String(stock.code), name: stock.name || "", market: stock.market || "" };
   state.requests.search?.abort();
   state.requests["stock-resolve"]?.abort();
   $("stock-search").value = stock.name ? `${stock.name} ${stock.code}` : stock.code;
   hideSuggestions();
   setView("stock");
-  if (query) loadStock();
 }
-async function loadStock({remember = true, quiet = false} = {}) {
+async function loadStock({remember = true, quiet = false, preview = false} = {}) {
   let stock = state.selectedStock;
   if (!stock) {
     const raw = $("stock-search").value.trim();
@@ -4718,6 +4738,7 @@ async function loadStock({remember = true, quiet = false} = {}) {
   }
   if (!stock) { $("stock-search").setCustomValidity("请输入股票名称、代码或首字母；多个结果时请选择对应股票。"); $("stock-search").reportValidity(); return; }
   $("stock-search").setCustomValidity("");
+  if (preview) { hideSuggestions(); return openStockPreview(stock); }
   const keepVisible = state.stockRenderKey === stockRelationKey(stock.code);
   state.selectedStock = stock;
   const generation = (state.stockGeneration || 0) + 1;
@@ -5019,6 +5040,7 @@ async function loadCycleDay() {
     status.textContent = `${data.provisional ? "盘中暂定" : "当日"}${scope} ${numberValue(rows.length)} 只${suffix}`;
     if (rows.length) {
       state.cycleDayLadder = {day, pool, groups};
+      void globalThis.loadStrongLinkAlerts?.(state.cycleDayLadder);
       renderCycleDayGroups();
       return;
     }
@@ -5321,7 +5343,7 @@ function returnToDate() {
 
 function runQuery() {
   if (!$("stock-search").value.trim()) return returnToDate();
-  loadStock();
+  loadStock({preview:true});
 }
 
 function changeQueryDate() {
@@ -5604,7 +5626,7 @@ function renderMinuteList() {
       <div class="minute-compare-check">
         <input type="checkbox" id="minute-compare-${code}" data-minute-compare="${code}" aria-label="对比 ${name} ${code}">
         <div class="minute-stock-row-name">
-          <a class="minute-compare-name" data-stock-detail-link href="${escapeHTML(stockDetailHref(state.intradayDate, row.code))}" target="_blank" rel="noopener noreferrer" title="${name} · 在新标签页查看个股详情">${name}</a>
+          <a class="minute-compare-name" data-stock-detail-link href="${escapeHTML(stockDetailHref(state.intradayDate, row.code))}" target="_blank" rel="noopener noreferrer" title="${name} · 查看股票速览，按 Ctrl 或 ⌘ 点击在新标签页打开">${name}</a>
           <label for="minute-compare-${code}">
             <small>${code}${row.boards || row.stock_type === "broken" ? ` · <b${row.stock_type === "broken" ? ' class="minute-broken-type"' : ""}>${row.boards ? `${numberValue(row.boards)} 板` : "破板"}</b>` : ""}</small>
             <small class="minute-compare-status" data-minute-status="${code}">${row.status === "ok" ? "已采集" : row.status === "partial" ? "部分数据" : row.status === "halted" ? "全天停牌" : "按需采集"}</small>
@@ -7332,8 +7354,7 @@ bindSevenSearch();
 $("seven-runs").addEventListener("click", event => {
   const stock = event.target.closest("[data-seven-code]");
   if (stock) {
-    chooseStock({code: stock.dataset.sevenCode, name: stock.textContent});
-    $("search-workspace").scrollIntoView({block: "start"});
+    openStockPreview({code: stock.dataset.sevenCode, name: stock.textContent}, stock.dataset.previewDate);
   }
 });
 $("minute-date").addEventListener("change", () => changeMinuteDate());
@@ -7495,7 +7516,7 @@ $("minute-stock-list").addEventListener("keydown", event => {
 });
 $("minute-stock-history").addEventListener("click", () => {
   const stock = minuteProfileStock();
-  if (stock) chooseStock({code: stock.code, name: stock.name});
+  if (stock) openStockPreview(stock, state.intradayDate);
 });
 $("minute-chart").addEventListener("pointermove", event => {
   const cursor = minuteChartPointer(event);
@@ -8090,7 +8111,7 @@ async function restoreFromURL({remember = false} = {}) {
   else if (view === "settings") await loadStorageSettings();
   else if (view === "abnormal") await abnormalPage.load();
   else if (view === "stock") await loadStock({remember});
-  else await loadDate();
+  else await loadDate({restorePreview: remember});
 }
 
 function applyPersonalPreferences(keys) {
@@ -8145,6 +8166,7 @@ async function initialize() {
     }
     renderMeta(meta);
     await restoreFromURL({remember: true});
+    if (state.tab !== "date") restoreStockPreview();
   } catch (error) {
     $("date-table-area").setAttribute("aria-busy", "false");
     if (error.preference) {

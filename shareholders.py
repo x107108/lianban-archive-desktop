@@ -1,4 +1,4 @@
-"""Latest disclosed top-ten holders, indexed by full disclosed name."""
+"""Latest disclosed holders and control relationships."""
 from __future__ import annotations
 
 from contextlib import closing
@@ -15,9 +15,11 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 import database as db
+import control_owners
 from industry import Refresher as MetadataRefresher
 import live_pool
 from registration import secucode
+from shareholder_types import classify_holder
 
 SOURCE = "东方财富 · 十大股东及十大流通股东"
 URL = "https://datacenter.eastmoney.com/securities/api/data/v1/get"
@@ -25,16 +27,35 @@ REPORTS = {"total": "RPT_DMSK_HOLDERS", "float": "RPT_F10_EH_FREEHOLDERS"}
 SCOPE_NOTE = "按本地已收录股票最新披露的股东、控股股东、实际控制人及有来源依据的上层股东全名匹配，不代表实时持仓或历史当日持仓；上层股东不等于直接持股，同属一个国资主体不表示一致行动或法律上的关联关系。同名个人不保证为同一人，结算及代持账户不代表同一最终投资者。"
 BATCH_SIZE = 100
 RELATIONS_SQL = """WITH relations AS (
-    SELECT code,scope AS kind,holder_key,holder_name,
-           shareholder_type(holder_key,holder_type) AS holder_type,
+    SELECT code,scope AS kind,holder_key,holder_name,holder_id,holder_type,
            report_date,holding_ratio,holding_shares,'' AS via_name,'' AS source_url
     FROM stock_shareholders
     UNION ALL
-    SELECT code,kind,holder_key,holder_name,
-           shareholder_type(holder_key,holder_type),
+    SELECT code,kind,holder_key,holder_name,holder_id,holder_type,
            NULL AS report_date,NULL AS holding_ratio,NULL AS holding_shares,via_name,source_url
     FROM stock_control_owners
 ) """
+RELATION_ORDER = """ ORDER BY CASE kind WHEN 'total' THEN 0 WHEN 'float' THEN 1 WHEN 'controller' THEN 2
+                              WHEN 'actual_controller' THEN 3 ELSE 4 END"""
+# Explicitly documented paths to a direct holder. The stocks themselves must
+# still be in that holder's latest snapshot. Never infer a path from a shared
+# controller, a similar name, or a province.
+INVESTMENT_PATHS = {
+    control_owners.PARENT_OWNER_NAME: (control_owners.PARENT_OWNER_VIA, control_owners.PARENT_OWNER_URL),
+    # 黑龙江省国资委 → 黑龙江省新产业投资集团有限公司 → 黑龙江省创业投资有限公司
+    # https://www.hlj.gov.cn/hljapp/c116061/202505/c00_31837050.shtml
+    "黑龙江省人民政府国有资产监督管理委员会": (
+        "黑龙江省创业投资有限公司",
+        "https://disc.static.szse.cn/disc/disk03/finalpage/2024-11-13/2eb82742-4cc7-4174-9fb3-2f40e0d9cb1a.PDF#page=6"),
+}
+OWNER_STOCKS_SQL = RELATIONS_SQL + """
+    SELECT p.*,s.name FROM relations p JOIN stocks s ON s.code=p.code
+    WHERE p.code<>:code AND (
+        p.holder_id=:holder_id
+        OR (p.holder_key=:holder_key AND (:holder_id IS NULL OR p.holder_id IS NULL))
+        OR (p.holder_key=:via AND p.kind IN ('total','float'))
+    )
+"""
 
 
 def normalize_rows(payload, requested, today, scope="total"):
@@ -80,6 +101,7 @@ def normalize_rows(payload, requested, today, scope="total"):
                 raise ValueError("股东持股数无效")
             shares = int(shares)
         records.append({"code": code, "holder_name": name, "holder_key": key,
+                        "holder_id": control_owners.institution_id(row.get("HOLDER_CODE")),
                         "holder_type": row.get("HOLDER_NEWTYPE") or "未分类", "report_date": report_date,
                         "holding_ratio": ratio, "holding_shares": shares})
     return records, pages, count
@@ -91,7 +113,7 @@ def fetch_batch(codes, scope, raw_dir):
     quoted = ",".join(f'"{secucode(code)}"' for code in codes)
     today = datetime.now(db.TZ).date().isoformat()
     eligible = f"(END_DATE<='{today}')"
-    fields = "SECUCODE,SECURITY_CODE,END_DATE,HOLDER_NAME,HOLDER_NEWTYPE,NOTICE_DATE,HOLD_NUM"
+    fields = "SECUCODE,SECURITY_CODE,END_DATE,HOLDER_NAME,HOLDER_CODE,HOLDER_NEWTYPE,NOTICE_DATE,HOLD_NUM"
     fields += ",HOLD_RATIO" if scope == "total" else ",FREE_HOLDNUM_RATIO"
     params = {"reportName": REPORTS[scope], "columns": fields,
               "filter": f'(SECUCODE in ({quoted}))(IS_MAX_REPORTDATE="1")' + eligible,
@@ -153,7 +175,7 @@ def save_batch(conn, codes, records_by_scope, *, keep_unavailable=False):
         eligible = set(codes) - unavailable
         # Daily checks usually return the same quarterly disclosures. Compare
         # before taking the archive's write lock, including same-date corrections.
-        columns = "code,scope,holder_key,holder_name,holder_type,report_date,holding_ratio,holding_shares"
+        columns = "code,scope,holder_key,holder_name,holder_type,report_date,holding_ratio,holding_shares,holder_id"
         previous = {row[:3]: row[3:] for row in conn.execute(
             f"SELECT {columns} FROM stock_shareholders WHERE code IN ({placeholders})", codes)
             if row[0] in eligible and row[1] in records_by_scope}
@@ -164,7 +186,7 @@ def save_batch(conn, codes, records_by_scope, *, keep_unavailable=False):
                 if r["code"] in eligible and r["report_date"] == latest[r["code"]]:
                     current.setdefault((r["code"], scope, r["holder_key"]),
                                        (r["holder_name"], r["holder_type"], r["report_date"],
-                                        r.get("holding_ratio"), r.get("holding_shares")))
+                                        r.get("holding_ratio"), r.get("holding_shares"), r.get("holder_id")))
         changed = [key + values for key, values in current.items() if previous.get(key) != values]
         removed = previous.keys() - current.keys()
         conn.executemany("INSERT INTO shareholder_profiles(code,scope,report_date,source,fetched_at,ratio_checked,shares_checked) VALUES (?,?,?,?,?,1,1) ON CONFLICT(code,scope) DO UPDATE SET "
@@ -172,7 +194,7 @@ def save_batch(conn, codes, records_by_scope, *, keep_unavailable=False):
                          [(code, scope, latest.get(code), SOURCE, fetched_at)
                           for scope, latest in latest_by_scope.items() for code in eligible])
         conn.executemany("DELETE FROM stock_shareholders WHERE code=? AND scope=? AND holder_key=?", removed)
-        conn.executemany(f"INSERT OR REPLACE INTO stock_shareholders({columns}) VALUES (?,?,?,?,?,?,?,?)", changed)
+        conn.executemany(f"INSERT OR REPLACE INTO stock_shareholders({columns}) VALUES (?,?,?,?,?,?,?,?,?)", changed)
     return unavailable
 
 
@@ -247,14 +269,13 @@ def date_alerts(conn, day=None, *, include_live=True, now=None):
     holders, alerts = {}, {}
     if len(codes) > 1:
         placeholders = ",".join("?" for _ in codes)
-        for row in conn.execute(RELATIONS_SQL + f"SELECT code,kind,holder_key,holder_type FROM relations WHERE code IN ({placeholders}) "
-                                "ORDER BY CASE kind WHEN 'total' THEN 0 WHEN 'float' THEN 1 WHEN 'controller' THEN 2 "
-                                "WHEN 'actual_controller' THEN 3 ELSE 4 END", sorted(codes)):
+        for row in conn.execute(RELATIONS_SQL + f"SELECT code,kind,holder_key,holder_type FROM relations WHERE code IN ({placeholders})"
+                                + RELATION_ORDER, sorted(codes)):
             # Use the same type precedence as the popup, including conflicts
             # between top-ten total and float holder classifications.
             stocks = holders.setdefault(row["holder_key"], {})
             if row["code"] not in stocks or row["kind"] not in REPORTS:
-                stocks[row["code"]] = row["holder_type"]
+                stocks[row["code"]] = classify_holder(row["holder_key"], row["holder_type"])
         for stocks in holders.values():
             if len(stocks) < 2:
                 continue
@@ -267,10 +288,96 @@ def date_alerts(conn, day=None, *, include_live=True, now=None):
             "rows": [{"code": code, "types": sorted(types)} for code, types in sorted(alerts.items())]}
 
 
+def _has_other_stocks(conn, code, key, holder_id):
+    via, _ = INVESTMENT_PATHS.get(key, (None, None))
+    return conn.execute(OWNER_STOCKS_SQL + " LIMIT 1", {
+        "code": code, "holder_key": key, "holder_id": holder_id, "via": via,
+    }).fetchone() is not None
+
+
+def stock_control_view(conn, code, settings):
+    owners = [dict(row) for row in conn.execute(
+        "SELECT kind,holder_key,holder_id,holder_name AS name,holder_type AS type,via_name,source_url,fetched_at "
+        "FROM stock_control_owners WHERE code=? ORDER BY CASE kind WHEN 'controller' THEN 0 "
+        "WHEN 'actual_controller' THEN 1 ELSE 2 END", (code,))]
+    for owner in owners:
+        owner["has_other_stocks"] = _has_other_stocks(conn, code, owner.pop("holder_key"), owner.pop("holder_id"))
+    checked = conn.execute("SELECT 1 FROM stock_control_profiles WHERE code=?", (code,)).fetchone() is not None
+    return {"control_owners": owners, "control_status": settings.get("control_owner_status", "empty"),
+            "control_checked": checked}
+
+
+def owner_stock_view(conn, code, name, scope=""):
+    if not re.fullmatch(r"[0-9]{6}", code):
+        raise ValueError("请输入六位股票代码")
+    if scope:
+        if scope not in REPORTS:
+            raise ValueError("股东名单类别无效")
+        owner = conn.execute("""
+            SELECT holder_key,holder_name,holder_id FROM stock_shareholders
+            WHERE code=? AND scope=? AND holder_name=?
+            """, (code, scope, name)).fetchone()
+    else:
+        owner = conn.execute("""
+            SELECT holder_key,holder_name,holder_id FROM stock_control_owners
+            WHERE code=? AND holder_name=? AND kind IN ('controller','actual_controller','parent_owner')
+            LIMIT 1
+            """, (code, name)).fetchone()
+    if owner is None:
+        raise ValueError("未找到该股票对应的股东或实际控制人")
+    via, source = INVESTMENT_PATHS.get(owner["holder_key"], (None, None))
+    stocks = {}
+    for row in conn.execute(OWNER_STOCKS_SQL + """
+        ORDER BY CASE p.kind WHEN 'total' THEN 0 WHEN 'float' THEN 1 WHEN 'controller' THEN 2
+                      WHEN 'actual_controller' THEN 3 ELSE 4 END
+        """, {"code": code, "holder_key": owner["holder_key"], "holder_id": owner["holder_id"], "via": via}):
+        stock = stocks.setdefault(row["code"], {"code": row["code"], "name": row["name"], "reports": [], "relations": []})
+        if row["holder_key"] not in (via, owner["holder_key"]):
+            aliases = stock.setdefault("aliases", [])
+            if row["holder_name"] not in aliases:
+                aliases.append(row["holder_name"])
+        if row["kind"] in REPORTS:
+            reports = stock["reports"]
+            if row["holder_key"] == via:
+                reports = stock.setdefault("indirect", {"via_name": via, "source_url": source, "reports": []})["reports"]
+            reports.append({"scope": row["kind"], "report_date": row["report_date"],
+                            "holding_shares": row["holding_shares"], "holding_ratio": row["holding_ratio"]})
+        else:
+            stock["relations"].append({"kind": row["kind"], "via_name": row["via_name"], "source_url": row["source_url"]})
+
+    def holding_order(stock):
+        # Never rank an intermediary's ratio as the selected owner's own stake.
+        if stock["reports"]:
+            group, reports = 0, stock["reports"]
+        elif "indirect" in stock:
+            group, reports = 1, stock["indirect"]["reports"]
+        else:
+            return 2, 0, stock["code"]
+        ratio = next((r["holding_ratio"] for r in reports if r["holding_ratio"] is not None), -1)
+        return group, -ratio, stock["code"]
+
+    rows = sorted(stocks.values(), key=holding_order)
+    return {"name": owner["holder_name"], "rows": rows,
+            "scope_note": "按本地最新披露的十大股东、十大流通股东和控制关系查询，含有公开依据的间接参股。"}
+
+
+def _relation_rows(conn, sql, params):
+    # A sqlite3 cursor releases the GIL on each row. Batch the detail rows so
+    # a busy quote collector cannot delay each individual holding on hover.
+    rows = conn.execute(RELATIONS_SQL + """
+        SELECT json_group_array(json_object(
+            'code',code,'name',name,'kind',kind,'holder_key',holder_key,'holder_name',holder_name,
+            'holder_id',holder_id,'holder_type',holder_type,'report_date',report_date,
+            'holding_ratio',holding_ratio,'holding_shares',holding_shares,'via_name',via_name,'source_url',source_url
+        )) FROM (""" + sql + ")", params).fetchone()[0]
+    return json.loads(rows)
+
+
+# A stock hover only changes the comparison, not the archive-wide coverage.
 _last_coverage = (None, None)
 
 
-def stock_view(conn, code, *, day=None, include_live=True, now=None):
+def stock_view(conn, code, *, day=None, include_live=True, now=None, limit=None, blocked=()):
     global _last_coverage
     if not re.fullmatch(r"[0-9]{6}", code):
         raise ValueError("请输入六位股票代码")
@@ -279,36 +386,65 @@ def stock_view(conn, code, *, day=None, include_live=True, now=None):
     profiles = [dict(r) for r in conn.execute("SELECT scope,report_date,fetched_at FROM shareholder_profiles WHERE code=? ORDER BY scope DESC", (code,))]
     own = {}
     own_holders = {scope: [] for scope in REPORTS}
-    for row in conn.execute(RELATIONS_SQL + "SELECT * FROM relations WHERE code=? ORDER BY kind,holder_name", (code,)):
-        relation = {"kind": row["kind"], "via_name": row["via_name"], "source_url": row["source_url"]}
+    other_stocks = {}
+    for row in _relation_rows(conn, "SELECT *,NULL AS name FROM relations WHERE code=? ORDER BY kind,holder_name", (code,)):
+        relation = {"kind": row["kind"], "name": row["holder_name"], "via_name": row["via_name"], "source_url": row["source_url"]}
         if row["kind"] in REPORTS:
+            identity = row["holder_key"], row["holder_id"]
+            if identity not in other_stocks:
+                other_stocks[identity] = _has_other_stocks(conn, code, *identity)
             holding = {"holding_ratio": row["holding_ratio"], "holding_shares": row["holding_shares"]}
             relation.update(date=row["report_date"], **holding)
-            own_holders[row["kind"]].append({"name": row["holder_name"], "type": row["holder_type"],
+            own_holders[row["kind"]].append({"name": row["holder_name"], "type": classify_holder(row["holder_key"], row["holder_type"]),
+                                            "has_other_stocks": other_stocks[identity],
                                             "report_date": row["report_date"], **holding})
         own.setdefault(row["holder_key"], []).append(relation)
     for holders in own_holders.values():
         holders.sort(key=lambda holder: (holder["holding_ratio"] is None, -(holder["holding_ratio"] or 0), holder["name"]))
-    controls = [dict(r) for r in conn.execute("SELECT kind,holder_name AS name,holder_type AS type,via_name,source_url,fetched_at "
-                                            "FROM stock_control_owners WHERE code=? ORDER BY CASE kind WHEN 'controller' THEN 0 "
-                                            "WHEN 'actual_controller' THEN 1 ELSE 2 END", (code,))]
-    settings = db.get_settings(conn)
+    settings = {key: json.loads(value) for key, value in conn.execute(
+        "SELECT key,value FROM settings WHERE key IN ('shareholder_status','control_owner_status')")}
     peers = {}
     placeholders = ",".join("?" for _ in own)
-    matches = conn.execute(RELATIONS_SQL + "SELECT p.*,s.name FROM relations p JOIN stocks s ON s.code=p.code "
-        f"WHERE p.code<>? AND p.holder_key IN ({placeholders}) "
-        "ORDER BY CASE p.kind WHEN 'total' THEN 0 WHEN 'float' THEN 1 WHEN 'controller' THEN 2 "
-        "WHEN 'actual_controller' THEN 3 ELSE 4 END", (code, *own))
+    source = (" FROM relations p JOIN stocks s ON s.code=p.code "
+              f"WHERE p.code<>? AND p.holder_key IN ({placeholders})")
+    params = (code, *own)
+    if limit is not None:
+        # Large custodians recur across thousands of stocks. Group identical inputs
+        # in SQLite so concurrent quote updates don't contend with a Python callback
+        # for every holding. Apply the same precedence as the full comparison.
+        types = {}
+        grouped = (RELATIONS_SQL + """
+            SELECT json_group_array(json_array(kind,holder_key,holder_type,json(codes))) FROM (
+                SELECT p.kind,p.holder_key,p.holder_type,json_group_array(p.code) AS codes"""
+            + source + " GROUP BY p.kind,p.holder_key,p.holder_type" + RELATION_ORDER + ")")
+        for kind, key, raw_type, codes in json.loads(conn.execute(grouped, params).fetchone()[0]):
+            category = classify_holder(key, raw_type)
+            for peer in codes:
+                holders = types.setdefault(peer, {})
+                if key not in holders or kind not in REPORTS:
+                    holders[key] = category
+        counts = {peer: sum(t not in blocked for t in holders.values()) for peer, holders in types.items()}
+        ranked = sorted((peer for peer, count in counts.items() if count),
+                        key=lambda peer: (not (code in limit_codes and peer in limit_codes), -counts[peer], peer))
+        page = ranked[:limit]
+        source += " AND p.code IN (" + ",".join("?" for _ in page) + ")"
+        params += tuple(page)
+    sql = "SELECT p.*,s.name" + source + RELATION_ORDER
+    matches = _relation_rows(conn, sql, params) if limit is not None else conn.execute(RELATIONS_SQL + sql, params)
     for row in matches:
+        category = (types[row["code"]][row["holder_key"]] if limit is not None
+                    else classify_holder(row["holder_key"], row["holder_type"]))
+        if limit is not None and category in blocked:
+            continue
         peer = peers.setdefault(row["code"], {"code": row["code"], "name": row["name"], "holders": {},
                     "same_day_limit_up": code in limit_codes and row["code"] in limit_codes})
-        holder = peer["holders"].setdefault(row["holder_key"], {"name": row["holder_name"], "type": row["holder_type"],
+        holder = peer["holders"].setdefault(row["holder_key"], {"name": row["holder_name"], "type": category,
                            "reports": [], "relations": [], "own_relations": own[row["holder_key"]]})
         if row["kind"] in REPORTS:
             holder["reports"].append({"scope": row["kind"], "date": row["report_date"],
                                       "holding_shares": row["holding_shares"], "holding_ratio": row["holding_ratio"]})
         else:
-            holder["type"] = row["holder_type"]
+            holder["type"] = category
             holder["relations"].append({"kind": row["kind"], "via_name": row["via_name"], "source_url": row["source_url"]})
     rows = []
     for peer in peers.values():
@@ -329,16 +465,13 @@ def stock_view(conn, code, *, day=None, include_live=True, now=None):
             _last_coverage = (token, totals)
     coverage, control_coverage, requested = totals
     return {"code": code, "name": stock["name"] if stock else code, "profiles": profiles,
-            "own_holders": own_holders, "rows": rows, "total": len(rows), "control_owners": controls,
-            "control_status": settings.get("control_owner_status", "empty"),
-            "control_checked": conn.execute("SELECT 1 FROM stock_control_profiles WHERE code=?", (code,)).fetchone() is not None,
-            "control_coverage": control_coverage,
+            "own_holders": own_holders, "rows": rows, "total": len(rows) if limit is None else len(types),
+            **({"filtered_total": len(ranked)} if limit is not None else {}), **stock_control_view(conn, code, settings),
+            "control_coverage": control_coverage, "coverage": coverage, "requested": requested,
             "status": settings.get("shareholder_status", "empty"), "source": SOURCE, "scope_note": SCOPE_NOTE,
             "date": day, "date_status": "confirmed" if confirmed else "provisional" if pool else "unavailable",
             "date_fetched_at": confirmed[0] if confirmed else pool["fetched_at"] if pool else None,
-            "date_stale": bool(pool and current - datetime.fromisoformat(pool["fetched_at"]) > timedelta(minutes=3)),
-            "coverage": coverage,
-            "requested": requested}
+            "date_stale": bool(pool and current - datetime.fromisoformat(pool["fetched_at"]) > timedelta(minutes=3))}
 
 
 if __name__ == "__main__":

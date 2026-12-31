@@ -77,10 +77,11 @@
 
   function sampleRow(row, label) {
     const link = day => day ? `<a href="/?date=${day}" target="_blank" rel="noopener" title="新标签页查看当日梯队">${dateLabel(day)}</a>` : "—";
-    const peerInfo = row.peer_count && judged(row) ? `<small>同梯队晋级 ${row.peer_hits} / ${row.peer_count}</small>` : "";
+    const peerInfo = row.peer_count && judged(row) ? `<details class="mv-preview-peers"><summary>同梯队晋级 ${row.peer_hits} / ${row.peer_count}</summary>
+        <div>${row.peers.map(peer => `<button type="button" class="mv-stock" data-stock-code="${peer.code}" data-preview-date="${row.date}" data-stock-name="${escapeHTML(peer.name)}">${escapeHTML(peer.name)}<small>${peer.code} · ${peer.hit ? "晋级" : "未晋级"}</small></button>`).join("")}</div></details>` : "";
     const name = escapeHTML(row.name);
-    return `<tr><td>${link(row.date)}</td><td><button type="button" class="mv-stock" data-stock-code="${row.code}"
-      data-stock-name="${name}" title="查看 ${name} 的个股详情">${name}<small>${row.code}</small></button></td>
+    return `<tr><td>${link(row.date)}</td><td><button type="button" class="mv-stock" data-preview-date="${row.date}" data-stock-code="${row.code}"
+      data-stock-name="${name}" title="查看 ${name} 的股票速览">${name}<small>${row.code}</small></button></td>
       <td>${escapeHTML(row.evidence)}${peerInfo}</td>
       <td>${link(row.check_date)}</td>
       <td><b data-outcome="${row.result}">${label}</b><small>${escapeHTML(row.detail)}</small></td></tr>`;
@@ -146,7 +147,7 @@
     const action = button.dataset;
     if ("refresh" in action) return void load();
     if (action.source === "reset") return change(preset, "60");
-    if (action.stockCode) return chooseStock({code: action.stockCode, name: action.stockName});
+    if (action.stockCode) return openStockPreview({code: action.stockCode, name: action.stockName}, action.previewDate);
     if ("bucket" in action) {
       bucket = action.bucket === bucket ? "" : action.bucket;
       for (const bar of mount.querySelectorAll(".mv-bars button")) bar.setAttribute("aria-pressed", String(bar.dataset.bucket === bucket));

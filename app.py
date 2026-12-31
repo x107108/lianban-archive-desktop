@@ -44,6 +44,7 @@ FONT_ASSETS = {"/fonts/NotoSansSC-Common.woff2", "/fonts/NotoSansSC-VF.woff2", "
 IMAGE_ASSETS = {"/images/title-companions.jpg"}
 EBK_EXPORT_ROUTE = "/api/export/industry-ebk"
 EBK_EXPORT_LIMIT = 4 * 1024 * 1024
+STOCK_STRONG_LINKS_ROUTE = "/api/stock-strong-links"
 
 
 def valid_day(value):
@@ -61,6 +62,7 @@ def query_etag(db_path, request_path):
     archive_routes = ("/api/stock", "/api/comparison", "/api/date", "/api/blacklist", "/api/tags",
                       "/api/tag-stocks", "/api/stock-tags", "/api/stock-note", "/api/stock-shareholders",
                       "/api/shareholder-alerts", "/api/seven-boards", "/api/announcement", "/api/site-links",
+                      "/api/stock-control-owners", "/api/stock-owner-stocks",
                       "/api/stocks", "/api/date/sector", "/api/model-validation")
     if route not in archive_routes + minute_routes or str(db_path) == ":memory:":
         return None
@@ -263,6 +265,18 @@ def read_api(server, path):
         if not day or not 1 <= len(codes) <= 12 or any(not re.fullmatch(r"[0-9]{6}", code) for code in codes):
             raise ValueError("请选择交易日并输入 1 至 12 个六位证券代码")
         return abnormal.measure(day, codes, refresh=refresh)
+    if parsed.path == STOCK_STRONG_LINKS_ROUTE:
+        if not editable or not isinstance(server, LocalServer):
+            return None
+        import stock_strong_links
+        with closing(request_connection(server)) as conn:
+            day = valid_day(arg("date")) if arg("date") else None
+            if day and not arg("code"):
+                return stock_strong_links.date_matches(conn, day)
+            result = stock_strong_links.view(conn, arg("code"))
+            if day:
+                stock_strong_links.attach_cards(conn, server.db_path, day, result)
+            return result
     if parsed.path == "/api/date/market-caps":
         if not editable:
             return None
@@ -328,12 +342,33 @@ def read_api(server, path):
             server.concept_refresher.maybe_refresh()
         if hasattr(server, "convertible_bond_refresher"):
             server.convertible_bond_refresher.maybe_refresh()
+    if parsed.path == "/api/stock-shareholders":
+        limit = arg("limit")
+        if limit and not re.fullmatch(r"[1-9][0-9]*", limit):
+            raise ValueError("股东关联展示数量应为正整数")
+        # The local archive is initialized on startup. Avoid schema checks on hover
+        # and read both the ranking and its details from the same snapshot.
+        if isinstance(server, LocalServer):
+            conn = sqlite3.connect(server.db_path.as_uri() + "?mode=ro", uri=True)
+            conn.row_factory = sqlite3.Row
+        else:
+            conn = db.connect(server.db_path)
+        with closing(conn):
+            conn.execute("BEGIN")
+            return shareholders.stock_view(conn, arg("code"), day=valid_day(arg("date")) if arg("date") else None,
+                                           include_live=editable, limit=int(limit) if limit else None,
+                                           blocked=frozenset(filter(None, arg("blocked").split(","))) if limit else ())
     with closing(request_connection(server)) as conn:
         if parsed.path == "/api/stock-market-values":
             return market_values.stock_view(conn, arg("code"), valid_day(arg("date")), refresh=editable,
                                             archive_path=server.db_path, cache=getattr(server, "query_cache", None))
-        if parsed.path == "/api/stock-shareholders":
-            return shareholders.stock_view(conn, arg("code"), day=valid_day(arg("date")) if arg("date") else None, include_live=editable)
+        if parsed.path == "/api/stock-control-owners":
+            code = arg("code")
+            if not re.fullmatch(r"[0-9]{6}", code):
+                raise ValueError("请输入六位股票代码")
+            return {"code": code, **shareholders.stock_control_view(conn, code, db.get_settings(conn))}
+        if parsed.path == "/api/stock-owner-stocks":
+            return shareholders.owner_stock_view(conn, arg("code"), arg("name"), arg("scope"))
         if parsed.path == "/api/shareholder-alerts":
             return shareholders.date_alerts(conn, valid_day(arg("date")), include_live=editable)
         if parsed.path == "/api/announcement":
@@ -388,6 +423,7 @@ def read_api(server, path):
                                         "manage_tags": editable, "limit_down": editable, "limit_broken": editable, "abnormal": editable}
             if isinstance(server, LocalServer):
                 metadata["capabilities"]["personal_preferences"] = True
+                metadata["capabilities"]["stock_strong_links"] = editable
                 metadata["capabilities"]["local_ebk_export"] = True
             if getattr(server, "storage_config", None):
                 metadata["capabilities"]["local_storage"] = True
@@ -445,7 +481,7 @@ def read_api(server, path):
                     server.suspension_refresher.maybe_refresh_cycles(peer)
                 return db.stock_pair_comparison(conn, code, peer, start, end, settings,
                                                 exclude_st=exclude_st == "1", exclude_gem=exclude_gem == "1", exclude_bse=exclude_bse == "1")
-            result = db.stock_view(conn, code, start, end)
+            result = db.stock_view(conn, code, start, end, compact=arg("compact") == "1")
             result["range_mode"] = "archive"
             if editable and hasattr(server, "suspension_refresher"):
                 result["cycle_verification_pending"] = server.suspension_refresher.maybe_refresh_cycles(code)
@@ -577,6 +613,10 @@ class Handler(SimpleHTTPRequestHandler):
         if not parsed.path.startswith("/api/"):
             if parsed.path in ("/", "/index.html", "/archive.js", "/archive.css", "/styles.css", "/boardui-home.css", "/ui-theme.js", "/app.js",
                                "/model-validation.js", "/model-validation.css",
+                               "/stock-preview.css", "/stock-preview.js", "/preview-groups.js", "/preview-holders.js",
+                               "/stock-strong-links.css", "/stock-strong-links.js",
+                               "/stock-preview-history.css", "/stock-preview-history.js",
+                               "/stock-preview-rounds.css", "/stock-preview-rounds.js",
                                "/intraday-compare.css", "/intraday-compare.js", "/abnormal.css", "/abnormal.js",
                                "/trading-calendar.css", "/trading-calendar.js", "/personal-preferences.js", "/favicon.ico") or parsed.path in FONT_ASSETS | IMAGE_ASSETS:
                 return super().do_GET()
@@ -759,6 +799,8 @@ class LocalHandler(Handler):
         path = urlparse(self.path).path
         if path in ("/api/settings/storage", "/api/settings/industry-ebk"):
             return self.local_settings(path)
+        if path == STOCK_STRONG_LINKS_ROUTE and not self.is_local_request():
+            return self.reply({"error": "请从本地网站查看强关联。"}, 403)
         if not path.startswith("/api/"):
             return super().do_GET()
         with self.server.data_request() as allowed:
@@ -770,6 +812,8 @@ class LocalHandler(Handler):
 
     def do_POST(self):
         path = urlparse(self.path).path
+        if path == STOCK_STRONG_LINKS_ROUTE and (not self.is_local_request() or getattr(self.server, "read_only", False)):
+            return self.reply({"error": "请从本地网站编辑强关联。"}, 403)
         if path.startswith("/api/intraday/") and not self.is_local_request():
             return self.reply({"error": "请从本地网站补采分时。"}, 403)
         if path == EBK_EXPORT_ROUTE + "/directory":
@@ -782,11 +826,37 @@ class LocalHandler(Handler):
             if allowed:
                 if path == "/api/settings/preferences":
                     return self.local_settings(path)
-                if (self.server.storage_config and path in ("/api/stock-note", "/api/tier-note", "/api/stock-tags")
+                if (self.server.storage_config and path in ("/api/stock-note", "/api/tier-note", "/api/stock-tags", STOCK_STRONG_LINKS_ROUTE)
                         and self.headers.get("X-Archive-Id") != self.server.storage_id):
                     return self.reply({"error": "数据目录已切换，请保留草稿并刷新页面后再编辑。", "storage_changed": True}, 409)
+                if path == STOCK_STRONG_LINKS_ROUTE:
+                    return self.save_stock_strong_links()
                 return super().do_POST()
             return self.reply({"error": "正在切换数据目录，请稍后重试。"}, 503)
+
+    def save_stock_strong_links(self):
+        if self.headers.get("Content-Type", "").split(";", 1)[0].strip() != "application/json":
+            return self.reply({"error": "请使用 JSON 提交强关联。"}, 415)
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 65536:
+                return self.reply({"error": "强关联内容大小无效。"}, 413)
+            data = json.loads(self.rfile.read(length))
+            if not isinstance(data, dict):
+                raise ValueError("强关联内容格式无效")
+            import stock_strong_links
+            day = valid_day(data["date"]) if data.get("action") == "add" and "date" in data else None
+            with closing(request_connection(self.server)) as conn:
+                result = stock_strong_links.mutate(conn, data)
+                if day:
+                    stock_strong_links.attach_cards(conn, self.server.db_path, day, result)
+                return self.reply(result)
+        except db.NoteConflictError as exc:
+            return self.reply({"error": str(exc)}, 409)
+        except (ValueError, UnicodeError) as exc:
+            return self.reply({"error": str(exc)}, 400)
+        except sqlite3.Error:
+            return self.reply({"error": "暂时无法保存强关联，请稍后重试。"}, 500)
 
     def local_settings(self, path):
         personal = path == "/api/settings/preferences"
@@ -831,10 +901,13 @@ class LocalHandler(Handler):
 
 
 def initialize_archive(path):
+    import stock_strong_links
+
     with closing(db.connect(path)) as conn:
         settings = db.get_settings(conn)
         db.set_settings(conn, range_start=settings["range_start"], range_end=settings["range_end"])
         seven_revisions.install(conn)
+        stock_strong_links.install(conn)
         install_revisions(conn)
         install_summary_revisions(conn)
     minute = intraday.store_path(path)

@@ -13,6 +13,9 @@ globalThis.PersonalPreferences = (() => {
     search_default_sort: "limit-up-archive.search-default-sort.v1",
     deferred_industry_columns: "limit-up-archive.deferred-industry-columns.v1",
     relation_height: "limit-up-archive.relation-height.v1",
+    stock_preview_tab: "limit-up-archive.stock-preview-tab.v1",
+    stock_preview_clue_tab: "limit-up-archive.stock-preview-clue-tab.v1",
+    stock_preview_holder_tab: "limit-up-archive.stock-preview-holder-tab.v1",
     shareholder_blocked_types: "limit-up-archive.shareholder-blocked-types.v1",
     ...Object.fromEntries(filterKeys.map(key => [key, "limit-up-archive.stock-filter." + key])),
   };
@@ -52,6 +55,7 @@ globalThis.PersonalPreferences = (() => {
     }
     try {
       const value = JSON.parse(raw);
+      if (key.startsWith("stock_preview_")) return typeof value === "string" ? value : undefined;
       if (key === "search_default_sort") return value === "time" || value === "subgroup" ? value : undefined;
       if (key === "deferred_industry_columns") {
         return value && typeof value === "object" && !Array.isArray(value) && Object.entries(value).every(([scope, labels]) =>
