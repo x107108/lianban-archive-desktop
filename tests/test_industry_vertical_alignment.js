@@ -4,6 +4,12 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const source = fs.readFileSync(path.join(__dirname, "../web/app.js"), "utf8");
+// The independent broken-board and limit-down columns have no vertical layout class.
+const css = fs.readFileSync(path.join(__dirname, "../web/boardui-home.css"), "utf8");
+assert.ok(/\.industry-board\{[^}]*--matrix-stock-gap:8px/.test(css), "all industry boards share the 8px stock gap");
+assert.ok(/\.industry-board \.matrix-cell\{[^}]*row-gap:var\(--matrix-stock-gap\)/.test(css), "separate headings from cards");
+assert.ok(/\.matrix-cell :is\(\.matrix-tag-subgroup,\.industry-stock-list\)\{[^}]*row-gap:var\(--matrix-stock-gap\)/.test(css), "separate cards in independent lists and subgroups");
+
 const context = vm.createContext({});
 const alignStart = source.indexOf("function alignVerticalIndustryRow(");
 assert.ok(alignStart >= 0, "the date matrix exposes its row alignment function");

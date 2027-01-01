@@ -171,7 +171,7 @@ body.boardui-preview { --font-inter: var(--font); }
   .grouping-switch button { display: inline-flex; align-items: center; justify-content: center; border-radius: 7px; color: var(--color-text-secondary); padding: 0 12px; }
   .grouping-switch button[aria-pressed=true] { background: var(--surface); color: var(--color-text-primary); box-shadow: var(--shadow-card); }
   .industry-board-summary { padding: 16px 24px 12px; color: var(--color-text-secondary); }
-  .industry-board { container-type: inline-size; padding: 0 16px 20px; }
+  .industry-board { --matrix-stock-gap: 8px; container-type: inline-size; padding: 0 16px 20px; }
   .board-comparison { gap: 16px; }
   .board-height-section { background: var(--color-background-secondary-default); box-shadow: none; border: 1px solid var(--line); border-radius: 16px; }
   .board-group-section { padding-block-start: var(--matrix-gap); }
@@ -301,6 +301,10 @@ body.boardui-preview { --font-inter: var(--font); }
   .matrix-above-tier.is-empty { background: var(--color-background-secondary-default); color: var(--color-text-secondary); }
   .matrix-cell-empty, .matrix-cell-empty .matrix-cell-header { background: transparent; border-color: var(--line); color: var(--color-text-tertiary); }
   .matrix-empty { color: var(--color-foreground-icon-quaternary); }
+  /* Independent columns use flex gaps. Aligned columns place the same cards on the subgrid. */
+  .matrix-cell :is(.matrix-tag-subgroup, .industry-stock-list) {
+    display: flex; flex-direction: column; row-gap: var(--matrix-stock-gap);
+  }
   @supports (grid-template-rows: subgrid) {
     .board-matrix-row.matrix-row-aligned {
       grid-template-rows: repeat(var(--matrix-vertical-row-count), max-content);
@@ -308,7 +312,7 @@ body.boardui-preview { --font-inter: var(--font); }
     }
     .matrix-row-aligned > .matrix-cell {
       position: relative; display: grid; grid-row: 1 / -1;
-      grid-template-rows: subgrid; row-gap: var(--matrix-stock-gap);
+      grid-template-rows: subgrid;
     }
     .matrix-row-aligned > .matrix-cell > .matrix-cell-header { grid-row: 1; }
     .matrix-row-aligned > .matrix-cell-empty > .matrix-empty { grid-row: 2 / -1; align-self: start; }
@@ -318,11 +322,11 @@ body.boardui-preview { --font-inter: var(--font); }
   @supports not (grid-template-rows: subgrid) {
     .industry-board-vertical .matrix-tag-subgroup { position: relative; }
   }
-  .industry-board-vertical { --matrix-stock-gap: 8px; }
-  .industry-board-vertical .matrix-cell {
+  .industry-board .matrix-cell {
+    row-gap: var(--matrix-stock-gap);
     border: 0; overflow: visible; background: transparent;
   }
-  .industry-board-vertical .matrix-cell > .matrix-cell-header {
+  .industry-board .matrix-cell > .matrix-cell-header {
     border: 1px solid var(--line); border-radius: 12px;
   }
   /* Horizontal rows share the stock renderer, but the table owns their edges. */
