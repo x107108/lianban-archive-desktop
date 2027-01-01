@@ -24,7 +24,7 @@ def stock(first="09:30:45", **changes):
 class FirstSealTests(unittest.TestCase):
     def setUp(self):
         self.path = Path(__file__).parent / "test-data" / uuid4().hex / "archive.sqlite3"
-        self.enterContext(patch.object(db, "now_iso", return_value=DAY + "T14:00:00+08:00"))
+        self.now = self.enterContext(patch.object(db, "now_iso", return_value=DAY + "T14:00:00+08:00"))
 
     def test_dated_quote_and_verified_turnover_align_all_uses_of_first_seal(self):
         fields = [""] * 49
@@ -63,6 +63,67 @@ class FirstSealTests(unittest.TestCase):
             data = model_validation.view(conn, self.path, "afternoon-first", "all")
             self.assertIn("13:55:27", data["samples"][0]["evidence"])
             self.assertEqual(conn.execute("SELECT first_time FROM events").fetchone()[0], "09:30:45")
+
+    def test_historical_floor_trade_excluded_from_morning_in_all_views(self):
+        day, code = "2026-12-31", "000573"
+        self.now.return_value = "2027-01-01T10:00:00+08:00"
+        raw = stock(code=code, close=7.82, last_time="14:13:00")
+        with closing(db.connect(self.path)) as conn:
+            db.set_settings(conn, range_start=day, range_end=day, calendar_dates=[day])
+            db.save_day(conn, day, [raw], "fixture")
+            # A fresh installation may have no minute database yet.
+            samples = model_validation.view(conn, self.path, "afternoon-first", "20")["samples"]
+            self.assertIn("13:55:27", samples[0]["evidence"])
+            self.assertEqual(conn.execute("SELECT first_time FROM events").fetchone()[0], "09:30:45")
+        self.assertEqual(intraday.overview(self.path, day)["rows"][0]["first_time"], "13:55:27")
+        self.assertEqual(intraday.stock_view(self.path, day, code)["stock"]["first_time"], "13:55:27")
+        result = timeline.rank_date_leaders([raw], None, {"exact_date": True, "stocks": {}},
+                                            {code: 6.66}, archive_path=self.path, day=day)
+        self.assertFalse(result["morning"]["rows"])
+        corrected = result["afternoon"]["rows"][0]
+        self.assertEqual((corrected["first_time"], corrected["last_time"]), ("13:55:27", "14:13:00"))
+        self.assertEqual(raw["first_time"], "09:30:45")
+
+    def test_historical_opening_review_keeps_minute_precision_and_requires_a_match_to_rank(self):
+        day, code = "2026-12-29", "605255"
+        self.now.return_value = "2027-01-01T10:00:00+08:00"
+        raw = stock(None, code=code, close=27.10, last_time="14:52:02")
+        clocks = {code: {"first_time": "09:25:02", "close": 27.10}}
+        with closing(db.connect(self.path)) as conn:
+            db.set_settings(conn, range_start=day, range_end=day, calendar_dates=[day])
+            db.save_day(conn, day, [raw], "fixture")
+        with closing(intraday.connect(intraday.store_path(self.path))) as conn, conn:
+            conn.execute("INSERT INTO seal_times VALUES (?,?,?,?,?)", (day, json.dumps(clocks), "fixture", day, ""))
+        corrected = intraday.overview(self.path, day)["rows"][0]
+        self.assertEqual((corrected["first_time"], corrected["disputed_first_time"]), ("10:04", "09:25:02"))
+        self.assertEqual(corrected["first_time_available_at"], "15:00:00")
+        self.assertEqual(timeline.rank_session_leaders([corrected], {})["morning"]["auction_missing"], 1)
+        with closing(intraday.connect(intraday.store_path(self.path))) as conn, conn:
+            opening = json.dumps([dict(time="09:25", price=22.18, volume=860300)])
+            conn.execute("INSERT INTO auctions VALUES (?,?,?,?,'','','','')", (day, code, "match_only", opening))
+        with closing(db.connect(self.path)) as conn:
+            samples = model_validation.view(conn, self.path, "morning-first", "20")["samples"]
+            self.assertIn("10:04", samples[0]["evidence"])
+        self.assertEqual(timeline.cached_seal_times(self.path, day)["stocks"], clocks)
+        row = dict(raw, first_time="09:25:02")
+        # A high below the upper limit two seconds into the minute does not rule out a later seal in it.
+        first_seal.verify(self.path, day, [row], checks={code: {"below_upper_at": "10:04:02"}})
+        self.assertEqual(row["first_time"], "10:04")
+        row = dict(raw, first_time="09:25:02")
+        first_seal.verify(self.path, day, [row], matches={code: 24.64})
+        self.assertEqual(row["first_time"], "09:25:02")
+
+    def test_historical_checks_require_the_original_clock_price_and_session(self):
+        day, code = "2026-12-31", "000573"
+        for session, changes, options in [
+                ("2026-12-30", {}, {}), (day, {"close": 7.83}, {}),
+                (day, {"first_time": "13:55:28"}, {}), (day, {"stock_type": "broken"}, {}),
+                (day, {}, {"cutoff": "14:59:59"}),
+                (day, {}, {"checks": {code: {"trades": {"09:30:45": 7.82}}}})]:
+            row = dict(stock(code=code, close=7.82), **changes)
+            original = row.copy()
+            first_seal.verify(self.path, session, [row], **options)
+            self.assertEqual(row, original)
 
     def test_review_uses_independent_evidence_and_excludes_preclose(self):
         review = dict(disputed_time="09:25:02", lower_price=9, upper_price=11, minute="10:04",

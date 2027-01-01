@@ -425,10 +425,13 @@ def overview(archive_path, day=None, *, include_live=False, picker=False):
         if day and day not in dates:
             raise ValueError("该日期不在项目已知交易日历中，请选择交易日")
         selected = day or (dates[0] if dates else None)
-        events = {r["code"]: dict(r) for r in conn.execute("SELECT date,code,name,boards,close,pct_change,first_time,last_time,market,industry FROM events WHERE date=?", (selected,))}
+        events = {r["code"]: dict(r) for r in conn.execute("SELECT date,code,name,boards,close,pct_change,first_time,last_time,open_times,market,industry FROM events WHERE date=?", (selected,))}
         snapshot = live_pool.snapshot(conn, selected) if include_live else None
         if snapshot:
             events = {r["code"]: dict(r) for r in snapshot["records"]}
+        if events:
+            import intraday_timeline
+            intraday_timeline.enrich_seal_times(archive_path, selected, events.values())
         members = {r["code"]: {"date": selected, "boards": 0, "industry": None,
                                **{k: r[k] for k in ("code", "name", "market")}}
                    for r in universe} if selected else {}

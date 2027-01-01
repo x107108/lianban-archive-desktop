@@ -199,10 +199,9 @@ def trigger(candidates, days, limit, *, price, reference, index_price, bound, ne
     trade_price = target.quantize(TICK, rounding=rounding)
     if trade_price < TICK:
         return None
-    displayed_target = target if next_session else trade_price
-    space = (displayed_target - price) / reference * 100
+    space = (trade_price - price) / reference * 100
     return {"days": days, "rule": f"{days}日{limit}%", "start_date": start,
-            "price": float(trade_price), "pct": round(float(percent(displayed_target, reference)), 2),
+            "price": float(trade_price), "pct": round(float(percent(trade_price, reference)), 2),
             "space": round(float(space), 2),
             "within_limit": None if bound is None else (trade_price <= bound if upward else trade_price >= bound),
             "reached": None if next_session else (price >= trade_price if upward else price <= trade_price)}

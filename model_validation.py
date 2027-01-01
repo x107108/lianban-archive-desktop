@@ -25,29 +25,26 @@ def _local_evidence(archive_path, pools):
     if not pools:
         return prices
     path = intraday.store_path(archive_path)
-    if not path.is_file():
-        return prices
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
-        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        start, end = min(pools), max(pools)
-        if "seal_times" in tables:
-            for day, encoded, source in conn.execute(
-                    "SELECT date,stocks_json,source FROM seal_times WHERE date BETWEEN ? AND ?", (start, end)):
-                if day in pools:
-                    timeline.apply_seal_times(pools[day].values(), {"stocks": json.loads(encoded), "source": source})
-        if "auctions" in tables:
-            prices = leader_auctions.matched_prices_between(conn, start, end)
-        reviews = first_seal.reviews(archive_path)
-        checks = {(day, code): {} for day in reviews if day in pools for code in reviews[day]}
-        if "first_seal_checks" in tables:
-            for day, code, data in conn.execute(
-                    "SELECT date,code,evidence FROM first_seal_checks WHERE date BETWEEN ? AND ?", (start, end)):
-                checks[day, code] = json.loads(data)
-        now = db.now_iso()
-        for (day, code), evidence in checks.items():
-            if code in pools.get(day, {}):
-                first_seal.check(pools[day][code], evidence, prices.get(day, {}).get(code),
-                                 reviews.get(day, {}).get(code, {}), now[11:19] if day == now[:10] else "23:59:59")
+    checks = defaultdict(dict)
+    if path.is_file():
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            start, end = min(pools), max(pools)
+            if "seal_times" in tables:
+                for day, encoded, source in conn.execute(
+                        "SELECT date,stocks_json,source FROM seal_times WHERE date BETWEEN ? AND ?", (start, end)):
+                    if day in pools:
+                        timeline.apply_seal_times(pools[day].values(), {"stocks": json.loads(encoded), "source": source})
+            if "auctions" in tables:
+                prices = leader_auctions.matched_prices_between(conn, start, end)
+            if "first_seal_checks" in tables:
+                for day, code, data in conn.execute(
+                        "SELECT date,code,evidence FROM first_seal_checks WHERE date BETWEEN ? AND ?", (start, end)):
+                    checks[day][code] = json.loads(data)
+    reviews = first_seal.reviews(archive_path)
+    for day in pools.keys() & (checks.keys() | reviews.keys() | first_seal.HISTORICAL_CHECKS.keys()):
+        first_seal.verify(archive_path, day, pools[day].values(), matches=prices.get(day, {}),
+                          checks=checks[day], notes=reviews.get(day, {}))
     return prices
 
 

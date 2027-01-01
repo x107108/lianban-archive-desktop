@@ -13,6 +13,24 @@ import intraday
 import intraday_sources
 
 
+# Independently reconciled, dated market observations. Apply only to the
+# original disputed clock after the close. Keep minute-only reports as minutes.
+HISTORICAL_CHECKS = {
+    "2026-12-29": {"605255": {
+        "disputed_time": "09:25:02", "lower_price": 22.18, "upper_price": 27.10,
+        "opening": 22.18, "minute": "10:04",
+        # The first upper print and 63,192 cumulative lots match the seal report.
+        # https://www.stcn.com/article/detail/4399503.html
+        "source": "通达信历史成交与证券时报·数据宝封单记录（精确到分钟）",
+    }},
+    "2026-12-31": {"000573": {
+        "disputed_time": "09:30:45", "lower_price": 6.40, "upper_price": 7.82,
+        "trades": {"09:30:45": 6.40, "13:55:27": 7.82},
+        "receipt": "13:55:27", "received_at": "13:57:00",
+    }},
+}
+
+
 def reviews(archive):
     """Only independently reviewed clock records belong in this installation's supplement."""
     path = Path(archive).with_name("first_seal_reviews.json")
@@ -67,7 +85,7 @@ def check(stock, evidence, match, review, cutoff="23:59:59"):
                 and review.get("upper_price") == upper and review.get("source")
                 and regular_time(minute) and len(minute) == 5 and first[:5] < minute
                 and (not last or minute <= last[:5]) and (not hit or minute <= hit[:5])
-                and not (confirmed and hit[:5] == minute) and (not disproved or minute > below[:5])):
+                and not (confirmed and hit[:5] == minute) and (not disproved or minute >= below[:5])):
             stock.update(first_time=minute, clock_source=review["source"], first_time_available_at="15:00:00")
             return
     if confirmed:
@@ -86,22 +104,37 @@ def read_checks(archive, day):
             "SELECT code,evidence FROM first_seal_checks WHERE date=?", (day,))}
 
 
-def verify(archive, day, rows, *, cutoff=None, matches=None):
-    checks = read_checks(archive, day)
-    notes = reviews(archive).get(day, {})
-    if not checks and not notes:
+def verify(archive, day, rows, *, cutoff=None, matches=None, checks=None, notes=None):
+    """Batch rankings pass their preloaded checks so all views use the same evidence."""
+    if checks is None:
+        checks = read_checks(archive, day)
+    if notes is None:
+        notes = reviews(archive).get(day, {})
+    if not checks and not notes and day not in HISTORICAL_CHECKS:
         return
     if cutoff is None:
         now = db.now_iso()
         cutoff = now[11:19] if now[:10] == day else "23:59:59"
+    history = HISTORICAL_CHECKS.get(day, {}) if cutoff >= "15:00:00" else {}
     for row in rows:
         code = row["code"]
-        if code not in checks and code not in notes:
+        evidence = checks.get(code, {})
+        note = notes.get(code, {})
+        record = history.get(code)
+        if (record and row.get("first_time") == record["disputed_time"]
+                and row.get("close") == record["upper_price"]
+                and evidence.get("lower_price", record["lower_price"]) == record["lower_price"]):
+            # Never replace a local observation at the same second or a later source correction.
+            prints = record.get("trades", {}) | evidence.get("trades", {})
+            evidence = {**record, **evidence, "trades": prints}
+            if not note and "minute" in record:
+                note = record
+        if not evidence and not note:
             continue
         if matches is None:
             import leader_auctions
             matches = leader_auctions.cached_prices(archive, day)
-        check(row, checks.get(code, {}), matches.get(code), notes.get(code, {}), cutoff)
+        check(row, evidence, matches.get(code), note, cutoff)
 
 
 def _floor_quotes(day, pool):

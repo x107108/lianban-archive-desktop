@@ -39,8 +39,25 @@ class AbnormalQuoteTests(unittest.TestCase):
         self.assertEqual(result["today"]["pct"], 9.98)
         self.assertEqual(result["today"]["space"], 19.96)
         self.assertTrue(result["today"]["within_limit"])
-        self.assertEqual(result["next"]["space"], 34.59)
+        self.assertEqual(result["next"]["price"], 26.47)
+        self.assertEqual(result["next"]["pct"], 34.64)
+        self.assertEqual(result["next"]["space"], 34.64)
         self.assertEqual(result["next"]["start_date"], "2026-11-19")
+
+    def test_next_session_change_and_distance_use_the_quoted_price(self):
+        for start, days, limit, base, index_base, close, expected_price, expected_change in [
+                ("2026-11-27", 30, 200, "11.24", "1981.3865", "33.04", 34.29, 3.78),  # 电科网安
+                ("2026-12-21", 10, 100, "5.07", "2129.2305", "7.82", 10.03, 28.26),  # 粤宏远Ａ
+                ("2026-12-30", 10, -50, "10.01", "2081.3615", "10.00", 5.00, -50.00)]:
+            with self.subTest(days=days, limit=limit):
+                result = quotes.trigger(
+                    [(start, Decimal(base), Decimal(index_base))],
+                    days, limit, price=Decimal(close), reference=Decimal(close),
+                    index_price=Decimal("2081.3615"), bound=None, next_session=True)
+                self.assertEqual(result["price"], expected_price)
+                self.assertEqual(result["pct"], expected_change)
+                self.assertEqual(result["space"], expected_change)
+                self.assertIsNone(result["reached"])
 
     def test_historical_session_ignores_current_quote_prices(self):
         with patch.object(quotes, "fetch_series", side_effect=series):

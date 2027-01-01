@@ -7,7 +7,7 @@
     "abnormal_daily.py": "b13430925f22d101a492a0e075a767a2e74d2879617d678a829e22e7beaa52cb",
     "abnormal_events.py": "1d73cd3520eb9ee88ed8d9bd2ab344db5b39da63d9f06d01f2ee4e0d91d4a568",
     "abnormal_feed.py": "780f11c05cf2ac0f63ac256509d2f51b1c2fb6690bd5a05e4e6b57ee314dca72",
-    "abnormal_quotes.py": "a73c229ccd6cb2a8cb2eec93ef1f8f06c6f4ac6bf06529276e06afd98da5b85d",
+    "abnormal_quotes.py": "800ba14a15614998f41d6cf8c6ba7ad2447b6b3c426901adfa2b36c133d15cb5",
     "app.py": "69d8ecaba95eab5db3e45e7f2baf4f13940fcc384cdb3fa954505aa33ec6a358",
     "app_version.py": "b96cf7196fe2080507bfb3d492c57e27b2cbffdc4edd2a2fa0a634dbdf5c6ef8",
     "backup_db.py": "541b45b764d721fbaed7a2ad6ca39d7936ef7c115d33f154967c1e054c71a914",
@@ -19,12 +19,12 @@
     "database.py": "5ddd14e37edb506cb2afd5541371d6033dd983c22ae0011c83977bbf1e9f207e",
     "docs/FREE-FLOAT.md": "b07ffde19ccbb84e361709cc13ffa7f2152f4ffa08dec528ae4b3df428bbf78d",
     "docs/SHAREHOLDER-TYPES.md": "357cdfcc757ff5a6bcc0273ecb3d5ec8bae7b36ad7f903fc316b23c560b08fa4",
-    "first_seal.py": "c53a3c0d085186d31f6376d1401c196da78170c26e181394525b56e1ce14ae7b",
+    "first_seal.py": "1997af33a32315553d5729bd7f2a344576016d2e87bfe62547d7e469cc3c3e1a",
     "historical_free_float.py": "06ce08f08b487153f54b6f94d48f214282e507d7a3f5fa79e80a4f8456adb64b",
     "import_manual.py": "f7ad15f1d39c0c2c6adff769a987290594c5f9348c770aa61b571e6f75635c77",
     "industry.py": "55bd06a133fa1a12758418523c301e37ef61c6377deba4f4aa6ae6c5f0d2f834",
     "industry_ebk_files.py": "2ab836e0696ac15a71522c53cd844bcbfb147c558026c0c0fe195a18852af4d0",
-    "intraday.py": "82b62fc1c45370320e97083949a307a5fc4fb19da8adc89819e33aac2209b2c6",
+    "intraday.py": "3f9c81217cf9bfce50e4e35c0e0d6989d3e6b6da0e1c848f1b2d830b25b1edca",
     "intraday_backfill.py": "c02c1497eb8ef8ca2c8329b8350dd2116f1bb1ec478b65bc0c13a94381f73f62",
     "intraday_comparison.py": "affedcca64ceae5fbc838b1f1839d1f590669eb9dba578135ddc6b7c3abae49a",
     "intraday_sectors.py": "b68aae0e5f0ee58689a68529ddeac78af02714f502a2e656c5961dc02989357c",
@@ -41,7 +41,7 @@
     "local_preferences.py": "53bfaf655e8f2fd553d46aa7baf35d98db319a78d97b134df29b49ff478b4f69",
     "local_storage.py": "d35a3eb6c11c3f6e023ce34e7b8dcca8b4a00c7ff4fa6f35eecadc1a1288bdfd",
     "market_values.py": "1b4b07fa364af40918fd5e477830d4f869a899664d301e2f45a9acbd2ae9fe6d",
-    "model_validation.py": "c336f87a60fa7149f977de2310c83c060659af3ec293b596209718a589ad8a03",
+    "model_validation.py": "b67c165f2174f9dd56a3b149b16a7546d6433d38639c5fd250cd5cae2b4558b0",
     "provider.py": "857b5b17c49a8e874b058bd932a4dff5bcce88b66009031c5b8b0eb1efe7fcdc",
     "provinces.py": "e3fc2108bd9ddea86f3c081a40cfc524ed58b1cdfd07a308d5e857348757b02c",
     "public_market.py": "399e71243345ef386e5120f803c05a06992fe93ec71abba3205152e65f3fa33b",
@@ -107,6 +107,10 @@
   "description": "Installable desktop distribution with data-directory preferences, signed-off public datasets, visitor import and independent update notices.",
   "published_tags_included": true,
   "authorized_adaptations": {
+    "abnormal_quotes.py": {
+      "source_sha256": "a73c229ccd6cb2a8cb2eec93ef1f8f06c6f4ac6bf06529276e06afd98da5b85d",
+      "reason": "Apply 9da1cc8 to derive next-session change and distance from the quoted trigger price."
+    },
     "app.py": {
       "source_sha256": "5ad2b348b5ac719af80f61769795da7c71f294553ee03f917c5ae0a55598cb9e",
       "reason": "Adapt selected right-hand stock preview features to the desktop edition while retaining its archive, preferences and update behavior."
@@ -327,5 +331,5 @@
       "reason": "Use the selected desktop layout and editing changes. Keep the standalone stock page, public controls and update notices without the local side panels."
     }
   },
-  "migration_scope": "The v2027.01.01 candidate shares the 8px title and card gaps across limit-up, broken-board and limit-down columns. Desktop v2026.12.31.1 adds the approved stock preview to v2026.12.31 (A1-A7, C1-C7, E1-E6, F3-F5, F8-F11, G1-G7). Retain standalone stock links, update notices, sector views and local-only personal data. No private records, research tools, other side panels or personal settings."
+  "migration_scope": "The v2027.01.01.1 candidate aligns first-seal verification across all views using two reviewed public observations and calculates next-session change from the tick-rounded trigger price. The v2027.01.01 candidate shares the 8px title and card gaps across limit-up, broken-board and limit-down columns. Desktop v2026.12.31.1 adds the approved stock preview to v2026.12.31 (A1-A7, C1-C7, E1-E6, F3-F5, F8-F11, G1-G7). Retain standalone stock links, update notices, sector views and local-only personal data. No private records, research tools, other side panels or personal settings."
 }
