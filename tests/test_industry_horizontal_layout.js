@@ -143,7 +143,9 @@ const renderSupplemental = (stocks, options) => context.renderIndustryColumns(st
   options.limitBroken ? {...row, boards: 0, stock_type: "broken"} : {...row, limit_down: true}), null, options);
 for (const options of supplemental) {
   const board = renderSupplemental(rows, options);
-  assert.doesNotMatch(board, /industry-board-(?:horizontal|vertical)/, "炸板、跌停保留原有分列布局");
+  assert.match(board, /class="industry-board industry-board-vertical"/, "炸板和跌停进入涨停卡片的跨列等高网格");
+  assert.match(board, /class="board-matrix-row"/);
+  assert.doesNotMatch(board, /matrix-tier-stocks/);
   const cells = new Map(Array.from(verticalCells(board), ([, group, html]) => [group, html]));
   for (const [active, other] of [[ai, quantum], [quantum, ai]]) {
     const card = cells.get(active).match(/<li\b[^>]*data-card-code="000001"[^>]*>[\s\S]*?<\/li>/)[0];

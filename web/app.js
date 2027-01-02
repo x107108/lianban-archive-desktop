@@ -3316,9 +3316,8 @@ function renderTierStockTable(label, bodies) {
   </tr></thead>${bodies}</table>`;
 }
 
-function dateIndustryLayout(limitDown) {
-  if (limitDown) return state.grouping === "industry" ? "" : "vertical";
-  return state.industryLayout === "horizontal" ? "horizontal" : "vertical";
+function dateIndustryLayout(supplemental) {
+  return !supplemental && state.industryLayout === "horizontal" ? "horizontal" : "vertical";
 }
 
 function industryCellTimeOrder(sortKey) {
@@ -3437,7 +3436,7 @@ function renderIndustryColumns(rows, dailyTagBoards = null, {compactLabel = "", 
   const boardLabel = limitBroken ? `按${groupingLabel}分组、组内按最后炸板时间排列的股票`
     : groupFirst ? `按${groupingLabel}分组、组内按${regional && limitDown ? "时间" : "板数从高到低"}排列的股票` : horizontal ? "按连板高度从高到低横向展示的股票" : `按${groupType}分列、按连板高度分行的股票`;
   const scrollLabel = horizontal ? "内容" : "分组";
-  return `<div class="industry-board-summary"><span><strong>${groupCount}</strong> 个${groupType} · ${stockTotal}<button type="button" class="button secondary small" data-export-industry-ebk aria-haspopup="dialog">导出 EBK 文件</button>${matchingMode ? `<span class="multi-tag-note"> · ${matchingHint}</span>` : ""}${mergeHint}${highlightNote}</span><div class="industry-board-controls"><span class="industry-scroll-hint">按住 Shift + 滚轮可左右滑动</span><button type="button" class="icon-button" data-industry-scroll="-1" aria-label="查看左侧${scrollLabel}">←</button><button type="button" class="icon-button" data-industry-scroll="1" aria-label="查看右侧${scrollLabel}">→</button></div></div>${aboveHints}<div class="industry-board${industryLayout ? ` industry-board-${industryLayout}` : ""}" role="region" aria-label="${boardLabel}" tabindex="0"><div class="board-comparison" style="--matrix-columns:${columns.length}${horizontal ? `;--matrix-tier-name-width:${nameWidth}px` : ""}">${sections}</div></div>`;
+  return `<div class="industry-board-summary"><span><strong>${groupCount}</strong> 个${groupType} · ${stockTotal}<button type="button" class="button secondary small" data-export-industry-ebk aria-haspopup="dialog">导出 EBK 文件</button>${matchingMode ? `<span class="multi-tag-note"> · ${matchingHint}</span>` : ""}${mergeHint}${highlightNote}</span><div class="industry-board-controls"><span class="industry-scroll-hint">按住 Shift + 滚轮可左右滑动</span><button type="button" class="icon-button" data-industry-scroll="-1" aria-label="查看左侧${scrollLabel}">←</button><button type="button" class="icon-button" data-industry-scroll="1" aria-label="查看右侧${scrollLabel}">→</button></div></div>${aboveHints}<div class="industry-board industry-board-${industryLayout}" role="region" aria-label="${boardLabel}" tabindex="0"><div class="board-comparison" style="--matrix-columns:${columns.length}${horizontal ? `;--matrix-tier-name-width:${nameWidth}px` : ""}">${sections}</div></div>`;
 }
 
 function toggleDeferredIndustryColumn(button) {
