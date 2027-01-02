@@ -10,6 +10,7 @@ import time
 from contextlib import closing
 
 import industry
+import exchange_calendar
 import concept_tags
 import registration
 from live_update import target_day
@@ -23,7 +24,7 @@ def weekdays(start: str, end: str) -> list[str]:
     day, finish = date.fromisoformat(start), date.fromisoformat(end)
     result = []
     while day <= finish:
-        if day.weekday() < 5:
+        if not exchange_calendar.is_closed(day):
             result.append(day.isoformat())
         day += timedelta(days=1)
     return result
@@ -73,19 +74,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--start", default=(date.fromisoformat(REQUEST_START) - timedelta(days=31)).isoformat(),
                         help="Include one month of warmup history before the archive range")
-    parser.add_argument("--end", default=target_day(),
-                        help="上海时间 15:30 后包含当天，此前截至昨天；避免归档尚未发布的当天来源池")
+    parser.add_argument("--end", help="默认截至上海时间 15:30 已收盘的最近交易日")
     parser.add_argument("--db", type=Path)
     parser.add_argument("--interval", type=float, default=0.8)
     parser.add_argument("--refresh", action="store_true", help="Explicitly re-fetch already validated days")
     args = parser.parse_args()
     valid_day(args.start)
-    valid_day(args.end)
-    if args.start > args.end or args.interval < 0.3:
+    if args.end is not None:
+        valid_day(args.end)
+    if (args.end is not None and args.start > args.end) or args.interval < 0.3:
         parser.error("开始日期不得晚于结束日期；请求间隔不得低于 0.3 秒")
     args.db = args.db or local_db_path()
     raw_dir = args.db.resolve().parent / "raw"
     conn = connect(args.db)
+    exchange_calendar.restore(conn)
+    if args.end is None:
+        args.end = target_day()
+        if args.start > args.end:
+            parser.error("开始日期不得晚于最近已收盘交易日")
     existing_settings = get_settings(conn)
     set_settings(conn, range_start=min(REQUEST_START, existing_settings["range_start"]),
                  range_end=max(REQUEST_END, existing_settings["range_end"], args.end),

@@ -152,6 +152,15 @@ class ArchiveTests(unittest.TestCase):
         stale = db.limit_down_view(self.conn, "2025-10-23", snapshot)
         self.assertTrue(all(r["first_board_date"] is None for r in stale["rows"] if r["boards"] != 1))
 
+    def test_live_limit_down_streak_crosses_the_new_year_market_break(self):
+        db.set_settings(self.conn, calendar_dates=["2026-12-30", "2026-12-31"])
+        snapshot = {"records": [event(boards=2)], "status": "provisional", "source": "test", "note": ""}
+        reopened = db.limit_down_view(self.conn, "2027-01-04", snapshot)
+        self.assertEqual(reopened["rows"][0]["first_board_date"], "2026-12-31")
+        # A missing session after the break still prevents inference.
+        gap = db.limit_down_view(self.conn, "2027-01-05", snapshot)
+        self.assertIsNone(gap["rows"][0]["first_board_date"])
+
     def test_st_filter_uses_historical_event_name_after_name_changes(self):
         self.save("2025-10-14", [event("000001", "ST旧名称", boards=2),
                                  event("600001", "历史普通股", boards=3),

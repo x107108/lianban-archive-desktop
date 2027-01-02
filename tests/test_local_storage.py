@@ -29,7 +29,7 @@ class LocalStorageTests(unittest.TestCase):
         self.patch(app.industry.Refresher, "maybe_refresh")
         self.patch(app.suspension.Refresher, "maybe_refresh")
         self.patch(app.suspension.Refresher, "maybe_refresh_cycles")
-        self.patch(app.live_update, "refresh")
+        self.patch(app.live_update.Refresher, "start")
         self.patch(app.live_pool, "refresh")
         self.patch(app.intraday_backfill.Refresher, "run")
         self.patch(app.leader_refresh.Refresher, "run")

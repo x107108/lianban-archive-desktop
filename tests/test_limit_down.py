@@ -283,6 +283,13 @@ class LimitDownTests(unittest.TestCase):
             fetch.assert_called_once()
             self.assertEqual(fetch.call_args.args[0], provider.POOL_URL)
 
+    def test_exchange_holiday_skips_live_and_historical_limit_down_quotes(self):
+        now = datetime.fromisoformat("2027-02-08T10:00:00+08:00")
+        with patch.object(limit_down, "_read", side_effect=AssertionError("unexpected holiday quote")):
+            for day in ("2027-01-01", "2027-02-08"):
+                with self.subTest(day=day):
+                    self.assertEqual(limit_down.snapshot(":memory:", day, now=now)["status"], "closed")
+
     def test_today_falls_back_to_ths_when_closing_archive_host_is_unavailable(self):
         day = "2026-11-30"
         with patch.object(limit_down, "_read", side_effect=[requests.Timeout("history timeout"), ths_payload(day)]) as fetch:

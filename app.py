@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, quote, urlencode, urlparse
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import database as db
+import exchange_calendar
 import app_version
 import industry
 import concept_tags
@@ -1073,6 +1074,8 @@ class LocalServer(ThreadingHTTPServer):
         import abnormal_daily
 
         path = self.db_path
+        with closing(db.connect_initialized(path)) as conn:
+            exchange_calendar.restore(conn)
         self.closing_speed_collector = closing_speed.Collector(path)
         self.industry_refresher = industry.Refresher(path)
         self.concept_refresher = concept_tags.Refresher(path)

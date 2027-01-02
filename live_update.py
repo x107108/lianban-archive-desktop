@@ -7,6 +7,7 @@ from pathlib import Path
 import threading
 
 import database as db
+import exchange_calendar
 
 CHECK_SECONDS = 5 * 60
 CLOSE_READY = time(15, 30)
@@ -23,7 +24,7 @@ def target_day(now=None):
     day = current.date()
     if current.time() < CLOSE_READY:
         day -= timedelta(days=1)
-    return day.isoformat()
+    return exchange_calendar.on_or_before(day).isoformat()
 
 
 def refresh(path=db.DEFAULT_DB, *, now=None, stop=None):
@@ -60,7 +61,12 @@ def refresh(path=db.DEFAULT_DB, *, now=None, stop=None):
         online_complete = False
         cursor = datetime.fromisoformat(start).date()
         finish = datetime.fromisoformat(end).date()
-        while cursor <= finish:
+        # A scheduled break adds no new index bars. Still retry any known archive gaps below.
+        # A seed repair can be newer than the last continuous calendar check.
+        caught_up = (through and through >= end and end in (settings.get("calendar_dates") or [])
+                     and exchange_calendar.is_closed(current.date())
+                     and conn.execute("SELECT 1 FROM days WHERE date=? AND status='ok'", (end,)).fetchone())
+        while cursor <= finish and not caught_up:
             if stop and stop.is_set():
                 return
             chunk_end = min(cursor + timedelta(days=365), finish)
@@ -191,8 +197,15 @@ class Refresher:
             self._thread.join()
 
     def _run(self):
+        calendar_hour = None
         while not self._stop.is_set():
             try:
+                now = datetime.now(db.TZ)
+                hour = now.replace(minute=0, second=0, microsecond=0)
+                if hour != calendar_hour:
+                    calendar_hour = hour
+                    with closing(db.connect_initialized(self.path)) as conn:
+                        exchange_calendar.refresh(conn, now.date())
                 refresh(self.path, stop=self._stop)
                 if self.on_update and not self._stop.is_set():
                     self.on_update()

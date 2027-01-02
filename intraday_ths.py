@@ -8,6 +8,7 @@ import re
 
 import requests
 
+import exchange_calendar
 import intraday
 
 
@@ -150,7 +151,7 @@ def minute_series(day, code):
         raise ValueError("请选择同花顺行业或概念指数代码")
     result = {"date": day, "source": SOURCE, "points": [], "status": "missing", "previous_close": None,
               "note": "同花顺公开分时未提供所选交易日的数据。"}
-    if selected.weekday() >= 5:
+    if exchange_calendar.is_closed(selected):
         return result
     market = "bk_" + code[3:]
     checked, errors = False, False

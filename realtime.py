@@ -9,6 +9,7 @@ import re
 import threading
 
 import database as db
+import exchange_calendar
 
 NOTE = "盘中暂定数据，每分钟更新；收盘确认前不计入历史、晋级和竞争胜负。"
 FIELDS = "date code name market industry boards close pct_change turnover first_time last_time open_times source".split()
@@ -16,6 +17,7 @@ FIELDS = "date code name market industry boards close pct_change turnover first_
 
 def initialize(path):
     with closing(db.connect(path)) as conn:
+        exchange_calendar.restore(conn)
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS realtime_pools (
                 date TEXT PRIMARY KEY, records_json TEXT NOT NULL, source TEXT NOT NULL,
@@ -190,7 +192,8 @@ def refresh(path, *, now=None, close_archive=False):
     today = current.date().isoformat()
     with closing(db.connect(path)) as conn:
         settings = state(conn)
-        active = current.weekday() < 5 and time(9, 30) <= current.time() < time(15, 30)
+        closed = exchange_calendar.is_closed(current.date())
+        active = not closed and time(9, 30) <= current.time() < time(15, 30)
         try:
             if active:
                 if settings.get("calendar_date") != today or not settings.get("trading_day"):
@@ -207,7 +210,7 @@ def refresh(path, *, now=None, close_archive=False):
             # Online edition confirms only new sessions, without rewriting existing history.
             pending = [r[0] for r in conn.execute("SELECT p.date FROM realtime_pools p WHERE p.date<=? AND NOT EXISTS "
                        "(SELECT 1 FROM days d WHERE d.date=p.date AND d.status='ok') ORDER BY p.date DESC", (today,))]
-            if close_archive and current.time() >= time(15, 30) and current.weekday() < 5 and not confirmed(conn, today):
+            if close_archive and current.time() >= time(15, 30) and not closed and not confirmed(conn, today):
                 if settings.get("calendar_date") != today or not settings.get("trading_day"):
                     days, _ = provider.trading_dates((current.date() - timedelta(days=14)).isoformat(), today,
                                                    raw_dir=Path(path).resolve().parent / "realtime-raw")

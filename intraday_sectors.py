@@ -7,6 +7,7 @@ import re
 import sqlite3
 
 import database as db
+import exchange_calendar
 import intraday
 import live_pool
 import tdx_minutes
@@ -233,7 +234,7 @@ def detail(archive_path, day, code, *, refresh=True):
     missing = f"{name}暂无所选日期的板块分时数据。"
     result = {"date": day, "stock": _member(member or {"code": code, "name": code}, provider), "source": source,
               "points": [], "previous_close": None, "status": "missing", "note": missing}
-    if not member or not refresh or selected > now.date() or selected.weekday() >= 5:
+    if not member or not refresh or selected > now.date() or exchange_calendar.is_closed(selected):
         if directory["status"] == "error":
             result.update(status="error", note=directory["note"])
         return result

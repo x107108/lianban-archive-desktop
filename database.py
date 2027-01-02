@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 from pypinyin import Style, lazy_pinyin
 
+import exchange_calendar
 from relationships import stock_relationships, stock_pair_comparison, confirmed_suspensions, observed_runs
 from provinces import PROVINCES, normalize_province
 from shareholder_types import classify_holder
@@ -1098,8 +1099,8 @@ def attach_first_board_dates(conn, day, rows, calendar, *, limit_down=False):
         # Infer native down streaks only from the exchange calendar. A live day can precede its calendar update.
         sessions = sorted(d for d in calendar if d < day)
         selected = date.fromisoformat(day)
-        prior_weekday = selected - timedelta(days=3 if selected.weekday() == 0 else 1)
-        covered = day in calendar or prior_weekday.isoformat() in sessions
+        prior_session = exchange_calendar.on_or_before(selected - timedelta(days=1))
+        covered = day in calendar or prior_session.isoformat() in sessions
         for row in rows:
             height = row["boards"]
             row["first_board_date"] = day if height == 1 else None

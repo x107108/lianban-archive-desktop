@@ -7,6 +7,7 @@ import logging
 import threading
 
 import database as db
+import exchange_calendar
 
 INTERVAL = 60
 NOTE = "盘中暂定数据，每分钟检查；涨停及连板高度可能变化，收盘确认后才计入历史、晋级和竞争统计。"
@@ -17,7 +18,7 @@ def polling_time(now=None):
     clock = current.time()
     # Retain minute checks through lunch, so a service started at noon can
     # immediately display the morning snapshot too.
-    return current.weekday() < 5 and time(9, 30) <= clock < time(15, 30)
+    return time(9, 30) <= clock < time(15, 30) and not exchange_calendar.is_closed(current.date())
 
 
 def next_check_at(now=None):
@@ -27,7 +28,7 @@ def next_check_at(now=None):
 
 def minute_refresh_due(day, fetched_at, *, now=None, on_minute_tick=False):
     current = (now or datetime.now(db.TZ)).astimezone(db.TZ)
-    if day != current.date().isoformat() or current.weekday() >= 5:
+    if day != current.date().isoformat() or exchange_calendar.is_closed(current.date()):
         return False
     if on_minute_tick:
         minute = current.replace(second=0, microsecond=0)
@@ -92,7 +93,7 @@ def metadata(conn, *, now=None, include_limit_ups=False):
               "stale": bool(pool and current - datetime.fromisoformat(pool["fetched_at"]) > timedelta(minutes=3))}
     # Allow a search before there is evidence of a trading session. Keep
     # this date out of the market calendar, minute charts and closing archive.
-    if current.weekday() < 5 and latest != today:
+    if latest != today and not exchange_calendar.is_closed(current.date()):
         news_at = current.replace(hour=9, minute=0, second=0, microsecond=0)
         if current < news_at:
             result["news_opens_in_ms"] = int((news_at - current).total_seconds() * 1000) + 1

@@ -100,6 +100,13 @@ class RealtimeTests(unittest.TestCase):
             self.assertEqual(realtime.metadata(conn)['status'],'error')
             self.assertEqual(realtime.metadata(conn)['count'],1)
 
+    def test_holiday_skips_both_live_and_closing_checks(self):
+        with patch.object(provider, "trading_dates") as index, patch.object(realtime, "fetch_pool") as pool:
+            for hour in (10, 16):
+                realtime.refresh(self.path, now=Clock.fromisoformat(f"2027-02-08T{hour}:00:00+08:00"), close_archive=True)
+            index.assert_not_called()
+            pool.assert_not_called()
+
     def test_server_closing_handoff_adds_only_new_confirmed_day(self):
         self.save()
         after=Clock.fromisoformat('2026-10-27T15:30:00+08:00')

@@ -9,6 +9,7 @@ from time import monotonic
 
 import requests
 
+import exchange_calendar
 import provider
 from database import market_for
 from live_update import CLOSE_READY
@@ -327,7 +328,7 @@ def snapshot(archive_path, day, *, include_live=True, now=None, cache_only=False
     today = current.date()
     if target > today:
         return _result("missing", note="该日期尚无跌停资料。")
-    if target.weekday() >= 5:
+    if exchange_calendar.is_closed(target):
         return _result("closed", note="该日期休市。")
     cache = None if str(archive_path) == ":memory:" else Path(archive_path).resolve().parent / "raw" / "limit_down" / f"{day}.json"
     saved = None

@@ -57,6 +57,27 @@ class LiveUpdateTests(unittest.TestCase):
             self.assertEqual(live_update.target_day(datetime.fromisoformat(moment)), "2026-10-14")
         self.assertEqual(live_update.target_day(datetime.fromisoformat("2026-10-15T07:30:00+00:00")), "2026-10-15")
 
+    def test_holiday_and_reopening_before_close_keep_the_last_session(self):
+        for instant, target in (("2027-01-01T16:00", "2026-12-31"), ("2027-01-04T15:29", "2026-12-31"),
+                                ("2027-02-10T15:30", "2027-02-04"), ("2027-02-15T15:30", "2027-02-15")):
+            self.assertEqual(live_update.target_day(datetime.fromisoformat(instant + "+08:00")), target)
+
+    def test_background_calendar_is_checked_before_the_first_archive_poll(self):
+        worker = live_update.Refresher(":memory:")
+        calls = []
+        def archive(*args, **kwargs):
+            calls.append("archive")
+            if calls.count("archive") == 2:
+                worker.stop()
+
+        now = datetime.fromisoformat("2026-12-30T16:01:00+08:00")
+        with patch.object(live_update, "datetime", wraps=datetime) as clock, \
+                patch.object(live_update.exchange_calendar, "refresh", side_effect=lambda conn, day: calls.append(day)), \
+                patch.object(live_update, "refresh", side_effect=archive), patch.object(worker._stop, "wait"):
+            clock.now.return_value = now
+            worker._run()
+        self.assertEqual(calls, [now.date(), "archive", "archive"])
+
     def test_checks_align_to_1530_after_restart_and_handle_midnight(self):
         cases = [("2026-10-15T15:26:42+08:00", "2026-10-15T15:30:00+08:00"),
                  ("2026-10-15T07:29:59+00:00", "2026-10-15T15:30:00+08:00"),
@@ -114,6 +135,16 @@ class LiveUpdateTests(unittest.TestCase):
         self.assertEqual([call.args[0] for call in fetch.call_args_list], [gap])
         self.assertEqual(db.meta(self.conn)["dates"], days)
         self.assertEqual(db.meta(self.conn)["auto_update_pending"], [])
+
+    def test_holiday_still_catches_up_a_seed_ahead_of_calendar_progress(self):
+        gap, latest = "2026-12-30", "2026-12-31"
+        db.save_day(self.conn, latest, self.result(latest).records, provider.CLS_SOURCE)
+        db.set_settings(self.conn, calendar_dates=["2026-10-13", latest], auto_update_calendar_through="2026-10-13")
+        index, fetch = self.run_refresh(["2026-10-13", gap, latest], {gap: self.result(gap)},
+                                        now="2027-01-01T16:00:00+08:00")
+        self.assertEqual(index.call_args.args, ("2026-10-13", latest))
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], [gap])
+        self.assertEqual(db.get_settings(self.conn)["auto_update_calendar_through"], latest)
 
     def test_long_calendar_outage_does_not_advance_past_gaps_when_live_close_arrives(self):
         seed, gap, live = "2026-10-13", "2026-10-14", "2026-11-03"
@@ -240,6 +271,17 @@ class LiveUpdateTests(unittest.TestCase):
         meta = db.meta(self.conn)
         self.assertEqual(meta["latest_date"], "2026-10-16")
         self.assertEqual(meta["missing_dates"], [])
+
+    def test_closed_exchange_skips_current_index_but_retries_old_gaps(self):
+        gap, latest = "2026-12-30", "2026-12-31"
+        db.save_day(self.conn, latest, self.result(latest).records, provider.CLS_SOURCE)
+        db.set_settings(self.conn, calendar_dates=["2026-10-13", gap, latest], auto_update_calendar_through=latest)
+        index, fetch = self.run_refresh([], {gap: self.result(gap)}, now="2027-01-01T16:00:00+08:00")
+        index.assert_not_called()
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], [gap])
+        meta = db.meta(self.conn)
+        self.assertEqual((meta["auto_update_target"], meta["latest_date"]), (latest, latest))
+        self.assertEqual(meta["auto_update_status"], "current")
 
     def test_unchanged_snapshot_does_not_rewrite_facts_or_check_again_in_five_minutes(self):
         before = db.meta(self.conn)["archive_updated_at"]

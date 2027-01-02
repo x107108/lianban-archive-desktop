@@ -13,6 +13,7 @@ from time import monotonic
 import requests
 
 import database as db
+import exchange_calendar
 import live_pool
 import public_market
 from intraday_timeline import clock_seconds
@@ -246,7 +247,7 @@ class Refresher:
                                          (day, json.dumps(session.closing_results())))
                         prune_confirmed(self.archive_path)
                     session = None
-                if now.weekday() >= 5 or not sampling_time(second):
+                if not sampling_time(second) or exchange_calendar.is_closed(now.date()):
                     self._stop.wait(SAMPLE_INTERVAL)
                     continue
                 if session is None:

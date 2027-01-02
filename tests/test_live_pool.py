@@ -250,6 +250,25 @@ class LivePoolTests(unittest.TestCase):
             self.assertIn("自定义", db.get_stock_tags(conn, "600001")["tags"])
             self.assertEqual(db.get_stock_note(conn, "600001")["content"], "保留备注")
 
+    def test_planned_closure_never_opens_a_news_only_date_or_polls_for_quotes(self):
+        with closing(db.connect(self.path)) as conn, patch.object(provider, "trading_dates") as index, \
+                patch.object(provider, "fetch_live_day") as quotes:
+            for day in ("2027-01-01", "2027-02-08", "2027-02-14", "2027-10-01"):
+                for hour in (8, 9, 10, 16):
+                    now = Clock.fromisoformat(f"{day}T{hour:02}:15:00+08:00")
+                    meta = live_pool.metadata(conn, now=now)
+                    self.assertNotIn("news_opens_in_ms", meta)
+                    self.assertNotIn("news_date", meta)
+                    self.assertEqual(meta["dates"], [])
+                    self.assertFalse(live_pool.minute_refresh_due(day, None, now=now))
+                    live_pool.refresh(self.path, now=now)
+            index.assert_not_called()
+            quotes.assert_not_called()
+            reopen = Clock.fromisoformat("2027-02-15T09:00:00+08:00")
+            meta = live_pool.metadata(conn, now=reopen)
+            self.assertEqual(meta["news_date"], "2027-02-15")
+            self.assertEqual(meta["dates"], [])
+
     def test_local_routes_show_provisional_date_but_public_and_history_stay_confirmed(self):
         self.save()
         local, public = SimpleNamespace(db_path=self.path), SimpleNamespace(db_path=self.path, read_only=True)
