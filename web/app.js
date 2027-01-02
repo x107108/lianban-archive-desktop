@@ -1764,6 +1764,7 @@ async function loadDate({quiet = false, restorePreview = false} = {}) {
       if ((state.dateDetail || "up") === "up") $("date-table-area").setAttribute("aria-busy", "false");
     }
     if (state.stockPreview && state.stockPreview.pageDay !== data.date) closeStockPreview(false);
+    globalThis.refreshPreviewGroups?.(data.date);
     if (restorePreview) restoreStockPreview();
     void globalThis.loadStrongLinkAlerts?.();
     void loadDateMarketCaps(data);
@@ -2169,6 +2170,7 @@ async function loadDateBroken(query, reload = false) {
     entry.pending = false;
     if (current()) {
       supplementDetailMarketCaps(entry.data);
+      globalThis.refreshPreviewGroups?.(entry.data?.date);
       $("date-result-count-broken").textContent = numberValue(entry.data?.stats?.total);
       if (state.dateDetail === "broken") {
         const area = $("date-table-area");
@@ -2223,6 +2225,7 @@ async function loadDateDown(query, refresh = false) {
     entry.pending = false;
     if (current()) {
       supplementDetailMarketCaps(entry.data);
+      globalThis.refreshPreviewGroups?.(entry.data?.date);
       renderDateDownMetric(entry.data);
       if (state.dateDetail === "down") {
         const area = $("date-table-area");
@@ -2737,11 +2740,12 @@ function stockCardMarketCapsHTML(row) {
   return `<span class="stock-market-cap"><span title="${totalCap ? "总市值（亿元）" : "总市值暂缺"}">${totalCap || "—"}</span> / <span title="${escapeHTML(freeFloatTitle)}">${freeFloatCap} 亿${estimated ? "（估算）" : ""}</span></span>`;
 }
 
-function stockBoardBadge(row, colored) {
+function stockBoardBadge(row, colored, mixed = false) {
   if (row.stock_type === "broken") return '<span class="stock-board-badge">炸板</span>';
   const boards = Number(row.boards);
   const direction = row.limit_down ? "跌停" : "涨停";
-  const label = boards === 1 && !row.limit_down ? "首板" : boards > 0 ? `${boards}板` : "—";
+  const label = mixed && row.limit_down ? (boards > 1 ? `${boards}连跌停` : "跌停")
+    : boards === 1 && !row.limit_down ? "首板" : boards > 0 ? `${boards}板` : "—";
   const title = boards > 0 ? `${row.suspended ? "停牌前" : ""}${direction} ${boards} 板` : "板数待核实";
   const color = colored && boards > 0 ? ` data-stock-board-color="${Math.min(boards, 8)}"` : "";
   return `<span class="stock-board-badge"${color} title="${title}">${label}</span>`;
@@ -5039,7 +5043,8 @@ async function loadCycleDay() {
     const suffix = tiers ? ` · ${tiers} 个梯队` : "";
     status.textContent = `${data.provisional ? "盘中暂定" : "当日"}${scope} ${numberValue(rows.length)} 只${suffix}`;
     if (rows.length) {
-      state.cycleDayLadder = {day, pool, groups};
+      query.delete("refresh");
+      state.cycleDayLadder = {day, pool, groups, data, query: String(query)};
       void globalThis.loadStrongLinkAlerts?.(state.cycleDayLadder);
       renderCycleDayGroups();
       return;

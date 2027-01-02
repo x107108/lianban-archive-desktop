@@ -98,7 +98,7 @@
     const css = [strong && "stock-preview-strong-peer", stock.blacklisted && "blacklisted-stock"].filter(Boolean).join(" ");
     return `<button type="button" data-stock-preview-clue="${code}" class="${css}">
       <strong>${escapeHTML(stock.name)}</strong><small${suffix ? ` title="完整代码 ${code}"` : ""}>${suffix || code}</small>
-      ${stockBoardBadge(stock, true)}${strong ? '<span class="stock-preview-strong-label">强关联</span>' : ""}
+      ${stockBoardBadge(stock, true, true)}${strong ? '<span class="stock-preview-strong-label">强关联</span>' : ""}
       ${stock.blacklisted ? renderStockBlacklistBadge() : ""}</button>`;
   }
 
@@ -154,7 +154,7 @@
     const buttons = [...container.querySelectorAll("[data-stock-preview-clue-tab]")];
     const panels = [...container.querySelectorAll('[role="tabpanel"]')];
     const requested = new Set();
-    let pool;
+    let pool, poolRead = 0;
     const active = () => panel.isConnected && !events.signal.aborted;
 
     function paint() {
@@ -162,7 +162,7 @@
       if (!active() || !pool || group === "strong-links") return;
       const section = container.querySelector(`#stock-preview-clue-${group}`);
       const closed = new Set(Array.from(section.querySelectorAll("details:not([open])"), item => item.dataset.stockPreviewClueGroup));
-      const rows = [...(pool.rows || []), ...(pool.suspended_rows || [])];
+      const rows = [...(pool.rows || [])];
       const index = rows.findIndex(stock => stock.code === code);
       if (index < 0) rows.push(selected.row);
       else rows[index] = {...rows[index], ...selected.row};
@@ -207,21 +207,40 @@
     }
 
     async function readPool() {
-      const broken = row.stock_type === "broken", down = row.limit_down;
-      const current = broken ? currentDateBroken()?.data : down ? currentDateDown()?.data : state.dateData;
-      const supplied = selected.clueData?.date === day ? selected.clueData : current;
-      if (supplied?.date === day && !supplied.previewStatus) pool = supplied;
-      else {
-        const params = getDateQuery();
-        params.set("date", day);
-        params.set("sector", "0");
-        params.set("seals", "defer-all");
-        const kind = broken ? "/limit-broken" : down ? "/limit-down" : "";
-        pool = await request(`/api/date${kind}?${params}`, "preview-groups-day", {reuse: true, reconnect: true}).catch(() => null);
+      const ladder = selected.clueLadder;
+      const params = ladder ? new URLSearchParams(ladder.query) : getDateQuery();
+      params.set("date", day);
+      const query = String(params);
+      params.set("sector", "0");
+      const read = ++poolRead;
+      const caps = state.meta?.capabilities;
+      const sources = [
+        ["up", {data: !state.dateQuery || state.dateQuery === query ? state.dateData : null}],
+        ["down", currentDateDown()],
+        ["broken", currentDateBroken()],
+      ];
+      const lists = await Promise.all(sources.map(async ([kind, entry]) => {
+        if (caps?.["limit_" + kind] === false) return;
+        if (ladder) {
+          if (kind === ladder.pool) return ladder.data;
+        } else {
+          if (entry?.data?.date === day && !entry.data.previewStatus) return entry.data;
+          if (entry?.pending && entry.query === query && state.tab === "date") return;
+        }
+        const path = kind === "up" ? `/api/date?${params}&seals=defer-all` : `/api/date/limit-${kind}?${query}`;
+        return request(path, "preview-groups-" + kind, {reuse: true, reconnect: true}).catch(() => null);
+      }));
+      if (!active() || read !== poolRead) return;
+      const available = lists.filter(data => data?.date === day && data.records_available !== false);
+      // 同一代码只进组一次。收盘涨跌停状态优先于盘中炸板记录。
+      const stocks = new Map();
+      for (const data of available) {
+        for (const stock of [...(data.rows || []), ...(data.suspended_rows || [])]) {
+          if (!stocks.has(stock.code)) stocks.set(stock.code, stock);
+        }
       }
-      if (pool?.date !== day || pool.records_available === false) {
-        pool = {previewStatus: pool?.coverage_note || "当日同组股票暂时无法读取"};
-      }
+      pool = available.length ? {rows: [...stocks.values()], tag_board_counts: available[0].tag_board_counts}
+        : {previewStatus: lists.find(data => data?.date === day && data.coverage_note)?.coverage_note || "当日同组股票暂时无法读取"};
       paint();
     }
 
@@ -234,7 +253,7 @@
       return result;
     }
 
-    mounts.set(container, {panel, events, selected, code, day, show, paint});
+    mounts.set(container, {panel, events, selected, code, day, show, paint, readPool});
     selected.strongLinks = null;
     show(initial);
     void readPool();
@@ -265,7 +284,7 @@
       if (tab) return show(tab.dataset.stockPreviewClueTab, true);
       const key = event.target.closest("[data-stock-preview-clue]")?.dataset.stockPreviewClue;
       if (!key) return;
-      const peer = [...(pool?.rows || []), ...(pool?.suspended_rows || [])].find(stock => stock.code === key)
+      const peer = pool?.rows?.find(stock => stock.code === key)
         || selected.strongLinks?.get(key);
       if (peer) openStockPreview(peer, day, selected.clueTab);
     });
@@ -291,5 +310,11 @@
     }
   }
 
-  Object.assign(globalThis, {mountPreviewGroups, renderDateCardAlerts, loadStrongLinkAlerts});
+  function refreshPreviewGroups(day) {
+    if (!day || state.stockPreview?.day !== day || state.stockPreview.clueLadder) return;
+    const view = mounts.get($("stock-preview-clues"));
+    if (view?.selected === state.stockPreview) void view.readPool();
+  }
+
+  Object.assign(globalThis, {mountPreviewGroups, refreshPreviewGroups, renderDateCardAlerts, loadStrongLinkAlerts});
 })();

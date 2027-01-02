@@ -65,27 +65,27 @@
     "tdx_report_files.py": "b84c849e23e45bdae25d1e6cc21f4f839b176f9d98f1d1c6c978517b6f0e29a5",
     "web/abnormal.css": "b7bb1d75efefb0259b0f84cbb0aab71c468a54ee1c7310e4c7cebf1fec6c8bda",
     "web/abnormal.js": "cd2e026d5eb2db78d7d008622c06baf2aed0f2a42761ce5e9bd81f576e78b060",
-    "web/app.js": "9cd7572899636b024844d88c00af07a5602304dbb6878a62b753a698c8f54597",
+    "web/app.js": "b3be7259d1b377ebd3173396a26939651c75daa8d1ef8132b6764aa48605a855",
     "web/boardui-home.css": "2532446a9a14fa0952547b559d3b91676e1e5f563b47d8a9301511d9340dc7cb",
     "web/fonts/NotoSansSC-Common.woff2": "289d2b96b307ca7807d048d3f341fb2ca858af8ec390cb30e2a2aba4c93f69db",
     "web/fonts/NotoSansSC-VF.woff2": "7fabc1ef45ba1bd4d8dea904f51f408cfb515cf56c5ad813836df34c01171159",
     "web/fonts/OFL.txt": "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9",
     "web/fonts/SOURCE.md": "696aa24936447f8c7f38ba2847e4de36a7d798b85d4286bfcd0a11ce08d0da21",
     "web/images/title-companions.jpg": "c69048e24698593955967ee22f2982235ee2b0fec1df9c67940f27a34f79dc67",
-    "web/index.html": "58611e8ea018efefe815ddc7a4e6ecc172590171b8e4e2923248af73ed9d8a05",
+    "web/index.html": "4005d9786606b82ef08e6133d878ff16477b9d1988d860dd276da5c5f42bb3bf",
     "web/intraday-compare.css": "2b58e96b2684a799f6d4cd36198db788de3f59c80beb779826682d02b815ddf4",
     "web/intraday-compare.js": "d0da6fccab3bc13f95f1d4fb9b2a35133459a94acf4981356b5936712db9b785",
     "web/model-validation.css": "64f255bcf885ca0d0b22be04828e5cf6dbfa1023d70b703a5b3d57270c3e1ffe",
     "web/model-validation.js": "de9c20d4cedc0cc52ce36c92784e7af6f0d77902d3659ee271a4986df6a4cbef",
     "web/personal-preferences.js": "a8b032bca089462e766937ff952bba696c120ff4b3f815ffee2591c90a3e8ba3",
-    "web/preview-groups.js": "e64cbd9dc7b3872b71c130b2fc478f999396f8488117f5ada67d99284935ac69",
+    "web/preview-groups.js": "77e95a6d73cfa0bac66963c443f4d6098cc254361da620f2df102ef3dfe4490b",
     "web/preview-holders.js": "3b904c3ef41bcd71dad568f66bcb654a3fe30c38cbf70bedec05ebe7d241396a",
     "web/stock-preview-history.css": "93342134ce8dde7b7e202560c8d85cb61f81635b7bd5703ca732cfadc2811a34",
     "web/stock-preview-history.js": "2890cbc3bfffba341fa5372c83ec5aca85e84ce04682b63dccf2fb02c9ddf0c8",
     "web/stock-preview-rounds.css": "99e185f1103c321a5fe0cd76a210e53296fb70047cc9148f0e1e4b29f6a17aab",
     "web/stock-preview-rounds.js": "2f1d5040b75694b87a4290fdc651572c61854b725dcdfa38af4f1c08a5558fb9",
     "web/stock-preview.css": "3c342d59cc0b48c45ac4e07010b63a12d3afbc179c4d19789801a03be50eab11",
-    "web/stock-preview.js": "537a98947123efe5d874b06fdd1acc2b46f538b29b96eba44840e28764eb910a",
+    "web/stock-preview.js": "bda73cb25650b932d6bf1d5f962fbbbaf0ec8ac30a919c5148a3d552d25a1bb9",
     "web/stock-strong-links.css": "9b00e3b16fa048838a0713a98f6c9555c3309b0f2ba3feb4184af4fd617952ba",
     "web/stock-strong-links.js": "a090f67a45effbbb33bad3ab1193b6b410fd559394ec374e0bc1c9a417477e13",
     "web/styles.css": "3e6befb844941a4013638e18c7eaf8a43e6eb6d645186bc62a141ef66df3b001",
@@ -331,5 +331,5 @@
       "reason": "Use the selected desktop layout and editing changes. Keep the standalone stock page, public controls and update notices without the local side panels."
     }
   },
-  "migration_scope": "The v2027.01.01.1 candidate aligns first-seal verification across all views using two reviewed public observations and calculates next-session change from the tick-rounded trigger price. The v2027.01.01 candidate shares the 8px title and card gaps across limit-up, broken-board and limit-down columns. Desktop v2026.12.31.1 adds the approved stock preview to v2026.12.31 (A1-A7, C1-C7, E1-E6, F3-F5, F8-F11, G1-G7). Retain standalone stock links, update notices, sector views and local-only personal data. No private records, research tools, other side panels or personal settings."
+  "migration_scope": "The v2027.01.02 candidate combines the same trading day’s limit-up, limit-down and broken-board lists for code, initials and region clues. The v2027.01.01.1 candidate aligns first-seal verification across all views using two reviewed public observations and calculates next-session change from the tick-rounded trigger price. The v2027.01.01 candidate shares the 8px title and card gaps across limit-up, broken-board and limit-down columns. Desktop v2026.12.31.1 adds the approved stock preview to v2026.12.31 (A1-A7, C1-C7, E1-E6, F3-F5, F8-F11, G1-G7). Retain standalone stock links, update notices, sector views and local-only personal data. No private records, research tools, other side panels or personal settings."
 }

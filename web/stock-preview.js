@@ -235,10 +235,12 @@ function openStockPreview(stock, day = previewDay(), targetClue) {
   const code = String(stock.code);
   if (!/^\d{6}$/.test(code)) return;
   const old = state.stockPreview;
+  const ladder = $("cycle-day-dialog").open ? state.cycleDayLadder : targetClue ? old?.clueLadder : null;
+  const clueLadder = ladder?.day === day ? ladder : null;
   if ($("cycle-day-dialog").open) $("cycle-day-dialog").close();
   if ($("stock-owner-stocks-dialog").open) $("stock-owner-stocks-dialog").close();
   if (old) closePreviewRound();
-  if (old && old.code === code && old.day === day) {
+  if (old && old.code === code && old.day === day && old.clueLadder === clueLadder) {
     if (targetClue) {
       old.clueTab = targetClue;
       old.groupsReady = false;
@@ -256,7 +258,7 @@ function openStockPreview(stock, day = previewDay(), targetClue) {
   }
   const row = {...stock, ...previewCardRow(day, code), code};
   if (!row.name) row.name = code;
-  const selected = {code,day,row,tab:targetClue ? "clues" : old?.tab,clueTab:targetClue || old?.clueTab,
+  const selected = {code,day,row,clueLadder,tab:targetClue ? "clues" : old?.tab,clueTab:targetClue || old?.clueTab,
     pageDay:previewDay(),offsets:{},provisional:state.dateData?.date === day && Boolean(state.dateData.provisional)};
   displayPreview(selected);
 }
